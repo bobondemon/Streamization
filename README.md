@@ -45,6 +45,17 @@ peak live bytes while the node executes.
   an `fx.Interpreter` (views share storage and are not double counted).
 * **minimal hop** – `lcm` of the numerators of all cumulative strides; e.g. conv(s=2) → convT(s=3) → conv(s=2)
   has rates 1, 1/2, 3/2, 3/4, so the minimal hop is 4 input frames (4 → 2 → 6 → 3 frames per call).
+* **branch alignment** – for every multi-input node (`add`, `cat`, ...) the report lists each branch's
+  receptive-field offsets `[a, b]`, its centre `(a + b) / 2`, and the number of frames the streaming graph
+  delays that branch by (the delay-line state inserted to line the branches up). Branches whose centres
+  differ are flagged `MISALIGNED` — the alignment criterion of the Distill article (see below).
+
+```
+branch alignment (multi-input nodes; offsets in net-input frames, delay in frames of that branch):
+  add:   relu [0, 2] centre=1   delay=0 | relu_1 [-1, 1] centre=0 delay=1  -> MISALIGNED centres (spread 1; re-aligned by delay lines)
+  add_1: add [-1, 2] centre=1/2 delay=0 | x [0, 0] centre=0 delay=2        -> MISALIGNED centres (spread 1/2; re-aligned by delay lines)
+```
+(`to_dict()["sync"]` carries the same information.)
 
 ## Semantics: exact FIFO
 
@@ -61,6 +72,25 @@ determined, and keeps the remainder. Consequently
 The analysis follows the receptive-field arithmetic of
 [Araujo et al., *Computing Receptive Fields of Convolutional Neural Networks*, Distill 2019](https://distill.pub/2019/computing-receptive-fields/)
 generalised to arbitrary DAGs with fractional frame rates (transposed convolutions, upsampling).
+
+### Alignment issues in multi-path graphs
+
+The Distill article points out two ways the branches of a multi-path network can be *misaligned*:
+
+1. **different effective strides** – the branches produce features at different rates. Such branches can only be
+   combined elementwise if something length-dependent (adaptive pooling, a data-dependent slice) forces their
+   lengths to match; those ops are rejected, and the analysis additionally checks that every input of a
+   multi-input node has the same cumulative stride (`AlignmentError`). So no graph with this issue reaches the
+   builder.
+2. **different receptive-field centres** – e.g. asymmetric padding on one branch only. The offline model is still
+   a well-defined function; its branches merely have different lookahead. The streaming graph handles this with
+   per-branch delay-line FIFOs at the merge node (sizes derived from the per-branch frame-count simulation), so
+   the result stays exact. The report flags these nodes as `MISALIGNED` and shows the inserted delays, because
+   centre inconsistency is usually something the model author wants to know about.
+
+A steady state always exists for any graph that passes analysis: at multiples of the minimal hop every node's
+emitted-frame count is an affine function of the call index with the same slope, so every state size is
+constant after warm-up (and periodic with period `min_hop` otherwise).
 
 ## Supported ops (v1)
 
@@ -94,7 +124,16 @@ python examples/crnn.py
 ## Notes / limitations
 
 * "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 (different chunk lengths may pick different kernels).
-* Shapes vary during warm-up; after warm-up and at a multiple of `min_hop` they are constant (`torch.compile`
-  with static shapes is possible then).
+* Shapes vary during warm-up; after warm-up and at a multiple of `min_hop` they are constant.
 * One time-bearing tensor input; the batch size of `init_state` defaults to the example's.
 * Interval receptive-field bounds are tight along integer-stride paths and a superset across fractional rates.
+
+## Roadmap / TODO
+
+* **Static-shape steady-state graph**: after warm-up at a multiple of `min_hop` every tensor has a fixed shape, so a
+  second `GraphModule` with all length arithmetic folded into constants could be emitted — `torch.compile`-friendly
+  and closer to what an embedded deployment needs (fixed keeping / working buffers, no warm-up branches).
+* Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
+* Block-wise / causal attention with a KV cache (currently rejected).
+* Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
+* Exact (non-interval) receptive-field sets across fractional-rate paths.
