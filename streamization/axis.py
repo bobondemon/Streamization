@@ -110,11 +110,42 @@ def _extend(x: torch.Tensor, dim: int, n: int) -> torch.Tensor:
     return torch.cat([x] + [x.narrow(dim, 0, 1)] * n, dim)
 
 
-def _propagate_all(gm, args, x, t, b, collect):
+def _candidate_steps(limit: int = 8192) -> list:
+    """Smooth numbers 2^a 3^b 5^c <= limit: plausible periods of models that only accept some lengths."""
+    out = set()
+    a = 1
+    while a <= limit:
+        b = a
+        while b <= limit:
+            c = b
+            while c <= limit:
+                out.add(c)
+                c *= 5
+            b *= 3
+        a *= 2
+    return sorted(out)
+
+
+def _propagate_all(gm, args, x, t, b, collect, length_step=None):
     with torch.no_grad():
         _Prop(gm, "example input is run").propagate(*args)
         r0 = collect()
-        _Prop(gm, "sequence length changes").propagate(_extend(x, t, x.shape[t]), *args[1:])   # 2L keeps divisibility
+        L = x.shape[t]
+        # second run at another length: 2L keeps divisibility; models that only accept lengths of the form
+        # L0 + k*P (e.g. valid convs + skip connections) need a step that is a multiple of P
+        steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
+        first_err = None
+        for d in steps:
+            try:
+                _Prop(gm, "sequence length changes").propagate(_extend(x, t, d), *args[1:])
+                break
+            except AxisTrackingError as e:
+                first_err = first_err or e
+        else:
+            raise first_err
+        if length_step is None and d != L:
+            warnings.warn(f"the model only runs for some sequence lengths; used L+{d} for the time-axis analysis "
+                          f"(pass length_step={d} to streamize() to skip the search)")
         r1 = collect()
         r2 = None
         if b is not None:
@@ -128,7 +159,8 @@ def _propagate_all(gm, args, x, t, b, collect):
     return r0, r1, r2
 
 
-def run_shape_props(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_dim: Optional[int] = 0) -> dict:
+def run_shape_props(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_dim: Optional[int] = 0,
+                    length_step: Optional[int] = None) -> dict:
     args = example_input if isinstance(example_input, (tuple, list)) else (example_input,)
     x = args[0]
     if not isinstance(x, torch.Tensor):
@@ -145,7 +177,7 @@ def run_shape_props(gm: fx.GraphModule, example_input, time_dim: int = -1, batch
         return out
 
     try:
-        r0, r1, r2 = _propagate_all(gm, args, x, t, b, collect)
+        r0, r1, r2 = _propagate_all(gm, args, x, t, b, collect, length_step)
     except AxisTrackingError as e:       # drop the Interpreter's "While executing ..." noise
         raise AxisTrackingError(e.node, e.reason) from None
 
@@ -234,9 +266,10 @@ _DYN_OK_FUNCTIONS = {torch.reshape}
 # --------------------------------------------------------------------------------------
 
 
-def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_dim: Optional[int] = 0) -> dict:
+def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_dim: Optional[int] = 0,
+                   length_step: Optional[int] = None) -> dict:
     """Return {node_name: NodeInfo} with a TemporalSpec for every node, in topological order."""
-    runs = run_shape_props(gm, example_input, time_dim, batch_dim)
+    runs = run_shape_props(gm, example_input, time_dim, batch_dim, length_step)
     infos: dict = {}
     for node in gm.graph.nodes:
         ctx = registry.NodeCtx(node, gm, infos, runs[node.name])

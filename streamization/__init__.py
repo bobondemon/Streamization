@@ -12,15 +12,20 @@ from .errors import AlignmentError, AxisTrackingError, StreamizationError, Unsup
 from .temporal import Kind, NodeInfo, StateSpec, StreamizeResult, TemporalSpec
 
 
-def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = None, batch_dim: Optional[int] = 0) -> StreamizeResult:
-    """Analyse `model` (nn.Module or fx.GraphModule) and build its streaming / flush GraphModules."""
+def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = None, batch_dim: Optional[int] = 0,
+              length_step: Optional[int] = None) -> StreamizeResult:
+    """Analyse `model` (nn.Module or fx.GraphModule) and build its streaming / flush GraphModules.
+
+    `length_step`: the time-axis analysis runs the model at a second sequence length (default 2L, then a search);
+    models that only accept lengths L0 + k*P (valid convs + skip connections) should pass their period P.
+    """
     from .analysis import analyze
     from .axis import classify_graph
     from .builder import build_graphs
     from .report import Report
 
     gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-    infos = classify_graph(gm, example_input, time_dim, batch_dim)
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
     an = analyze(gm, infos, hop=hop, time_dim=time_dim)
     fwd, fls = build_graphs(gm, an)
     x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input

@@ -109,16 +109,49 @@ positional `arange`), bidirectional RNNs, `ceil_mode` pooling, `count_include_pa
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
 
+## Streamizing your own backbone
+
+`streamize()` works on any `nn.Module` / `GraphModule`; the model zoo is only the regression corpus. Real models
+usually need a thin **adapter** first, because their `forward` wraps the streamable core in utterance-level glue:
+
+* whole-signal statistics (`x / x.std()`), length-dependent padding (`F.pad(x, (0, valid_length(L) - L))`) and
+  final trims (`x[..., :L]`) → move them outside the module / drop them for valid lengths;
+* resampling written with `stack` / strided views → rewrite as an equivalent `ConvTranspose1d` / `Conv1d`;
+* `skip[..., :x.shape[-1]]`-style dynamic slices → plain `x + skip` once lengths are valid.
+
+Models that only accept lengths `L0 + k·P` (valid convs + skip connections) should pass `length_step=P` to
+`streamize()`; otherwise the time-axis analysis probes 2L and then searches common periods automatically.
+Register the adapted model in `model_zoo` (optionally with `hops=`, `length_step=`, and a `ZooUnavailable`
+guard when weights must be downloaded) to get it into the regression tests.
+
+### Real pre-trained model: Demucs dns48 (facebookresearch/denoiser)
+
+[`model_zoo/pretrained_demucs.py`](model_zoo/pretrained_demucs.py) adapts the causal real-time speech-enhancement
+model `dns48` (18.9 M parameters, weights downloaded by the `denoiser` package, `uv pip install --no-deps denoiser`):
+the sinc `upsample2` / `downsample2` become fixed-kernel transposed / strided convolutions (equal to the originals
+to ~1e-6), the normalisation is applied by the caller, and everything else is reused unchanged, so the adapter
+equals the original `Demucs.forward` on valid lengths (`tests/test_pretrained.py`).
+`python examples/demucs_dns48.py` downloads a 5 s noisy VOiCES clip (torchaudio tutorial asset) and reports:
+
+| | |
+|---|---|
+| minimal hop | 256 samples = 16 ms |
+| algorithmic lookahead of the offline model | 763 samples = 47.7 ms (non-causal sinc resampling + valid convs) |
+| stream vs offline (16 ms chunks + flush) | max abs diff 7e-8, SNR 109 dB |
+| keeping / working buffer | 187 KiB / 701 KiB, 32 state tensors (skip-connection delay lines up to 427 frames) |
+| authors' hand-written `DemucsStreamer` | 41 ms latency but only 7.7 dB SNR vs the offline model (running normalisation, shorter lookahead) |
+
 ## Model zoo
 
-`model_zoo/` holds 60+ models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
-composites, and models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
+`model_zoo/` holds 85 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+composites, the pre-trained Demucs adapter, and models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
 offline model; see `examples/crnn.py` for an end-to-end walk-through.
 
 ```bash
 python -m pytest
 python examples/crnn.py
+python examples/demucs_dns48.py      # needs `uv pip install --no-deps denoiser soundfile` and network for the weights / clip
 ```
 
 ## Notes / limitations

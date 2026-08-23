@@ -1,7 +1,8 @@
 # Streamization：offline fx.GraphModule → streaming fx.GraphModule
 
 > **狀態（2026-08-23）**：Step 1–10 全部完成並推上 GitHub（`bobondemon/Streamization`）。
-> 351 tests 通過；`model_zoo` 共 84 個模型（64 個串流化後與 offline allclose、20 個預期報錯）。
+> 355 tests 通過；`model_zoo` 共 85 個模型（65 個串流化後與 offline allclose、20 個預期報錯），
+> 其中含真實 pre-trained 的 Demucs dns48（facebookresearch/denoiser）並以真實含噪語音驗證。
 > 本文件從「計畫」改寫為「目前實作狀態」，與原計畫不同的決定以 **[變更]** 標示。
 
 ## 背景 (Context)
@@ -24,8 +25,8 @@
   ConvTranspose1d/2d、Upsample/interpolate（nearest、整數倍）；其餘以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕。
 - **`model_zoo/`**：多種模型、每個都納入等價性驗證。
 
-環境：Python 3.10.9 + torch 2.13.0（`/Users/cschen/miniconda3/bin/python`）、numpy 2.2.6；pytest 9 已安裝；
-套件以 `uv pip install --python /Users/cschen/miniconda3/bin/python -e .` 安裝（editable）。
+環境：專案內 uv `.venv`（Python 3.10 + torch 2.13.0、numpy、pytest 9、soundfile、`denoiser`(--no-deps)）；
+套件以 `uv pip install --python .venv/bin/python -e ".[dev]"` 安裝（editable）。
 
 ## 套件結構（實際）
 
@@ -45,12 +46,15 @@ Streamization/
   model_zoo/  (84 models)
     __init__.py     ZooEntry(name, build, example_input, time_dim, tags, expect_error, batch_dim)、register()、by_name()、Seq
     conv.py(12) pool.py(6) residual.py(9) layout.py(9) rnn.py(10) upsample.py(12) speech.py(6) unsupported.py(20)
+    pretrained_demucs.py(1)  Demucs dns48 adapter（SincUpsample2/SincDownsample2 conv 等價、DemucsStreamable、ZooUnavailable 保護）
   tests/  (351 tests)
     conftest.py     assert_streams_equal(model, x, time_dim, hops, batch_dim)：hops {1, H, 2H, H+1, L/3, L} + 兩組隨機切塊
     helpers.py      classify()
     test_smoke / test_registry / test_axis / test_analysis / test_window / test_sync / test_rnn
     test_convtranspose（k,s,p,op,d 全網格）/ test_upsample / test_report / test_model_zoo / test_fuzz（24 seeds 隨機 DAG）
-  examples/crnn.py  端到端示範：trace → 報表 → 逐 chunk 串流 → 誤差
+    test_pretrained  resample 等價、adapter == 原始 Demucs.forward、dns48 串流等價（無 denoiser / 權重時 skip）
+  examples/crnn.py          端到端示範：trace → 報表 → 逐 chunk 串流 → 誤差
+  examples/demucs_dns48.py  真實模型 + 真實音訊（VOiCES babble）：offline vs stream、latency、buffer、與官方 DemucsStreamer 對照
 ```
 
 ## 核心資料結構（`temporal.py`）
@@ -68,6 +72,8 @@ Streamization/
 ## 時間軸追蹤（`axis.py`）
 
 - **[變更]** 第二次 ShapeProp 的長度是 **2L**（原計畫 L+7）：大累積 stride 時 +7 不足以改變輸出長度；且 U-Net 這類只在 hop 倍數長度合法的模型需要保留 L 的整除性。
+- **[新增]** `length_step` 參數：只在 `L0 + k·P` 長度合法的模型（valid conv + skip，如 Demucs 的 P=256）2L 也不合法；可傳 `length_step=P`，
+  否則自動以 2^a·3^b·5^c 的候選步長搜尋（第一個能跑的即採用並警告）。
 - 每個 node「隨 L 變化的唯一一維」即時間軸；0 維變化 → CONST；>1 維變化 → `AxisTrackingError`（但延後到 registry handler 跑完，讓 attention 等能先報更精確的 `UnsupportedOpError`）。
 - 第三次以 B+1 跑一次推論 batch 軸；失敗（hard-coded batch 或 unbatched 輸入）則警告並停用，`batch_dim=None` 可關閉。
 - ShapeProp 以 `_Prop` 子類包裝：失敗時丟 `AxisTrackingError(node, reason)`，不印 traceback，並剝掉 Interpreter 的「While executing…」雜訊。
@@ -150,11 +156,16 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 9. ✅ report（keeping/working buffer、表格）。
 10. ✅ zoo speech/unsupported、fuzz、README、examples/crnn.py。
 11. ✅ **[新增]** 分支對齊報表（`sync_details`、`MISALIGNED` 標記）；動態時間 slice 明確報錯。
+12. ✅ **[新增]** 真實 pre-trained 模型驗證：Demucs dns48 adapter（`model_zoo/pretrained_demucs.py`）、`length_step`、`nn.GLU`、
+    `ZooEntry.hops / length_step`、`ZooUnavailable`；`examples/demucs_dns48.py` 以 5 s VOiCES 含噪語音實測：
+    最小 hop 16 ms、lookahead 47.7 ms、stream vs offline 7e-8 / 109 dB、keeping 187 KiB、working 701 KiB；
+    官方 `DemucsStreamer`（41 ms）對 offline 僅 7.7 dB（running normalization 近似）。
 
 ## 驗證方式
 
-- `python3 -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：351 tests。
-- `python3 examples/crnn.py`：印報表、逐 chunk 串流、跨 hop 誤差（~6e-8）。
+- `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。
+- `.venv/bin/python examples/crnn.py`：印報表、逐 chunk 串流、跨 hop 誤差（~6e-8）。
+- `.venv/bin/python examples/demucs_dns48.py`：真實模型 + 真實音訊（需 `uv pip install --no-deps denoiser soundfile`，首次執行下載 71 MB 權重與 160 KB 音檔）。
 
 ## 已知限制 / 後續（v2 候選）
 

@@ -17,6 +17,12 @@ class ZooEntry:
     tags: set = field(default_factory=set)
     expect_error: Optional[type] = None     # exception type expected from streamize()
     batch_dim: Optional[int] = 0
+    hops: Optional[list] = None             # override the default hop set (slow / large models)
+    length_step: Optional[int] = None       # passed to streamize() for models valid only at L0 + k*P
+
+
+class ZooUnavailable(Exception):
+    """Raised by build() when a model needs external weights / packages that are not available."""
 
     def __repr__(self) -> str:
         return f"ZooEntry({self.name})"
@@ -25,12 +31,12 @@ class ZooEntry:
 ZOO: list[ZooEntry] = []
 
 
-def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0):
+def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None):
     def deco(build):
         def seeded_build():
             torch.manual_seed(0)
             return build().eval()
-        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim))
+        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step))
         return build
     return deco
 
@@ -57,4 +63,4 @@ def randn(*shape):
     return lambda: torch.randn(*shape)
 
 
-from . import conv, pool, residual, layout, rnn, upsample, speech, unsupported  # noqa: E402,F401  (registers models)
+from . import conv, pool, residual, layout, rnn, upsample, speech, unsupported, pretrained_demucs  # noqa: E402,F401  (registers models)

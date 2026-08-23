@@ -725,6 +725,16 @@ def _softmax_module(ctx: NodeCtx) -> TemporalSpec:
     return _elementwise(ctx, [a])
 
 
+def _glu_module(ctx: NodeCtx) -> TemporalSpec:
+    a, t = _single_time_input(ctx)
+    if a is None:
+        return _const(ctx)
+    rank = _tensor_rank(ctx.in_shape(a))
+    if _norm_dim(ctx.module.dim, rank) == t:
+        raise ctx.err("GLU splits along the time axis")
+    return _elementwise(ctx, [a])
+
+
 def _flatten_module(ctx: NodeCtx) -> TemporalSpec:
     return _layout(ctx)
 
@@ -892,7 +902,7 @@ MODULE_TABLE += [
     (nn.Linear, _linear), (nn.Bilinear, _forbidden("Bilinear not supported")),
     (nn.modules.batchnorm._BatchNorm, _batchnorm),
     (nn.LayerNorm, _layernorm_module), (nn.Softmax, _softmax_module), (nn.LogSoftmax, _softmax_module),
-    (nn.Flatten, _flatten_module), (nn.Unflatten, _flatten_module),
+    (nn.Flatten, _flatten_module), (nn.Unflatten, _flatten_module), (nn.GLU, _glu_module),
     (_UNARY_MODULES, _elementwise),
 ]
 
