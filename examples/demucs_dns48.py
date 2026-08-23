@@ -7,6 +7,7 @@ Steps
   4. streamize the adapter, print the analysis report, stream the clip in 16 ms chunks and flush
   5. compare stream vs offline, write the wavs, cross-check latency against the official DemucsStreamer
 """
+import json
 import math
 import os
 import time
@@ -19,10 +20,11 @@ import torch.fx as fx
 
 from model_zoo.pretrained_demucs import DNS48_PERIOD, load_dns48, valid_length
 from streamization import streamize
+from _report_utils import model_output_dir, tee_report
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
-OUT = os.path.join(HERE, "output")
+OUT = model_output_dir(HERE, "demucs_dns48")
 NOISY_URL = "https://download.pytorch.org/torchaudio/tutorial-assets/Lab41-SRI-VOiCES-rm1-babb-mc01-stu-clo.wav"
 SR = 16_000
 
@@ -102,6 +104,9 @@ def main():
     sf.write(os.path.join(OUT, "enhanced_stream.wav"), y_stream[0, 0, :len(audio)].numpy(), SR)
     print(f"wrote {OUT}/noisy.wav, enhanced_offline.wav, enhanced_stream.wav")
 
+    with open(os.path.join(OUT, "analysis.json"), "w") as f:
+        json.dump(rep.to_dict(), f, indent=2)
+
     # ---- cross-check with the authors' hand-written streamer ----------------------------------
     try:
         from denoiser.demucs import DemucsStreamer
@@ -125,4 +130,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with tee_report(os.path.join(OUT, "report.txt")):
+        main()

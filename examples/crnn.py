@@ -1,10 +1,17 @@
 """End-to-end example: trace a conv-pool-GRU-linear model, print the analysis report, stream it chunk by chunk."""
+import json
+import os
+
 import torch
 import torch.fx as fx
 import torch.nn as nn
 
 from streamization import streamize
 from streamization.runner import verify_equivalence
+from _report_utils import model_output_dir, tee_report
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = model_output_dir(HERE, "crnn")
 
 
 class CRNN(nn.Module):
@@ -24,7 +31,7 @@ class CRNN(nn.Module):
         return self.fc(y)                     # (B, T/4, 4)
 
 
-if __name__ == "__main__":
+def main():
     torch.manual_seed(0)
     model = CRNN().eval()
     x = torch.randn(1, 1, 256)
@@ -53,3 +60,11 @@ if __name__ == "__main__":
     print(f"hop = {hop} frames; per-call output frames: {[o.shape[1] for o in outs[:8]]} ... ; "
           f"max |stream - offline| = {(y_stream - y_offline).abs().max():.2e}")
     print("max err over several hops:", verify_equivalence(gm, result, x, hops=(1, hop, 3 * hop, 64)))
+
+    with open(os.path.join(OUT, "analysis.json"), "w") as f:
+        json.dump(result.analysis.to_dict(), f, indent=2)
+
+
+if __name__ == "__main__":
+    with tee_report(os.path.join(OUT, "report.txt")):
+        main()
