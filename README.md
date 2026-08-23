@@ -21,6 +21,18 @@ y_tail = runner.flush()         # end of stream: injects every layer's right pad
 
 `torch.cat([y_1, ..., y_n, y_tail], time)` equals `gm(x)` (allclose) for **any** chunking of `x`.
 
+## Setup (uv-managed virtual environment)
+
+```bash
+uv venv .venv --python 3.10
+uv pip install --python .venv/bin/python -e ".[dev]"          # streamization + torch + numpy + pytest
+uv pip install --python .venv/bin/python soundfile            # optional: real-audio example
+uv pip install --python .venv/bin/python --no-deps denoiser   # optional: pre-trained Demucs dns48 (weights downloaded on first use)
+```
+
+All commands below assume the project venv (`.venv/bin/python`); `tests/` and `examples/` that need the optional
+packages skip themselves when those are missing.
+
 ## What you get
 
 `streamize()` returns a `StreamizeResult`:
@@ -127,11 +139,11 @@ guard when weights must be downloaded) to get it into the regression tests.
 ### Real pre-trained model: Demucs dns48 (facebookresearch/denoiser)
 
 [`model_zoo/pretrained_demucs.py`](model_zoo/pretrained_demucs.py) adapts the causal real-time speech-enhancement
-model `dns48` (18.9 M parameters, weights downloaded by the `denoiser` package, `uv pip install --no-deps denoiser`):
+model `dns48` (18.9 M parameters, weights downloaded by the `denoiser` package, see Setup):
 the sinc `upsample2` / `downsample2` become fixed-kernel transposed / strided convolutions (equal to the originals
 to ~1e-6), the normalisation is applied by the caller, and everything else is reused unchanged, so the adapter
-equals the original `Demucs.forward` on valid lengths (`tests/test_pretrained.py`).
-`python examples/demucs_dns48.py` downloads a 5 s noisy VOiCES clip (torchaudio tutorial asset) and reports:
+equals the original `Demucs.forward` on valid lengths (`tests/test_pretrained_demucs_dns48.py`).
+`.venv/bin/python examples/demucs_dns48.py` downloads a 5 s noisy VOiCES clip (torchaudio tutorial asset) and reports:
 
 | | |
 |---|---|
@@ -149,9 +161,9 @@ hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclo
 offline model; see `examples/crnn.py` for an end-to-end walk-through.
 
 ```bash
-python -m pytest
-python examples/crnn.py
-python examples/demucs_dns48.py      # needs `uv pip install --no-deps denoiser soundfile` and network for the weights / clip
+.venv/bin/python -m pytest -p no:logging -p no:warnings
+.venv/bin/python examples/crnn.py
+.venv/bin/python examples/demucs_dns48.py   # needs the optional packages from Setup and network for the weights / clip
 ```
 
 ## Notes / limitations

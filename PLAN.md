@@ -52,7 +52,7 @@ Streamization/
     helpers.py      classify()
     test_smoke / test_registry / test_axis / test_analysis / test_window / test_sync / test_rnn
     test_convtranspose（k,s,p,op,d 全網格）/ test_upsample / test_report / test_model_zoo / test_fuzz（24 seeds 隨機 DAG）
-    test_pretrained  resample 等價、adapter == 原始 Demucs.forward、dns48 串流等價（無 denoiser / 權重時 skip）
+    test_pretrained_demucs_dns48  resample 等價、adapter == 原始 Demucs.forward、dns48 串流等價（無 denoiser / 權重時 skip）
   examples/crnn.py          端到端示範：trace → 報表 → 逐 chunk 串流 → 誤差
   examples/demucs_dns48.py  真實模型 + 真實音訊（VOiCES babble）：offline vs stream、latency、buffer、與官方 DemucsStreamer 對照
 ```
