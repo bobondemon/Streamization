@@ -52,6 +52,24 @@ class Analysis:
     def receptive_field(self) -> Optional[float]:
         return self.output_infos[0].rf if self.output_infos else None
 
+    def sync_details(self) -> list:
+        """Per multi-input (SYNC) node: each branch's RF offsets, centre and inserted delay (frames of that branch)."""
+        out = []
+        for name in self.order:
+            info = self.infos[name]
+            if info.spec is None or info.spec.kind is not Kind.SYNC or not info.sync_surplus:
+                continue
+            branches = []
+            for src, surplus in info.sync_surplus.items():
+                i = self.infos[src]
+                centre = None if i.a == NEG_INF else (i.a + i.b) / 2
+                branches.append({"input": src, "a": i.a, "b": i.b, "centre": centre,
+                                 "delay_steady": int(surplus[self.T_max]), "delay_max": int(surplus.max())})
+            centres = {b["centre"] for b in branches if b["centre"] is not None}
+            out.append({"node": name, "S": info.S, "branches": branches, "misaligned": len(centres) > 1,
+                        "centre_spread": (max(centres) - min(centres)) if centres else Fraction(0)})
+        return out
+
     @property
     def keeping_bytes_steady(self) -> int:
         return sum(s.bytes_steady for s in self.state_specs)
@@ -191,9 +209,9 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         info.counts = N
         for i, t in ins:
             surplus = i.counts - N
+            info.sync_surplus[i.name] = surplus
             if surplus.max() > 0:
                 info.needs_sync = True
-                info.sync_surplus[i.name] = surplus
                 states.append(_mk_state(sname("sync", f"_{i.name}"), node.name, "sync", i.shape, t, i.batch_dim, i.dtype,
                                         surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t)))
     elif k is Kind.WINDOW:

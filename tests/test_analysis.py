@@ -57,7 +57,7 @@ def test_residual_sync_surplus():
 
     gm, infos, an = analyze_model(M(), torch.randn(1, 2, 40), hop=4)
     add = infos["add"]
-    assert add.needs_sync and list(add.sync_surplus) == ["x"]
+    assert add.needs_sync and set(add.sync_surplus) == {"c", "x"} and add.sync_surplus["c"].max() == 0
     assert add.sync_surplus["x"][4] == 1 and add.sync_surplus["x"][8] == 1
     st = [s for s in an.state_specs if s.role == "sync"]
     assert len(st) == 1 and st[0].steady_frames == 1 and st[0].init_frames == 0

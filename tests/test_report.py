@@ -49,3 +49,48 @@ def test_report_table_and_dict():
     d = res.analysis.to_dict()
     json.dumps(d)           # serialisable
     assert d["min_hop"] == res.min_hop and len(d["states"]) == len(res.state_specs)
+
+
+def test_branch_alignment_section():
+    import torch.nn.functional as F
+
+    class Misaligned(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = nn.Conv1d(2, 2, 3)
+            self.b = nn.Conv1d(2, 2, 3)
+
+        def forward(self, x):
+            return torch.relu(self.a(F.pad(x, (0, 2)))) + torch.relu(self.b(F.pad(x, (1, 1)))) + x
+
+    torch.manual_seed(0)
+    res, _ = assert_streams_equal(Misaligned(), torch.randn(1, 2, 40))
+    sync = res.analysis.analysis.sync_details()
+    assert [d["node"] for d in sync] == ["add", "add_1"]
+    first = {b["input"]: b for b in sync[0]["branches"]}
+    assert first["relu"]["centre"] == 1 and first["relu"]["delay_steady"] == 0
+    assert first["relu_1"]["centre"] == 0 and first["relu_1"]["delay_steady"] == 1
+    assert sync[0]["misaligned"] and sync[0]["centre_spread"] == 1
+    second = {b["input"]: b for b in sync[1]["branches"]}
+    assert second["x"]["delay_steady"] == 2
+    table = res.analysis.to_table()
+    assert "MISALIGNED" in table and "delay=2" in table
+    d = res.analysis.to_dict()
+    json.dumps(d)
+    assert d["sync"][0]["misaligned"] is True
+
+    class Aligned(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = nn.Conv1d(2, 2, 3, padding=1)
+            self.b = nn.Conv1d(2, 2, 5, padding=2)
+
+        def forward(self, x):
+            return self.a(x) + self.b(x)
+
+    res, _ = assert_streams_equal(Aligned(), torch.randn(1, 2, 40))
+    sync = res.analysis.analysis.sync_details()
+    assert len(sync) == 1 and not sync[0]["misaligned"]
+    b = {x["input"]: x for x in sync[0]["branches"]}
+    assert b["a"]["delay_steady"] == 1 and b["b"]["delay_steady"] == 0   # same centre, different lookahead
+    assert "-> aligned" in res.analysis.to_table()

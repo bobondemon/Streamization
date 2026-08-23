@@ -164,6 +164,9 @@ class Report:
                         "init_frames": s.init_frames, "steady_frames": s.steady_frames, "max_frames": s.max_frames,
                         "bytes_steady": s.bytes_steady, "bytes_max": s.bytes_max} for s in an.state_specs],
             "nodes": [{k: (_fmt(v) if isinstance(v, (Fraction, float)) else v) for k, v in r.items()} for r in self.rows()],
+            "sync": [{"node": d["node"], "S": _fmt(d["S"]), "misaligned": d["misaligned"], "centre_spread": _fmt(d["centre_spread"]),
+                      "branches": [{k: (_fmt(v) if isinstance(v, (Fraction, float)) else v) for k, v in b.items()} for b in d["branches"]]}
+                     for d in an.sync_details()],
         }
 
     def to_table(self) -> str:
@@ -181,6 +184,15 @@ class Report:
         lines.append(f"keeping buffer = {an.keeping_bytes_steady} bytes (steady), {an.keeping_bytes_max} bytes (max during warm-up)")
         if self.working_bytes is not None:
             lines.append(f"working buffer = {self.working_bytes} bytes (peak at node '{self.working_peak_node}')")
+        sync = an.sync_details()
+        if sync:
+            lines.append("")
+            lines.append("branch alignment (multi-input nodes; offsets in net-input frames, delay in frames of that branch):")
+            for d in sync:
+                parts = [f"{b['input']} [{_fmt(b['a'])}, {_fmt(b['b'])}] centre={_fmt(b['centre'])} delay={b['delay_steady']}"
+                         + (f" (max {b['delay_max']})" if b["delay_max"] != b["delay_steady"] else "") for b in d["branches"]]
+                flag = f"  -> MISALIGNED centres (spread {_fmt(d['centre_spread'])}; re-aligned by delay lines)" if d["misaligned"] else "  -> aligned"
+                lines.append(f"  {d['node']}: " + " | ".join(parts) + flag)
         return "\n".join(lines)
 
     def __str__(self) -> str:
