@@ -1,0 +1,95 @@
+"""Convenience wrappers to drive a streamized model chunk by chunk."""
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
+
+from .temporal import StreamizeResult
+
+
+def _empty_chunk(result: StreamizeResult, like: Optional[torch.Tensor], batch_size=None, device=None, dtype=None):
+    if like is not None:
+        return like.narrow(result.time_dim, 0, 0)
+    shape = list(result.input_shape)
+    shape[result.time_dim] = 0
+    if batch_size is not None and result.batch_dim is not None:
+        shape[result.batch_dim] = batch_size
+    return torch.zeros(shape, device=device, dtype=dtype or result.input_dtype)
+
+
+class StreamRunner:
+    """Feed chunks to a streamized model while carrying its state."""
+
+    def __init__(self, result: StreamizeResult, batch_size: Optional[int] = None, device=None, dtype=None):
+        self.result = result
+        self.batch_size, self.device, self.dtype = batch_size, device, dtype
+        self.reset()
+
+    def reset(self) -> None:
+        self.states = self.result.init_state(self.batch_size, self.device, self.dtype)
+        self._last = None
+
+    def feed(self, chunk: torch.Tensor):
+        out = self.result.forward_gm(chunk, *self.states)
+        self.states = list(out[1:])
+        self._last = chunk
+        return out[0]
+
+    def flush(self, last: Optional[torch.Tensor] = None):
+        if last is None:
+            last = _empty_chunk(self.result, self._last, self.batch_size, self.device, self.dtype)
+        out = self.result.flush_gm(last, *self.states)
+        self.reset()
+        return out[0]
+
+    def run(self, x: torch.Tensor, hop: Optional[int] = None, chunk_sizes=None):
+        """Stream a whole sequence (chunks of `hop`, or the explicit `chunk_sizes`) and concatenate the outputs."""
+        t = self.result.time_dim
+        L = x.shape[t]
+        outs = []
+        if chunk_sizes is None:
+            hop = hop or self.result.hop
+            chunk_sizes = [hop] * (L // hop) + ([L % hop] if L % hop else [])
+        pos = 0
+        for c in chunk_sizes:
+            outs.append(self.feed(x.narrow(t, pos, c)))
+            pos += c
+        assert pos == L, "chunk_sizes must sum to the sequence length"
+        outs.append(self.flush())
+        return concat_outputs(self.result, outs)
+
+
+def concat_outputs(result: StreamizeResult, outs: list):
+    """Concatenate per-chunk outputs along their time dims (non-time outputs: take the last)."""
+    specs = result.output_time_dims
+    flat_specs, tree = tree_flatten(specs)
+    flats = [tree_flatten(o)[0] for o in outs]
+    merged = []
+    for i, td in enumerate(flat_specs):
+        items = [f[i] for f in flats]
+        if td is None:
+            merged.append(items[-1])
+        else:
+            merged.append(torch.cat(items, td))
+    return tree_unflatten(merged, tree)
+
+
+def verify_equivalence(gm, result: StreamizeResult, x: torch.Tensor, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None):
+    """Max abs error between offline gm(x) and the streamed result; raises AssertionError if not allclose."""
+    with torch.no_grad():
+        ref = gm(x)
+        worst = 0.0
+        cases = [("chunks", chunk_sizes)] if chunk_sizes is not None else [(h, None) for h in hops]
+        for h, cs in cases:
+            out = StreamRunner(result).run(x, hop=h, chunk_sizes=cs)
+            rf, _ = tree_flatten(ref)
+            of, _ = tree_flatten(out)
+            assert len(rf) == len(of)
+            for a, b in zip(rf, of):
+                assert a.shape == b.shape, f"shape mismatch at hop={h}: offline {tuple(a.shape)} vs stream {tuple(b.shape)}"
+                err = (a - b).abs().max().item() if a.numel() else 0.0
+                worst = max(worst, err)
+                assert torch.allclose(a, b, rtol=rtol, atol=atol), f"mismatch at hop={h}: max abs err {err}"
+    return worst

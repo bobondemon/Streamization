@@ -1,0 +1,334 @@
+"""Temporal analysis of a classified graph.
+
+For every node we compute
+  S      : net-input frames per output frame (Fraction; cumulative stride)
+  a, b   : receptive-field offsets in net-input frames relative to the anchor j*S
+  N(T)   : frames emitted after the network has seen T input frames (greedy FIFO semantics)
+and from these the minimal hop H, per-node per-call frame counts, sync decisions and
+the size (init / steady / max) of every carried state.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from fractions import Fraction
+from typing import Any, Optional
+
+import numpy as np
+import torch
+from torch.fx import Node
+
+from .errors import AlignmentError, UnsupportedOpError
+from .temporal import NEG_INF, Kind, NodeInfo, StateSpec, TemporalSpec
+
+
+def _lcm(a: int, b: int) -> int:
+    return a * b // math.gcd(a, b)
+
+
+@dataclass
+class Analysis:
+    infos: dict                      # name -> NodeInfo (topological order)
+    order: list
+    input_name: str
+    output_node: str
+    min_hop: int
+    hop: int
+    T_max: int
+    state_specs: list = field(default_factory=list)
+    output_infos: list = field(default_factory=list)   # time-bearing tensors returned by the graph
+    example_batch: Optional[int] = None
+
+    # ---- summary -----------------------------------------------------------------
+    @property
+    def S_out(self) -> Optional[Fraction]:
+        return self.output_infos[0].S if self.output_infos else None
+
+    @property
+    def lookahead(self) -> Optional[float]:
+        return self.output_infos[0].lookahead if self.output_infos else None
+
+    @property
+    def receptive_field(self) -> Optional[float]:
+        return self.output_infos[0].rf if self.output_infos else None
+
+    @property
+    def keeping_bytes_steady(self) -> int:
+        return sum(s.bytes_steady for s in self.state_specs)
+
+    @property
+    def keeping_bytes_max(self) -> int:
+        return sum(s.bytes_max for s in self.state_specs)
+
+
+# --------------------------------------------------------------------------------------
+# pass 1: S, a, b
+# --------------------------------------------------------------------------------------
+
+
+def _time_inputs(node: Node, infos: dict) -> list:
+    """[(NodeInfo, time_dim)] of time-bearing tensor inputs of `node` (deduplicated, arg order)."""
+    from torch.utils._pytree import tree_flatten
+    leaves, _ = tree_flatten((node.args, node.kwargs))
+    out, seen = [], set()
+    for l in leaves:
+        if isinstance(l, Node) and l.name not in seen:
+            info = infos[l.name]
+            if info.spec is not None and info.spec.out_time_dim is not None and info.S is not None:
+                out.append((info, info.spec.out_time_dim))
+                seen.add(l.name)
+    return out
+
+
+def _convt_consts(spec: TemporalSpec) -> tuple:
+    tau = max(spec.k_eff - spec.s, 0)
+    D = spec.p + max(0, spec.s - spec.k_eff)
+    h = max(0, D - tau - spec.op)
+    return tau, D, h
+
+
+def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
+    spec = info.spec
+    k = spec.kind
+    if k is Kind.CONST or spec.extra.get("output"):
+        return
+    if spec.extra.get("placeholder"):
+        info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
+        return
+    ins = _time_inputs(node, infos)
+    if not ins:
+        return
+    if spec.extra.get("outputs") is not None:     # RNN module node: treat like its y output
+        pass
+    src, _ = ins[0]
+    S, a, b = src.S, src.a, src.b
+    if k is Kind.SYNC:
+        for other, _ in ins[1:]:
+            if other.S != S:
+                raise AlignmentError(node.name, f"inputs have different frame rates ({src.name}: S={S}, {other.name}: S={other.S})")
+        a = min(i.a for i, _ in ins)
+        b = max(i.b for i, _ in ins)
+        info.S, info.a, info.b = S, a, b
+    elif k in (Kind.POINTWISE, Kind.LAYOUT):
+        info.S, info.a, info.b = S, a, b
+    elif k is Kind.WINDOW:
+        info.S = S * spec.s
+        info.a = a - spec.pl * S if a != NEG_INF else NEG_INF
+        info.b = b + (spec.k_eff - 1 - spec.pl) * S
+    elif k is Kind.CONVT:
+        info.S = S / spec.s
+        info.a = a + Fraction(spec.p - spec.k_eff + 1, spec.s) * S if a != NEG_INF else NEG_INF
+        info.b = b + Fraction(spec.p, spec.s) * S
+    elif k is Kind.UPSAMPLE:
+        info.S = S / spec.f
+        info.a = a - Fraction(spec.f - 1, spec.f) * S if a != NEG_INF else NEG_INF
+        info.b = b
+    elif k is Kind.CROP_HEAD:
+        info.S = S
+        info.a = a + spec.crop * S if a != NEG_INF else NEG_INF
+        info.b = b + spec.crop * S
+    elif k is Kind.CROP_TAIL:
+        info.S, info.a, info.b = S, a, b
+    elif k is Kind.RNN:
+        info.S, info.a, info.b = S, NEG_INF, b
+    else:
+        raise UnsupportedOpError(node.name, f"no receptive-field rule for kind {k}")
+
+
+# --------------------------------------------------------------------------------------
+# pass 2: counts and states
+# --------------------------------------------------------------------------------------
+
+
+def _state_shape(shape: tuple, time_dim: Optional[int], batch_dim: Optional[int]) -> tuple:
+    out = []
+    for i, d in enumerate(shape):
+        if i == time_dim:
+            out.append("T")
+        elif batch_dim is not None and i == batch_dim:
+            out.append("B")
+        else:
+            out.append(int(d))
+    return tuple(out)
+
+
+def _frame_numel(shape: tuple, time_dim: int) -> int:
+    n = 1
+    for i, d in enumerate(shape):
+        if i != time_dim:
+            n *= int(d)
+    return n
+
+
+def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.ndarray, init_frames: int,
+              init_value: float, T_steady: int, frame_numel: int) -> StateSpec:
+    return StateSpec(name=name, owner=owner, role=role, time_dim=time_dim,
+                     shape=_state_shape(shape, time_dim, batch_dim), dtype=dtype,
+                     init_frames=int(init_frames), init_value=init_value,
+                     steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), frame_numel=frame_numel)
+
+
+def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_steady: int, states: list) -> None:
+    spec = info.spec
+    k = spec.kind
+    if k is Kind.CONST or spec.extra.get("output"):
+        return
+    if spec.extra.get("placeholder"):
+        info.counts = T.copy()
+        return
+    ins = _time_inputs(node, infos)
+    if not ins:
+        return
+    src, src_t = ins[0]
+    N_in = src.counts
+    idx = len(states)
+    sname = lambda role, extra="": f"s{idx + len([s for s in states if s.owner == node.name])}_{node.name}_{role}{extra}"
+
+    if k in (Kind.POINTWISE, Kind.LAYOUT):
+        info.counts = N_in.copy()
+    elif k is Kind.SYNC:
+        N = np.minimum.reduce([i.counts for i, _ in ins])
+        info.counts = N
+        for i, t in ins:
+            surplus = i.counts - N
+            if surplus.max() > 0:
+                info.needs_sync = True
+                info.sync_surplus[i.name] = surplus
+                states.append(_mk_state(sname("sync", f"_{i.name}"), node.name, "sync", i.shape, t, i.batch_dim, i.dtype,
+                                        surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t)))
+    elif k is Kind.WINDOW:
+        N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)
+        info.counts = N
+        frames = spec.pl + N_in - spec.s * N
+        states.append(_mk_state(sname("fifo"), node.name, "fifo", src.shape, src_t, src.batch_dim, src.dtype,
+                                frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t)))
+    elif k is Kind.CONVT:
+        tau, D, h = _convt_consts(spec)
+        N1 = spec.s * N_in
+        N2 = np.maximum(0, N1 - spec.p)
+        N = np.maximum(0, N2 - h)
+        info.counts = N
+        out_t = spec.out_time_dim
+        out_shape = info.shape
+        # tail: fixed tau frames of the (bias-free) output
+        states.append(_mk_state(sname("tail"), node.name, "tail", out_shape, out_t, info.batch_dim, info.dtype,
+                                np.full_like(T, tau), tau, 0.0, T_steady, _frame_numel(out_shape, out_t)))
+        if spec.p > 0:
+            states.append(_mk_state(sname("drop"), node.name, "drop", ("T",), 0, None, torch.int8,
+                                    np.maximum(0, spec.p - N1), spec.p, 0.0, T_steady, 1))
+        if h > 0:
+            states.append(_mk_state(sname("hold"), node.name, "hold", out_shape, out_t, info.batch_dim, info.dtype,
+                                    np.minimum(N2, h), 0, 0.0, T_steady, _frame_numel(out_shape, out_t)))
+    elif k is Kind.UPSAMPLE:
+        info.counts = spec.f * N_in
+    elif k is Kind.CROP_HEAD:
+        info.counts = np.maximum(0, N_in - spec.crop)
+        states.append(_mk_state(sname("drop"), node.name, "drop", ("T",), 0, None, torch.int8,
+                                np.maximum(0, spec.crop - N_in), spec.crop, 0.0, T_steady, 1))
+    elif k is Kind.CROP_TAIL:
+        info.counts = np.maximum(0, N_in - spec.crop)
+        states.append(_mk_state(sname("hold"), node.name, "hold", src.shape, src_t, src.batch_dim, src.dtype,
+                                np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t)))
+    elif k is Kind.RNN:
+        info.counts = N_in.copy()
+        # hidden state(s): shape from the module's second output
+        runs = spec.extra["runs"]
+        h_shape = runs.base[1]
+        h_dtype = runs.dtype[1]
+        h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
+        if spec.compute.get("lstm"):
+            for i, role in enumerate(("h", "c")):
+                st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,
+                               shape=_state_shape(h_shape[i], None, h_bdim[i] if isinstance(h_bdim, tuple) else None),
+                               dtype=h_dtype[i], frame_numel=0)
+                st.init_tensor = _rnn_h0(spec, i)
+                states.append(st)
+        else:
+            st = StateSpec(name=sname("h"), owner=node.name, role="h", time_dim=None,
+                           shape=_state_shape(h_shape, None, h_bdim), dtype=h_dtype, frame_numel=0)
+            st.init_tensor = _rnn_h0(spec, None)
+            states.append(st)
+    else:
+        raise UnsupportedOpError(node.name, f"no count rule for kind {k}")
+    info.states = [s for s in states if s.owner == node.name]
+
+
+def _rnn_h0(spec: TemporalSpec, which: Optional[int]):
+    h0 = spec.extra.get("h0")
+    if h0 is None:
+        return None
+    val = spec.extra.get("h0_value")
+    if val is None:
+        return None
+    return val[which] if which is not None else val
+
+
+# --------------------------------------------------------------------------------------
+# entry
+# --------------------------------------------------------------------------------------
+
+
+def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> Analysis:
+    order = [n.name for n in gm.graph.nodes]
+    nodes = {n.name: n for n in gm.graph.nodes}
+    input_name = next(n for n in order if infos[n].spec.extra.get("placeholder"))
+    output_node = next(n for n in order if nodes[n].op == "output")
+
+    # resolve RNN constant h0 values
+    for name in order:
+        spec = infos[name].spec
+        if spec.kind is Kind.RNN and spec.extra.get("h0") is not None:
+            from torch.utils._pytree import tree_map
+            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target).detach().clone(), spec.extra["h0"])
+
+    for name in order:
+        _pass_rf(nodes[name], infos[name], infos)
+
+    # min hop
+    H = 1
+    for name in order:
+        S = infos[name].S
+        if S is not None:
+            H = _lcm(H, S.numerator)
+    if hop is None:
+        hop = H
+    if hop % H != 0:
+        import warnings
+        warnings.warn(f"hop={hop} is not a multiple of the minimal hop {H}: per-call shapes will not be constant")
+
+    # output summary
+    out_infos = []
+    for info, _ in _time_inputs(nodes[output_node], infos):
+        out_infos.append(info)
+    rf = max([float(i.b - (i.a if i.a != NEG_INF else i.b)) for i in out_infos] + [0.0])
+    look = max([float(i.b) for i in out_infos] + [0.0])
+    T_max = int(max(4 * hop, 2 * math.ceil(rf) + 2 * hop, 64))
+    T_max = ((T_max + hop - 1) // hop) * hop
+    T_steady = T_max
+    T = np.arange(T_max + 1, dtype=np.int64)
+
+    states: list = []
+    for name in order:
+        _pass_counts(nodes[name], infos[name], infos, T, T_steady, states)
+
+    for name in order:
+        info = infos[name]
+        if info.S is not None:
+            ins = _time_inputs(nodes[name], infos)
+            info.in_frames_per_call = (hop / ins[0][0].S) if ins else Fraction(hop)
+            info.out_frames_per_call = hop / info.S
+
+    x_shape = infos[input_name].shape
+    bdim = infos[input_name].batch_dim
+    for st in states:
+        st.example_batch = None if bdim is None else int(x_shape[bdim])
+    an = Analysis(infos=infos, order=order, input_name=input_name, output_node=output_node, min_hop=H, hop=hop,
+                  T_max=T_max, state_specs=states, output_infos=out_infos,
+                  example_batch=None if bdim is None else int(x_shape[bdim]))
+    return an
+
+
+def getattr_recursive(obj, target: str):
+    for a in target.split("."):
+        obj = getattr(obj, a)
+    return obj

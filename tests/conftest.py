@@ -1,0 +1,34 @@
+import random
+
+import pytest
+import torch
+import torch.fx as fx
+
+from streamization import streamize
+from streamization.runner import verify_equivalence
+
+
+def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
+    model = model.eval()
+    gm = fx.symbolic_trace(model)
+    res = streamize(gm, x, time_dim, batch_dim=batch_dim)
+    H = res.min_hop
+    L = x.shape[time_dim if time_dim >= 0 else x.dim() + time_dim]
+    if hops is None:
+        hops = sorted({1, H, 2 * H, H + 1, max(1, L // 3), L})
+    worst = verify_equivalence(gm, res, x, hops=hops, rtol=rtol, atol=atol)
+    rng = random.Random(seed)
+    for _ in range(2):
+        sizes, rem = [], L
+        while rem > 0:
+            c = rng.randint(0, min(rem, 3 * H + 2))
+            sizes.append(c)
+            rem -= c
+        worst = max(worst, verify_equivalence(gm, res, x, chunk_sizes=sizes, rtol=rtol, atol=atol))
+    return res, worst
+
+
+@pytest.fixture
+def streams_equal():
+    return assert_streams_equal

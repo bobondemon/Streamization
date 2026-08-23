@@ -1,0 +1,22 @@
+[project]
+name = "streamization"
+version = "0.1.0"
+description = "Turn an offline torch.fx.GraphModule into a streaming (chunk-by-chunk) GraphModule with receptive-field / buffer analysis."
+requires-python = ">=3.10"
+dependencies = ["torch>=2.1", "numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["streamization", "model_zoo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning"]
