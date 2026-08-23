@@ -560,6 +560,8 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
     if not isinstance(time_item, slice):
         raise ctx.err("unsupported index on the time axis")
     st, sp, step = time_item.start, time_item.stop, time_item.step
+    if any(isinstance(v, Node) for v in (st, sp, step)):
+        raise ctx.err("slicing the time axis with a dynamic (data-dependent) bound is not streamable")
     if step not in (None, 1):
         raise ctx.err("strided slicing on the time axis is not supported")
     out_t = ctx.out_time_dim
