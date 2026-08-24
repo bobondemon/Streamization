@@ -6,6 +6,33 @@ Steps
   3. adapter            = model_zoo.pretrained_demucs.DemucsStreamable (== original on valid lengths)
   4. streamize the adapter, print the analysis report, stream the clip in 16 ms chunks and flush
   5. compare stream vs offline, write the wavs, cross-check latency against the official DemucsStreamer
+
+Demucs architecture (dns48 defaults: chin=chout=1, hidden=48, depth=5, kernel_size=8, stride=4,
+resample=4, causal=True, growth=2, glu=True; see denoiser.demucs.Demucs):
+
+    wav (B,1,L)
+      -> normalize            divide by the utterance std (done outside the graph here, see .normalise())
+      -> pad to valid_length  so every conv below consumes its input exactly, no leftover samples
+      -> resample x4          upsample2 x2, a symmetric windowed-sinc FIR (the *only* non-causal op:
+                               interpolating one sample needs ~56 taps of future input either side)
+      -> encoder x5           Conv1d(k=8,s=4) -> ReLU -> Conv1d(.,.,1) -> GLU, channels 1->48->96->192->384->768,
+                               time axis /4 each layer; every layer's output is stashed for a decoder skip
+      -> LSTM bottleneck      BLSTM(chin=768, bi=not causal): causal=True picks a *unidirectional* LSTM here
+                               and only here does the `causal` flag change the graph
+      -> decoder x5           skip-add (U-Net) -> Conv1d(.,.,1) -> GLU -> ConvTranspose1d(k=8,s=4), time axis x4
+      -> resample /4          downsample2 x2, symmetric sinc FIR again (mirrors the upsample's lookahead)
+      -> trim to L, x std     undo the padding and the normalization
+
+Where causal lives: the encoder/decoder convs have no padding, so each already only reads a bounded,
+fixed window of input (no unbounded future) regardless of `causal` -- they're streamed by carrying the
+few boundary samples across chunks (state), not by anything the `causal` flag changes. `causal` only
+switches the LSTM between unidirectional (bounded lookahead, unbounded receptive field into the past)
+and bidirectional (needs the whole future sequence). The one place true lookahead comes from is the
+sinc resampling FIR (symmetric kernel), which is why this model is "low-latency" rather than 0-latency.
+`model_zoo.pretrained_demucs.DemucsStreamable` requires `causal=True` and swaps that resampling FIR for
+an equivalent ConvTranspose1d/Conv1d so `streamization.streamize()` (see the analysis it prints below)
+can derive the exact lookahead/receptive-field/state-buffer sizes from the graph instead of them being
+hand-derived, as they are in the original package's `denoiser.demucs.DemucsStreamer`.
 """
 import json
 import math
