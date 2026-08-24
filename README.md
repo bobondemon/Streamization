@@ -155,8 +155,9 @@ equals the original `Demucs.forward` on valid lengths (`tests/test_pretrained_de
 
 ## Model zoo
 
-`model_zoo/` holds 85 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
-composites, the pre-trained Demucs adapter, and models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
+`model_zoo/` holds 93 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+composites, the pre-trained Demucs adapter, the image backbones of the receptive-field validation below, and
+models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
 offline model; see `examples/crnn.py` for an end-to-end walk-through.
 
@@ -164,7 +165,49 @@ offline model; see `examples/crnn.py` for an end-to-end walk-through.
 .venv/bin/python -m pytest -p no:logging -p no:warnings
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # needs the optional packages from Setup and network for the weights / clip
+.venv/bin/python examples/rf_backbones.py
 ```
+
+## Validation against `google-research/receptive_field`
+
+[google-research/receptive_field](https://github.com/google-research/receptive_field) is the reference
+implementation of the same Distill article (formerly `tf.contrib.receptive_field`). Its README publishes the
+receptive field, effective stride and effective padding of a set of TF-slim backbones, which gives an external
+check on the arithmetic in `analysis.py`. The two vocabularies describe the same interval — output `j` reads
+input `[j*S - padding, j*S - padding + rf - 1]`:
+
+| reference | streamization |
+|---|---|
+| receptive field | `rf = b - a + 1` (`Report.receptive_field`) |
+| effective stride | `S` (`Report.effective_stride`) |
+| effective padding | `-a` (`Report.effective_padding`) |
+
+[`model_zoo/rf_backbones.py`](model_zoo/rf_backbones.py) ports those backbones to PyTorch. They are image
+CNNs, so the time axis is the `H` axis of an `NCHW` tensor (`time_dim=2`); the networks are symmetric in `H`
+and `W`, so the single-axis result is the published number. Two "SAME" conventions have to be reproduced
+faithfully — they do not change the receptive field but they do change the effective padding: TF
+`padding='SAME'` pads `max(k - s, 0)` (so a 3x3 stride-2 layer has `pad_left = 0`), while slim's
+`resnet_utils.conv2d_same` pads `k - 1` *independently of the stride* (`pad_left = 1` for the same layer).
+`slim.max_pool2d` defaults to `VALID`.
+
+`.venv/bin/python examples/rf_backbones.py` streamizes each one and prints:
+
+| model | receptive field | effective stride | effective padding | stream vs offline |
+|---|---|---|---|---|
+| alexnet_v2 | 195 | 32 | 64 | 6.7e-08 |
+| vgg_16 | 212 | 32 | 90 | 2.2e-08 |
+| mobilenet_v1 | 315 | 32 | 126 | 7.6e-19 |
+| mobilenet_v1_075 | 315 | 32 | 126 | 2.2e-19 |
+| resnet_v1_50 | 483 | 32 | 239 | 1.7e-08 |
+| resnet_v1_101 | 1027 | 32 | 511 | 3.0e-08 |
+| resnet_v1_152 | 1507 | 32 | 751 | 1.7e-08 |
+| resnet_v1_200 | 1763 | 32 | 879 | 2.2e-08 |
+
+All eight match the reference table exactly. `tests/test_receptive_field_reference.py` asserts the numbers
+(and that autograd's actual per-row dependencies of `resnet_v1_50` are exactly `[j*S + a, j*S + b]`); because
+the models are registered in the zoo, `tests/test_model_zoo.py` additionally checks that they stream exactly.
+The four Inception variants of the reference table (`inception_v2/v3/v4`, `inception_resnet_v2`) are not
+ported yet.
 
 ## Notes / limitations
 

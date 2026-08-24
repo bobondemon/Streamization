@@ -121,6 +121,19 @@ class Report:
         return self.analysis.receptive_field
 
     @property
+    def effective_stride(self):
+        """Net-input frames per output frame (`S`); the 'effective stride' of the RF literature."""
+        return self.analysis.S_out
+
+    @property
+    def effective_padding(self):
+        """`-a` of the output: output frame `j` starts at input frame `j*S - effective_padding`."""
+        infos = self.analysis.output_infos
+        if not infos or infos[0].a is None or infos[0].a == NEG_INF:
+            return None
+        return -infos[0].a
+
+    @property
     def lookahead(self):
         return self.analysis.lookahead
 
