@@ -23,12 +23,23 @@ y_tail = runner.flush()         # end of stream: injects every layer's right pad
 
 ## Setup (uv-managed virtual environment)
 
+`uv.lock` pins every dependency, so the environment is reproducible; `.python-version` pins the interpreter
+to 3.10 (uv downloads it if the machine does not have it).
+
 ```bash
-uv venv .venv --python 3.10
-uv pip install --python .venv/bin/python -e ".[dev]"          # streamization + torch + numpy + pytest
-uv pip install --python .venv/bin/python soundfile            # optional: real-audio example
+uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile
 uv pip install --python .venv/bin/python --no-deps denoiser   # optional: pre-trained Demucs dns48 (weights downloaded on first use)
 ```
+
+`denoiser` stays outside the lock on purpose: its metadata requires `torchaudio`, `hydra-core<1.0`,
+`sounddevice` and three more packages, which would pin `torchaudio` against `torch` for the sake of one
+optional example. `--no-deps` installs only the module, which is all `examples/demucs_dns48.py` needs.
+
+Note that a later plain `uv sync` makes the environment match the lock exactly and therefore **removes**
+`denoiser`; use `uv sync --all-extras --inexact` to keep it.
+
+To change a dependency, edit `pyproject.toml` and run `uv lock` (or `uv lock --upgrade-package torch` to move
+a single pin), then `uv sync --all-extras`. Commit `uv.lock` together with the `pyproject.toml` change.
 
 All commands below assume the project venv (`.venv/bin/python`); `tests/` and `examples/` that need the optional
 packages skip themselves when those are missing.

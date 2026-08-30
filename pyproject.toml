@@ -7,6 +7,7 @@ dependencies = ["torch>=2.1", "numpy"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+audio = ["soundfile"]          # examples/demucs_dns48.py: read/write wav
 
 [build-system]
 requires = ["setuptools>=68"]
