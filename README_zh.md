@@ -1,0 +1,223 @@
+# Streamization — 串流化：offline 模型進，即時串流模型出，結果分毫不差。
+
+English version: [README.md](README.md)
+
+把一個以 `torch.fx.GraphModule` 表示的 **offline** 序列模型，轉成沿著指定時間軸逐 chunk 處理的 **streaming**
+`torch.fx.GraphModule`，並回報每個 node 的 receptive field（感受野）/ frame rate（幀率）/ padding / buffer 記憶體。
+
+```python
+import torch, torch.fx as fx
+from streamization import streamize
+
+gm = fx.symbolic_trace(model.eval())
+result = streamize(gm, example_input, time_dim=-1)   # example_input：一條序列，例如 (B, C, T)
+
+print(result.analysis)          # 每個 node 一列的表格 + 最小 hop、receptive field、lookahead、keeping / working buffer
+
+runner = result.runner()        # 幫你保管 state
+for chunk in chunks:            # 任意 chunk 長度；result.hop（= 最小 hop）可讓每次呼叫的 shape 固定
+    y = runner.feed(chunk)      # warm-up 期間（lookahead）可能比預期短
+y_tail = runner.flush()         # 串流結尾：注入每一層的 right padding，吐出剩餘的幀
+```
+
+對 **任何** 切塊方式，`torch.cat([y_1, ..., y_n, y_tail], time)` 都等於 `gm(x)`（allclose）。
+
+## 安裝（uv 管理的虛擬環境）
+
+`uv.lock` 鎖定所有相依套件，環境可重現；`.python-version` 把直譯器固定在 3.10（機器上沒有的話 uv 會自動下載）。
+
+```bash
+uv sync --all-extras                                          # 依 uv.lock 建立 .venv：streamization + torch + numpy + pytest + soundfile
+uv pip install --python .venv/bin/python --no-deps denoiser   # 選用：pre-trained 的 Demucs dns48（權重第一次使用時下載）
+```
+
+`denoiser` 刻意不放進 lock：它的 metadata 要求 `torchaudio`、`hydra-core<1.0`、`sounddevice` 等六個套件，會為了一個
+選用範例把 `torchaudio` 和 `torch` 綁死。`--no-deps` 只安裝模組本身，這正是 `examples/demucs_dns48.py` 所需要的全部。
+
+注意：之後再跑一次單純的 `uv sync` 會讓環境完全對齊 lock，因此會 **移除** `denoiser`；要保留請用
+`uv sync --all-extras --inexact`。
+
+要更動相依套件：修改 `pyproject.toml` 後執行 `uv lock`（或用 `uv lock --upgrade-package torch` 只動一個 pin），
+再 `uv sync --all-extras`。`uv.lock` 要和 `pyproject.toml` 的變更一起 commit。
+
+下面所有指令都假設使用專案的 venv（`.venv/bin/python`）；需要選用套件的 `tests/` 與 `examples/` 在套件缺席時會自行跳過。
+
+## 你會得到什麼
+
+`streamize()` 回傳一個 `StreamizeResult`：
+
+| 欄位 | 意義 |
+|---|---|
+| `forward_gm` | `forward(x_chunk, *states) -> (y_chunk, *new_states)`；純函數、無副作用 |
+| `flush_gm` | `flush(x_last, *states) -> (y_tail, *residual_states)`；`x_last` 可以是空的 |
+| `state_specs` | 每個攜帶的 tensor 一個 `StateSpec`：所屬 node、角色、shape（`'T'` = 時間、`'B'` = batch）、dtype、init / steady / max 幀數與 bytes |
+| `init_state(batch_size)` | 初始 state（left padding 的值、RNN 的零 hidden state） |
+| `hop`、`min_hop` | 每次呼叫的幀數；若是 `min_hop` 的倍數，warm-up 後每次呼叫的 shape 都固定 |
+| `analysis` | `Report`（表格、dict、keeping / working buffer） |
+
+報表對每個 node 列出：有效 kernel `k`、stride `s`、左 / 右 padding、累積 stride `S`（每個輸出幀對應幾個網路輸入幀）及其
+倒數 rate、相對於錨點 `j*S` 的 receptive-field 偏移 `[a, b]`、總 receptive field、lookahead、每次呼叫的輸入 / 輸出幀數、
+state 幀數、keeping bytes，以及該 node 執行時同時存活的峰值 bytes。
+
+* **keeping buffer** — 呼叫之間攜帶的記憶體（conv 的 FIFO、分支對齊用的 delay line、transposed-conv 的 overlap tail、
+  RNN hidden state）。同時回報 steady state 與 warm-up 期間的最大值。
+* **working buffer** — 一次 steady-state 呼叫中同時存活的 tensor storage 峰值，以 `fx.Interpreter` 實測
+  （view 共用 storage，不重複計算）。
+* **最小 hop（minimal hop）** — 所有累積 stride 分子的 `lcm`；例如 conv(s=2) → convT(s=3) → conv(s=2) 的 rate 是
+  1、1/2、3/2、3/4，最小 hop 就是 4 個輸入幀（每次呼叫 4 → 2 → 6 → 3 幀）。
+* **分支對齊（branch alignment）** — 對每個多輸入 node（`add`、`cat`…）報表列出各分支的 receptive-field 偏移 `[a, b]`、
+  中心 `(a + b) / 2`，以及串流 graph 為了對齊而讓該分支延遲的幀數（插入的 delay-line state）。中心不一致的分支會被標記為
+  `MISALIGNED` — 這就是 Distill 文章的對齊準則（見下）。
+
+```
+branch alignment (multi-input nodes; offsets in net-input frames, delay in frames of that branch):
+  add:   relu [0, 2] centre=1   delay=0 | relu_1 [-1, 1] centre=0 delay=1  -> MISALIGNED centres (spread 1; re-aligned by delay lines)
+  add_1: add [-1, 2] centre=1/2 delay=0 | x [0, 0] centre=0 delay=2        -> MISALIGNED centres (spread 1/2; re-aligned by delay lines)
+```
+（`to_dict()["sync"]` 帶有同樣的資訊。）
+
+## 語意：exact FIFO
+
+每個 temporal node 保有一個 input FIFO，初始內容是該層的 **left padding**（零，max-pooling 則是 `-inf`）。每次呼叫它把
+新幀接上去，吐出所有已完全確定的輸出幀，其餘留著。因此
+
+* 最前面幾次呼叫吐出的幀較少（可能為零）— 這就是網路的 **lookahead** — 而最後幾幀要等 `flush()` 才會出現，
+  `flush()` 會把每一層 **自己的 right padding** 餵給它（對網路輸入補零是錯的，因為深層有 bias 與非線性）；
+* lookahead 不同的分支（residual、U-Net skip）會用 delay-line FIFO 重新對齊；
+* 結果與序列怎麼切塊無關，並且與 offline 模型 `allclose`。
+
+分析遵循
+[Araujo et al., *Computing Receptive Fields of Convolutional Neural Networks*, Distill 2019](https://distill.pub/2019/computing-receptive-fields/)
+的 receptive-field 算術，推廣到任意 DAG 與分數 frame rate（transposed convolution、upsampling）。
+
+### 多路徑 graph 的對齊問題
+
+Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未對齊）：
+
+1. **effective stride 不同** — 兩條分支以不同的 rate 產生特徵。這種分支只有在某個依賴長度的 op（adaptive pooling、
+   依資料的 slice）強迫兩者長度相等時才能逐元素合併；那些 op 會被拒絕，而且分析還會檢查每個多輸入 node 的所有輸入
+   累積 stride 是否相同（`AlignmentError`）。所以有這個問題的 graph 到不了 builder。
+2. **receptive-field 中心不同** — 例如只有一條分支用不對稱 padding。offline 模型仍然是定義良好的函數，只是各分支的
+   lookahead 不同。串流 graph 在合流 node 為每個分支加上 delay-line FIFO（大小由各分支的幀數模擬導出），結果仍然精確。
+   報表把這些 node 標記為 `MISALIGNED` 並顯示插入的延遲，因為中心不一致通常是模型作者會想知道的事。
+
+任何通過分析的 graph 都必定存在 steady state：在最小 hop 的倍數下，每個 node 吐出的幀數是呼叫次數的仿射函數且斜率相同，
+所以 warm-up 之後每個 state 的大小都是常數（不是倍數時則以 `min_hop` 為週期）。
+
+## 支援的 op（v1）
+
+* pointwise：activation、BatchNorm（eval）、非時間維上的 LayerNorm / Linear / softmax / reduction、
+  與常數廣播的逐元素運算、dropout（eval）
+* layout：`transpose / permute / view / reshape / flatten / unsqueeze / squeeze / contiguous / getitem`（時間軸的裁切
+  `x[..., c:]`、`x[..., :-c]` 變成 delay / hold state）
+* window：`Conv1d / Conv2d`、`MaxPool / AvgPool`（1d / 2d）、`F.pad`、`ConstantPad*` — 時間可以是任一空間軸
+* 多輸入 op（`add`、`mul`、`cat`、`stack`、`where`…），自動分支對齊
+* `nn.RNN / GRU / LSTM`（單向；攜帶 hidden state）
+* `ConvTranspose1d / 2d`（overlap-add）、`nn.Upsample / F.interpolate`（`nearest`、整數倍）
+
+以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的
+softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、雙向 RNN、`ceil_mode`
+pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、
+`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op
+沿時間是 pointwise。
+
+## 串流化你自己的 backbone
+
+`streamize()` 可以用在任何 `nn.Module` / `GraphModule` 上；model zoo 只是回歸測試的語料庫。真實模型通常需要先包一層薄薄的
+**adapter**，因為它們的 `forward` 常把可串流的核心包在整句層級的 glue 裡：
+
+* 整段訊號的統計量（`x / x.std()`）、依長度的 padding（`F.pad(x, (0, valid_length(L) - L))`）與最後的裁切（`x[..., :L]`）
+  → 移到模組外面 / 對 valid length 直接拿掉；
+* 用 `stack` / strided view 寫的重取樣 → 改寫成等價的 `ConvTranspose1d` / `Conv1d`；
+* `skip[..., :x.shape[-1]]` 這類動態 slice → 長度合法後直接寫成 `x + skip`。
+
+只接受長度 `L0 + k·P` 的模型（valid conv + skip connection）應該把 `length_step=P` 傳給 `streamize()`；否則時間軸分析會先試
+2L，再自動搜尋共同週期。把改好的模型註冊到 `model_zoo`（可選 `hops=`、`length_step=`，以及需要下載權重時的
+`ZooUnavailable` 保護）就能納入回歸測試。
+
+### 真實 pre-trained 模型：Demucs dns48（facebookresearch/denoiser）
+
+[`model_zoo/pretrained_demucs.py`](model_zoo/pretrained_demucs.py) 改接了 causal 即時語音增強模型 `dns48`
+（18.9 M 參數，權重由 `denoiser` 套件下載，見安裝）：sinc 的 `upsample2` / `downsample2` 改成固定 kernel 的
+transposed / strided convolution（與原版相等到 ~1e-6），normalisation 由呼叫端套用，其餘全部原樣重用，所以 adapter 在
+valid length 上等於原始的 `Demucs.forward`（`tests/test_pretrained_demucs_dns48.py`）。
+`.venv/bin/python examples/demucs_dns48.py` 會下載一段 5 秒的 VOiCES 含噪語音（torchaudio 教學素材）並回報：
+
+| | |
+|---|---|
+| 最小 hop | 256 samples = 16 ms |
+| offline 模型的演算法 lookahead | 763 samples = 47.7 ms（非 causal 的 sinc 重取樣 + valid conv） |
+| stream vs offline（16 ms chunk + flush） | 最大絕對差 7e-8，SNR 109 dB |
+| keeping / working buffer | 187 KiB / 701 KiB，32 個 state tensor（skip-connection 的 delay line 最長 427 幀） |
+| 作者手寫的 `DemucsStreamer` | latency 41 ms，但對 offline 模型只有 7.7 dB SNR（running normalisation、較短的 lookahead） |
+
+## Model zoo
+
+`model_zoo/` 有 93 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、
+pre-trained Demucs adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py`
+用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的
+逐步示範見 `examples/crnn.py`。
+
+```bash
+.venv/bin/python -m pytest -p no:logging -p no:warnings
+.venv/bin/python examples/crnn.py
+.venv/bin/python examples/demucs_dns48.py   # 需要安裝章節的選用套件，以及下載權重 / 音檔的網路
+.venv/bin/python examples/rf_backbones.py
+```
+
+## 對照 `google-research/receptive_field` 驗證
+
+[google-research/receptive_field](https://github.com/google-research/receptive_field) 是同一篇 Distill 文章的參考實作
+（前身是 `tf.contrib.receptive_field`）。它的 README 公布了一組 TF-slim backbone 的 receptive field、effective stride 與
+effective padding，正好可以外部檢驗 `analysis.py` 的算術。兩套詞彙描述的是同一個區間 — 輸出 `j` 讀取輸入
+`[j*S - padding, j*S - padding + rf - 1]`：
+
+| 參考實作 | streamization |
+|---|---|
+| receptive field | `rf = b - a + 1`（`Report.receptive_field`） |
+| effective stride | `S`（`Report.effective_stride`） |
+| effective padding | `-a`（`Report.effective_padding`） |
+
+[`model_zoo/rf_backbones.py`](model_zoo/rf_backbones.py) 把那些 backbone 移植到 PyTorch。它們是影像 CNN，所以時間軸取
+`NCHW` tensor 的 `H` 軸（`time_dim=2`）；網路在 `H` 與 `W` 上對稱，因此單軸結果就是公布的數字。有兩種「SAME」慣例必須
+忠實重現 — 它們不改變 receptive field，但會改變 effective padding：TF 的 `padding='SAME'` 補 `max(k - s, 0)`
+（所以 3x3 stride-2 的層 `pad_left = 0`），而 slim 的 `resnet_utils.conv2d_same` 補 `k - 1`、*與 stride 無關*
+（同一層 `pad_left = 1`）。`slim.max_pool2d` 預設是 `VALID`。
+
+`.venv/bin/python examples/rf_backbones.py` 把每一個都串流化並印出：
+
+| 模型 | receptive field | effective stride | effective padding | stream vs offline |
+|---|---|---|---|---|
+| alexnet_v2 | 195 | 32 | 64 | 6.7e-08 |
+| vgg_16 | 212 | 32 | 90 | 2.2e-08 |
+| mobilenet_v1 | 315 | 32 | 126 | 7.6e-19 |
+| mobilenet_v1_075 | 315 | 32 | 126 | 2.2e-19 |
+| resnet_v1_50 | 483 | 32 | 239 | 1.7e-08 |
+| resnet_v1_101 | 1027 | 32 | 511 | 3.0e-08 |
+| resnet_v1_152 | 1507 | 32 | 751 | 1.7e-08 |
+| resnet_v1_200 | 1763 | 32 | 879 | 2.2e-08 |
+
+八個全部與參考表完全相符。`tests/test_receptive_field_reference.py` 斷言這些數字（並確認 autograd 對 `resnet_v1_50` 每一
+列的實際依賴正好是 `[j*S + a, j*S + b]`）；因為這些模型註冊在 zoo 裡，`tests/test_model_zoo.py` 也會檢查它們串流精確。
+參考表中的四個 Inception 變體（`inception_v2/v3/v4`、`inception_resnet_v2`）尚未移植。
+
+## 備註 / 限制
+
+* 「精確」指的是 fp32 下的 `torch.allclose(rtol=1e-5, atol=1e-6)`（不同 chunk 長度可能走到不同的 kernel）。
+* warm-up 期間 shape 會變；warm-up 之後且 hop 是 `min_hop` 的倍數時 shape 固定。
+* 只支援一個帶時間軸的 tensor 輸入；`init_state` 的 batch 大小預設為範例輸入的。
+* receptive-field 的區間界限在整數 stride 的路徑上是緊的，跨分數 rate 時是超集合。
+
+## Roadmap / TODO
+
+* **靜態 shape 的 steady-state graph**：在 `min_hop` 的倍數下 warm-up 之後每個 tensor 的 shape 都固定，所以可以再產生第二個
+  把所有長度算術摺成常數的 `GraphModule` — 對 `torch.compile` 友善，也更接近嵌入式部署的需求（固定的 keeping / working
+  buffer、沒有 warm-up 分支）。
+* linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
+* 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
+* 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
+* 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
+* **torchao 量化**：接受帶有 [torchao](https://github.com/pytorch/ao) quantization node 的 graph
+  （經 `quantize_()` 轉換的 linear / conv 模組、quantize–dequantize op、`AffineQuantizedTensor` 權重）—
+  把 (de)quantize op 歸類為沿時間 pointwise，讓串流 wrapper（`_StreamConv` 等）直接重用量化後的權重而不是 `m.weight`，
+  並以 *量化後的* offline 模型作為串流結果的驗證基準。

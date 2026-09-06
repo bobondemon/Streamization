@@ -1,4 +1,6 @@
-# streamization
+# Streamization — Offline models in, real-time streaming models out. Exactly.
+
+繁體中文版：[README_zh.md](README_zh.md)
 
 Turn an **offline** sequence model given as a `torch.fx.GraphModule` into a **streaming** `torch.fx.GraphModule`
 that processes the sequence chunk by chunk along a chosen time axis, and report the receptive field /
@@ -236,3 +238,7 @@ ported yet.
 * Block-wise / causal attention with a KV cache (currently rejected).
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
 * Exact (non-interval) receptive-field sets across fractional-rate paths.
+* **torchao quantization**: accept graphs carrying [torchao](https://github.com/pytorch/ao) quantization nodes
+  (`quantize_()`-converted linear / conv modules, quantize–dequantize ops, `AffineQuantizedTensor` weights) —
+  classify the (de)quantize ops as pointwise along time, let the streaming wrappers (`_StreamConv`, ...) reuse the
+  quantized weights instead of `m.weight`, and verify the stream against the *quantized* offline model.
