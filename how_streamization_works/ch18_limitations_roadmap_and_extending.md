@@ -1,6 +1,6 @@
 # Chapter 18 — Limitations, roadmap, and extending the library
 
-[← Table of contents](table_of_content.md) · 中文版：[ch18_limitations_roadmap_and_extending_zh.md](ch18_limitations_roadmap_and_extending_zh.md) · Next: [Appendix A — Formula cheat-sheet](appendix_a_formula_cheatsheet.md)
+[← Table of contents](table_of_content.md) · 中文版：[ch18_limitations_roadmap_and_extending_zh.md](ch18_limitations_roadmap_and_extending_zh.md) · Next: [Chapter 19 — Lookahead vs latency](ch19_lookahead_vs_latency_label_shift.md)
 
 ## Goal
 
@@ -446,5 +446,6 @@ because no handler / builder recipe exists (group (c) in disguise); the §3.4 ch
 
 ## Next
 
-[Appendix A — Formula cheat-sheet](appendix_a_formula_cheatsheet.md): the Distill formulas, this repo's
-generalisations, `N(T)` and the state-size formulas on one page.
+[Chapter 19 — Lookahead vs latency: label shifting and causal models](ch19_lookahead_vs_latency_label_shift.md):
+the reported lookahead is structural; shifting the training labels turns it into a latency / accuracy knob, and
+`d = b` is a causal model. Then [Appendix A](appendix_a_formula_cheatsheet.md) collects every formula on one page.

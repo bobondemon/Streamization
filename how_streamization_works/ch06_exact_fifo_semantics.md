@@ -59,6 +59,10 @@ first 4-frame call emits 0 frames because `b = 6`), and thereafter one frame per
 warm-up the FIFOs grow from `init` towards `steady`; some states overshoot (`max > steady`, e.g. the CRNN's
 `s3_pool_fifo` holds 1 frame at odd `T` and 0 at even `T`).
 
+`b` is a property of the graph, not of the task: the *real* latency also depends on which time each output frame
+is trained to describe. Shifting the training labels by `d` frames gives latency `b − d`, and `d = b` makes the
+model causal. [Chapter 19](ch19_lookahead_vs_latency_label_shift.md) works this out.
+
 ### 1.4 `flush()`: per-layer right padding
 
 At the end of the stream the last `b` output frames are still missing: the offline model produced them by

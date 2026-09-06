@@ -52,6 +52,9 @@ state 的大小從這些陣列讀出：`init_frames` 是 padding（`pl`，計數
 在這段 warm-up 裡各 FIFO 從 `init` 長到 `steady`；有些 state 會超過（`max > steady`，例如 CRNN 的 `s3_pool_fifo`
 在 `T` 為奇數時持有 1 幀、偶數時 0 幀）。
 
+`b` 是 graph 的性質，不是任務的性質：*實際* latency 還取決於每個輸出幀被訓練成描述哪個時間。把訓練 label 平移 `d` 幀，
+latency 就是 `b − d`；`d = b` 時模型就是 causal 的。[第 19 章](ch19_lookahead_vs_latency_label_shift_zh.md) 會完整推導。
+
 ### 1.4 `flush()`：逐層注入 right padding
 
 串流結尾時最後 `b` 個輸出幀還沒出來：offline 模型是靠讀取它的 **right padding** 產生的。`flush_gm` 是第二張圖，其中每個

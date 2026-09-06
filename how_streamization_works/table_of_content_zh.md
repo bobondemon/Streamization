@@ -48,6 +48,7 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 | 16 | [案例：pre-trained Demucs dns48](ch16_case_study_demucs_dns48_zh.md) | adapter 模式（normalisation 移到外面、valid length、sinc 重取樣改寫成 conv / transposed conv）、`length_step`、latency / buffer / SNR 數字、與官方 streamer 的對照 | `model_zoo/pretrained_demucs.py`、`examples/demucs_dns48.py` |
 | 17 | [案例：影像 backbone 對照 `google-research/receptive_field`](ch17_case_study_rf_backbones_zh.md) | TF `SAME` 與 slim `conv2d_same` 的差別、把 `H` 軸當「時間」、8/8 與參考表相符、autograd 驗 row 依賴 | `model_zoo/rf_backbones.py`、`examples/rf_backbones.py` |
 | 18 | [限制、roadmap 與擴充方式](ch18_limitations_roadmap_and_extending_zh.md) | 每個被拒絕的 op 為什麼無法串流、roadmap、如何新增 handler 或新的 `Kind` | `README.md`、`model_zoo/unsupported.py` |
+| 19 | [Lookahead 與 latency：label 平移與 causal model](ch19_lookahead_vs_latency_label_shift_zh.md) | 報表的 lookahead `b` 是結構性的；label 平移 `d` 得到 latency `b − d`，`d = b` 就是 causal model（等價於 causal padding）、換掉的是什麼、邊界與 `S` 的細節 | `analysis.py:_pass_rf`、`temporal.py:lookahead` |
 
 ## 附錄
 
@@ -62,4 +63,4 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 * **Day 2** — ch04–ch06（對齊、分數幀率、FIFO 語意）。
 * **Day 3–4** — ch07–ch11（軸追蹤、registry、analysis）。
 * **Day 5** — ch12–ch14（builder、runner、report）。
-* **Day 6** — ch15–ch18 與附錄；最後做 ch18 的「擴充 library」練習。
+* **Day 6** — ch15–ch19 與附錄；最後做 ch18 的「擴充 library」練習與 ch19 的 label 平移實驗。

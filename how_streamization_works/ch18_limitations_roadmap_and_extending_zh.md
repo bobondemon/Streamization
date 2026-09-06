@@ -1,6 +1,6 @@
 # 第 18 章 — 限制、roadmap 與擴充方式
 
-[← 回大綱](table_of_content_zh.md) · English: [ch18_limitations_roadmap_and_extending.md](ch18_limitations_roadmap_and_extending.md) · 下一章：[附錄 A — 公式速查表](appendix_a_formula_cheatsheet_zh.md)
+[← 回大綱](table_of_content_zh.md) · English: [ch18_limitations_roadmap_and_extending.md](ch18_limitations_roadmap_and_extending.md) · 下一章：[第 19 章 — Lookahead 與 latency](ch19_lookahead_vs_latency_label_shift_zh.md)
 
 ## 目標
 
@@ -421,5 +421,6 @@ torch.cumsum(x, dim=1)     OK
 
 ## 下一章
 
-[附錄 A — 公式速查表](appendix_a_formula_cheatsheet_zh.md)：Distill 公式、本 repo 的推廣、`N(T)` 與 state 大小
-公式，一頁看完。
+[第 19 章 — Lookahead 與 latency：label 平移與 causal model](ch19_lookahead_vs_latency_label_shift_zh.md)：
+報表的 lookahead 是結構性的；平移訓練 label 會把它變成 latency / accuracy 的旋鈕，而 `d = b` 就是 causal model。
+接著 [附錄 A](appendix_a_formula_cheatsheet_zh.md) 把全書公式集中在一頁。

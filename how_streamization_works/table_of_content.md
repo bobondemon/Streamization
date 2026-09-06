@@ -52,6 +52,7 @@ with hands-on exercises with reference answers.
 | 16 | [Case study: pre-trained Demucs dns48](ch16_case_study_demucs_dns48.md) | the adapter pattern (normalisation outside, valid lengths, sinc resampling as conv / transposed conv), `length_step`, the reported latency / buffers / SNR, comparison with the authors' streamer | `model_zoo/pretrained_demucs.py`, `examples/demucs_dns48.py` |
 | 17 | [Case study: image backbones vs `google-research/receptive_field`](ch17_case_study_rf_backbones.md) | TF `SAME` vs slim `conv2d_same`, using the `H` axis as "time", the 8/8 reference match, autograd row-dependency test | `model_zoo/rf_backbones.py`, `examples/rf_backbones.py` |
 | 18 | [Limitations, roadmap, and extending the library](ch18_limitations_roadmap_and_extending.md) | why each rejected op breaks streaming, the roadmap, how to add a handler or a new `Kind` | `README.md`, `model_zoo/unsupported.py` |
+| 19 | [Lookahead vs latency: label shifting and causal models](ch19_lookahead_vs_latency_label_shift.md) | the reported lookahead `b` is structural; shifting labels by `d` gives latency `b − d`, `d = b` is a causal model (equivalent to causal padding), what is traded away, boundary and `S` subtleties | `analysis.py:_pass_rf`, `temporal.py:lookahead` |
 
 ## Appendices
 
@@ -66,4 +67,5 @@ with hands-on exercises with reference answers.
 * **Day 2** — ch04–ch06 (alignment, fractional rates, FIFO semantics).
 * **Day 3–4** — ch07–ch11 (axis tracking, registry, analysis).
 * **Day 5** — ch12–ch14 (builder, runner, report).
-* **Day 6** — ch15–ch18 and the appendices; then do the "extend the library" exercise of ch18.
+* **Day 6** — ch15–ch19 and the appendices; then do the "extend the library" exercise of ch18 and the
+  label-shift experiment of ch19.
