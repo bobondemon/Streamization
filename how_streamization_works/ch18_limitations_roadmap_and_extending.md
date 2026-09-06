@@ -1,0 +1,450 @@
+# Chapter 18 — Limitations, roadmap, and extending the library
+
+[← Table of contents](table_of_content.md) · 中文版：[ch18_limitations_roadmap_and_extending_zh.md](ch18_limitations_roadmap_and_extending_zh.md) · Next: [Appendix A — Formula cheat-sheet](appendix_a_formula_cheatsheet.md)
+
+## Goal
+
+* Understand **why** each op the library rejects cannot be streamed exactly — sorted into three groups: needs the
+  whole sequence, breaks the tracked time axis, or simply not implemented in v1.
+* Read the four "Notes / limitations" of `README.md` as consequences of the design in ch06–ch13.
+* For every roadmap item, know which functions of *this* code base would have to change.
+* Extend the library yourself: `register_pointwise`, a `register_handler` reusing the builder's `compute` recipes, a new `Kind`.
+
+Prerequisites: ch07 (the three error types), ch08 (the length probes and `_check`), ch09 (`NodeCtx`, handler
+tables), ch11–ch13 (what a `Kind` needs from analysis and builder).
+
+## 1. Concept
+
+### 1.1 Three reasons an op is rejected
+
+Every rejection in `registry.py` / `axis.py` is one of three statements. The first two are *mathematical* (no
+implementation could be exact under the FIFO semantics of ch06); the third is *engineering* (nobody wrote the
+handler / builder recipe yet).
+
+**(a) The op needs the whole sequence (or the future).** Output frame `j` depends on frames arbitrarily far
+ahead, so no finite lookahead `b` exists and `streamize` must refuse:
+
+* *attention* (`nn.MultiheadAttention`, `F.scaled_dot_product_attention`, `TransformerEncoder*`): every query
+  attends to every key, including future ones.
+* *softmax / normalisation / reduction over time* (`F.softmax(dim=time)`, `x.mean(dim=time)`, `x.abs().max()`,
+  `GroupNorm`, `InstanceNorm`, `F.normalize`, `torch.norm`, `cumsum`, `cumprod`): the value at frame `j` is
+  divided by, or accumulates, a statistic of all frames. (Causal ones like `cumsum` *could* stream with an
+  `a = −inf` state, see E3.)
+* *adaptive pooling* (`AdaptiveAvgPool*`): the kernel size is `ceil(L / out)`, i.e. it depends on the total length.
+* *whole-signal statistics* in adapters (`x / x.std()`) and *BatchNorm in training mode*: statistics over the
+  whole time axis — README "Streamizing your own backbone" says to move them outside the module / call `.eval()`.
+* *bidirectional RNN*: the backward direction starts at the last frame.
+* *positional `arange(L)`*: the value at frame `j` is the absolute position `j`; a streaming graph only knows
+  offsets relative to the current chunk (caught early: the dynamic length may only feed `view/reshape/expand`).
+* *flip / roll / sort / topk / diff over time, `fft` / `stft` / `istft`*: all reorder or transform the entire
+  time axis at once.
+
+**(b) The op breaks the tracked time axis.** The library needs one dimension that "is time" in every tensor
+(ch08). These ops destroy that invariant, so `S / a / b` cannot even be defined:
+
+* *flatten merging time* (`nn.Flatten(1)` on `(B, C, T)`): the varying dim now has size `C·T`; the LAYOUT rule
+  expects `L → L` and `_check` fails (`time length 20 -> 80`).
+* *Linear over time* (`nn.Linear(T, ·)`): its weight has the sequence length baked in; the 2L probe crashes it.
+* *`cat` / `stack` along time*: two copies of the same frame index would have to exist at two positions.
+* *strided time slice* `x[..., ::2]`: pure decimation is streamable in principle, but the phase of the stride
+  relative to a chunk boundary is not tracked — use `MaxPool1d(1, stride)` (ch17 §1.4).
+* *absolute prefix* `x[..., :c]`: frames beyond `c` must be *discarded* forever, which is a global property of
+  the sequence; only `x[..., :-c]` (a fixed lag, CROP_TAIL) is a local operation.
+* *suffix* `x[..., -c:]`: "the last `c` frames" is only known when the sequence ends (E1).
+* *integer index* `x[:, 0]` on the time axis removes the axis entirely.
+* *dynamic slice bounds* `x[..., :y.shape[-1]]` and *data-dependent ints flowing into tensor ops*: the analysis
+  is static; a length that changes per chunk cannot decide an op's window. Likewise *matmul contracting over
+  time*, *tensor-valued / boolean indexing*, `item()`, `tolist()`, `numpy()`.
+
+**(c) Not implemented in v1.** Streamable, but the handler / builder recipe is missing:
+
+* `ceil_mode=True` pooling — the output count is `ceil` instead of `floor`, so the last window may be partial
+  and needs a special flush rule. `AvgPool` with `count_include_pad=False` *and* time padding — the divisor of
+  the first / last window differs from the interior (an exact-rewrite exercise, E2).
+* `linear` / `bilinear` interpolation — a window op with a fractional rate (roadmap). `reflect` / `replicate`
+  / `circular` padding and `padding_mode != 'zeros'` — the pad values are *copies of frames*, so they are a
+  window op with lookahead (roadmap).
+* `ConvTranspose` with explicit `output_size`, `*Cell` modules (use `nn.LSTM/GRU/RNN`), `split/chunk/unbind`,
+  `einsum`, `bmm`, `gather/scatter`, `repeat/tile`, `PixelShuffle`, `Embedding`, and any *unknown* op: unknown
+  leaf modules are **not** assumed pointwise even when the shapes match (`registry.py:951-952`), and the error
+  message tells you to call `register_pointwise` if they are.
+
+`GroupNorm` / `InstanceNorm` sit in the forbidden tables next to (c) items but belong to (a): they normalise over
+`(C, T)` / `T`.
+
+### 1.2 The "Notes / limitations" explained (`README.md:223-228`)
+
+1. **"Exact" is `allclose`, not bit-exact.** The streaming graph calls the *same* kernels (`_StreamConv`,
+   `_StreamPool`, ch12) but on different tensor lengths per chunk, and PyTorch may pick a different algorithm
+   (blocking / vectorisation) per length, so results can differ at the 1e-7 level. §3.3 shows `5.96e-08`.
+2. **Shapes vary during warm-up.** The FIFO starts with `pl` frames (ch06); until `N(T)` becomes affine the
+   per-call output lengths change. After warm-up *and* with hops that are multiples of `min_hop`, every tensor
+   length is constant — that is what the roadmap's static graph exploits.
+3. **One time-bearing input.** `run_shape_props` extends only `args[0]` along time (`axis.py:140`), and
+   `analyze` takes `input_name` as the single placeholder with `extra["placeholder"]` (`analysis.py:292`).
+4. **Interval bounds are a superset on fractional paths.** `_pass_rf` propagates `[a, b]` as an interval
+   (`analysis.py:132-149`). Along integer strides every frame in the interval is really used (ch17's autograd
+   test), but after a `ConvTranspose` or `Upsample` different output phases use different subsets of the
+   interval, and the union is reported.
+
+### 1.3 Roadmap: what each item would take in this code base (`README.md:230-238`)
+
+* **Static-shape steady-state graph.** After warm-up at a multiple of `min_hop`, every `size` / `sub` /
+  `floordiv` / `max` node the builder emits (`builder.py:156-198`) evaluates to the same integer on every call.
+  A third `GraphModule` could be produced by running the forward graph once in steady state with an
+  `fx.Interpreter`, recording the value of every int node, and replacing it by a constant (`narrow` with fixed
+  `start/length`, `pad` with fixed amounts). `StateSpec.steady_frames` already gives the fixed buffer sizes.
+  Warm-up would still use the dynamic graph.
+* **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b`
+  unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a
+  window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a
+  CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame).
+  `_upsample_spec` (`registry.py:426-427`) is where the mode check would be relaxed.
+* **Reflect / replicate / circular padding.** The left pad of `reflect` copies frames `1..pl` — so the first
+  outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which
+  only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec`
+  (`registry.py:349-350`) rejects it today. `circular` needs the *whole* sequence and stays in group (a).
+* **Causal / block-wise attention with a KV cache.** A new `Kind` (say `ATTN`) whose state is a growing
+  key/value tensor: `S' = S`, `a = −inf` (like RNN, `analysis.py:151`), `b` unchanged for causal masks, `b + B−1`
+  for block size `B`. The registry must inspect the mask; the builder emits the cache concat and the sliced
+  attention. Follow the §3.4 checklist.
+* **Multiple time-bearing inputs.** `_time_inputs` (`analysis.py:87-98`) already collects several inputs per
+  node, but the placeholder handling assumes one (`registry.py:938-942`, `analysis.py:292`, `builder.py:230-233`)
+  and `StreamRunner.feed` takes one chunk. Each extra input needs its own `S = 1` anchor plus a SYNC at the
+  first merge.
+* **Exact receptive-field sets on fractional paths.** Replace the interval `[a, b]` by a per-output-phase
+  set (`s` intervals for a stride-`s` CONVT); `Report.receptive_field` would report the union and the phases.
+
+## 2. Where it lives in the code
+
+Every rejection site, in pipeline order (all messages are `UnsupportedOpError` unless marked AT =
+`AxisTrackingError`, AL = `AlignmentError`):
+
+| stage | code | rejects |
+|---|---|---|
+| shape probe | `axis.py:38-42` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
+| time-axis inference | `axis.py:93-99` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
+| dynamic ints | `axis.py:260-261`, `:276-286` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
+| final RNN state | `axis.py:287-290` | any consumer of `h_n` / `c_n` except `output` |
+| length check | `axis.py:212-224` `_expected_out_len`, `:227-257` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
+| forbidden tables | `registry.py:799-813` `_FORBIDDEN_FNS`, `:814-819` `_FORBIDDEN_METHODS`, `:820-835` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad, Embedding … |
+| ops with `dim` | `registry.py:787-798` tables → `_dim_op` `:627-651` | reductions / softmax / flip / roll / cumsum / cat / stack along time; `dim=None` reductions |
+| conv | `registry.py:230-231`, `:239-240`, `:260`, `:265`, `:274-275` | `padding_mode != 'zeros'`, `'same'` with stride, weight on the time axis |
+| pooling | `registry.py:285-294` `_pool_params`, `:307-308`, `:329-330` | `ceil_mode`, `count_include_pad=False` + padding, `return_indices` |
+| pad | `registry.py:347-352` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
+| convT / upsample | `registry.py:395-396`, `:423-433` `_upsample_spec` | explicit `output_size`, explicit `size`, non-nearest mode, non-integer factor |
+| RNN | `registry.py:468-480` `_rnn_module` | bidirectional, time axis not where the module expects, non-constant `h0` |
+| getitem | `registry.py:505-506`, `:531-534`, `:558-580` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
+| linear / matmul / norms | `registry.py:659-660` `_linear`, `:672-680` `_matmul`, `:689-690` `_batchnorm`, `:700-701`, `:712-713` `_layernorm_*`, `:723-724` `_softmax_module`, `:733-734` `_glu_module` | contraction over time; training BN; normalised / split dims containing time |
+| elementwise | `registry.py:150`, `:155`, `:165` `_elementwise`; `:132` `_single_time_input`; `:60` `in_time` | AT: time lost / misaligned; constant input varying along time; tuple consumed directly |
+| unknown ops | `registry.py:947-964` `extract` | unknown module / function / method → "use `register_pointwise()`" |
+| rates / builder | `analysis.py:123-126`; `builder.py:279`, `:284`, `:397`, `:423` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `compute["type"]` |
+
+The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`,
+`tests/test_model_zoo.py:23-27`); the error column is what §3.1's script printed:
+
+| model | line | error | raised at / why |
+|---|---|---|---|
+| `bad_softmax_over_time` | `:18` | `UnsupportedOpError` | `softmax`: `_dim_op`, `dim=-1` is time (a) |
+| `bad_mean_over_time` | `:23` | `UnsupportedOpError` | `mean`: `_dim_op`, `dim=2` is time (a) |
+| `bad_global_reduction` | `:28` | `UnsupportedOpError` | `max_1`: reduction over all dims (a) |
+| `bad_bidirectional_gru` | `:33` | `UnsupportedOpError` | `g`: `_rnn_module` bidirectional (a) |
+| `bad_maxpool_ceil_mode` | `:45` | `UnsupportedOpError` | `body_0`: `_pool_params` ceil_mode (c) |
+| `bad_avgpool_count_include_pad` | `:50` | `UnsupportedOpError` | `body_0`: `_pool_params` (c, see E2) |
+| `bad_linear_interpolation` | `:55` | `UnsupportedOpError` | `body_0`: `_upsample_spec` mode (c) |
+| `bad_attention` | `:60` | `UnsupportedOpError` | `att`: `_FORBIDDEN_MODULES` (a) |
+| `bad_flatten_time` | `:72` | `AxisTrackingError` | `body_1`: the `Linear(40, 3)` crashes at `2L` (b) |
+| `bad_positional_arange` | `:77` | `UnsupportedOpError` | `arange`: dynamic length consumer rule (a) |
+| `bad_linear_over_time` | `:82` | `AxisTrackingError` | `body_0`: `Linear(20, 20)` crashes at `2L` (b) |
+| `bad_groupnorm` | `:87` | `UnsupportedOpError` | `body_1`: `_FORBIDDEN_MODULES` (a) |
+| `bad_adaptive_pool` | `:92` | `UnsupportedOpError` | `body_0`: `_FORBIDDEN_MODULES` (a) |
+| `bad_strided_time_slice` | `:97` | `UnsupportedOpError` | `getitem`: step ≠ 1 (b) |
+| `bad_time_prefix_slice` | `:102` | `UnsupportedOpError` | `getitem`: `[..., :5]` (b) |
+| `bad_batchnorm_training` | `:107` | `UnsupportedOpError` | `bn`: `_batchnorm` training (a) |
+| `bad_cat_along_time` | `:122` | `UnsupportedOpError` | `cat`: `_dim_op(is_cat)` (b) |
+| `bad_unknown_op` | `:127` | `UnsupportedOpError` | `cummax`: unknown function (c) |
+| `bad_final_hidden_reuse` | `:132` | `UnsupportedOpError` | `transpose`: consumes the final RNN state (a) |
+| `bad_lstm_cell` | `:145` | `UnsupportedOpError` | `getitem`: `x[:, 0]` removes time — the `GRUCell` is never reached (b/c) |
+
+The generic forbidden handler is tiny — it only fires when a time-bearing input is present, so the same op on a
+constant is still allowed:
+
+```python
+# streamization/registry.py:183-188
+def _forbidden(reason: str) -> Callable:
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        if not ctx.time_args():
+            return _const(ctx)
+        raise ctx.err(reason)
+    return h
+```
+
+The two (c) rejections of pooling live in one helper shared by module and functional forms:
+
+```python
+# streamization/registry.py:285-294
+def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    k = _ntuple(kernel, nd)[ki]
+    s = _ntuple(kernel if stride is None else stride, nd)[ki]
+    p = _ntuple(padding, nd)[ki]
+    d = _ntuple(dilation, nd)[ki]
+    if ceil_mode:
+        raise ctx.err("ceil_mode=True pooling is not streamable")
+    if kind == "avg" and not count_include_pad and p > 0:
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+    return k, s, p, d
+```
+
+The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach
+`_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int
+arithmetic or `output` (`axis.py:276-286`); and a `getitem` result flagged `final_state` (the RNN's `h_n` /
+`c_n`, `registry.py:510`, `:514`) may only be consumed by `output` (`axis.py:287-290`).
+
+The two extension points. Both insert module types at the *front* of `MODULE_TABLE`, so a registered
+subclass beats the built-in (or forbidden) entry for its parent class:
+
+```python
+# streamization/registry.py:910-926
+def register_pointwise(target) -> None:
+    """Escape hatch: declare a function / method name / module type as pointwise along time."""
+    if isinstance(target, str):
+        METHOD_TABLE[target] = _elementwise
+    elif isinstance(target, type) and issubclass(target, nn.Module):
+        MODULE_TABLE.insert(0, (target, _elementwise))
+    else:
+        FUNCTION_TABLE[target] = _elementwise
+
+
+def register_handler(target, handler) -> None:
+    if isinstance(target, str):
+        METHOD_TABLE[target] = handler
+    elif isinstance(target, type) and issubclass(target, nn.Module):
+        MODULE_TABLE.insert(0, (target, handler))
+    else:
+        FUNCTION_TABLE[target] = handler
+```
+
+## 3. Worked example
+
+All scripts run from the repo root with `.venv/bin/python` (`warnings.simplefilter("ignore")`; the
+`model_zoo` import registers every entry). A custom `fx.Tracer` keeps our own module types as leaves — plain
+`symbolic_trace` would trace *through* them, and their bodies (`sigmoid`, `F.pad`, `F.avg_pool1d`) already
+stream:
+
+```python
+def trace_with_leaves(model, *leaf_types):
+    class T(fx.Tracer):
+        def is_leaf_module(self, m, qualname):
+            return isinstance(m, leaf_types) or super().is_leaf_module(m, qualname)
+    return fx.GraphModule(model, T().trace(model))
+```
+
+### 3.1 Three errors, three stages
+
+```python
+from model_zoo import by_name
+for name in ["bad_softmax_over_time", "bad_flatten_time", "bad_final_hidden_reuse"]:
+    e = by_name(name)
+    try:
+        streamize(e.build(), e.example_input(), time_dim=e.time_dim)
+    except (UnsupportedOpError, AxisTrackingError) as err:
+        print(f"{name:28s} {type(err).__name__:18s} {err}")
+```
+
+```
+bad_softmax_over_time        UnsupportedOpError node 'softmax': operates along the time axis (not streamable)
+bad_flatten_time             AxisTrackingError  node 'body_1': fails when the sequence length changes (RuntimeError: mat1 and mat2 shapes cannot be multiplied (1x80 and 40x3))
+bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
+```
+
+Three different detectors fired: a registry handler (`_dim_op`, `registry.py:649`), the `2L` shape probe
+(`axis.py:42` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the
+graph-level rule of `classify_graph` (`axis.py:290`). Without the `Linear`, the `Flatten` alone is caught by the
+length check instead: `AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule
+(expected 20)`.
+
+### 3.2 `register_pointwise`: a custom activation
+
+`Swish` with a learnable-looking `beta` is pointwise along time, but as a leaf it is unknown:
+
+```python
+class Swish(nn.Module):
+    def __init__(self, beta=1.5):
+        super().__init__(); self.beta = beta
+    def forward(self, x):
+        return x * torch.sigmoid(self.beta * x)
+
+m = Net().eval()                      # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+gm = trace_with_leaves(m, Swish)
+try:
+    streamize(gm, x)
+except UnsupportedOpError as e:
+    print("before:", type(e).__name__, e)
+register_pointwise(Swish)
+res = streamize(gm, x)
+print("after :", res.analysis.analysis.infos["act"].spec.kind, " min_hop =", res.min_hop)
+print("max abs err over hops (2, 6, 32) =", verify_equivalence(gm, res, x, hops=(2, 6, 32)))
+```
+
+```
+before: UnsupportedOpError node 'act': unknown module type Swish; use register_pointwise() if it is pointwise along time
+after : Kind.POINTWISE  min_hop = 2
+max abs err over hops (2, 6, 32) = 0.0
+```
+
+`register_pointwise(Swish)` is exactly what `tests/test_registry.py:122-147` does with its `Weird` module; the
+builder then emits `act` with `emit_copy` (ch12), copying the module unchanged into the streaming graph.
+
+### 3.3 `register_handler`: a causal moving average as a WINDOW
+
+A module that averages the last `k` frames (left zero-pad, no lookahead). The handler returns a
+`TemporalSpec(Kind.WINDOW, ...)` with `pl = k − 1` and reuses the builder's `"pool_module"` recipe
+(`builder.py:385-390`), which reads `kernel_size / stride / padding` (and, via `getattr`, `dilation`,
+`count_include_pad`, `divisor_override`) from the module — so the module exposes those attributes:
+
+```python
+class CausalAvgPool1d(nn.Module):
+    def __init__(self, k):
+        super().__init__()
+        self.kernel_size, self.stride, self.padding = k, 1, 0     # read by the builder's _StreamPool
+        self.ceil_mode, self.count_include_pad = False, True
+    def forward(self, x):
+        return F.avg_pool1d(F.pad(x, (self.kernel_size - 1, 0)), self.kernel_size, self.stride)
+
+def causal_avg_handler(pl_override=None):
+    def h(ctx):
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        k = ctx.module.kernel_size
+        pl = k - 1 if pl_override is None else pl_override
+        return TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=k, s=1, pl=pl, pr=0, pad_value=0.0,
+                            kernel_index=0, out_time_dim=ctx.out_time_dim,
+                            compute={"type": "pool_module", "kind": "avg", "nd": 1, "target": ctx.node.target})
+    return h
+```
+
+First unregistered, then with a deliberately wrong handler (`pl = 0`), then the right one, on
+`Conv1d(2, 4, 3, padding=1) → CausalAvgPool1d(4) → relu`, `x = randn(1, 2, 32)`:
+
+```
+unregistered      : node 'avg': unknown module type CausalAvgPool1d; use register_pointwise() if it is pointwise along time
+wrong handler     : AxisTrackingError node 'avg': time length 32 -> 32 does not match the window rule (expected 29)
+correct handler   : kind = window  k = 4  s = 1  pl = 3  pr = 0  S = 1  a = -4  b = 1
+states            : [('s0_conv_fifo', 'fifo', 1, 2), ('s1_avg_fifo', 'fifo', 3, 3)]
+output rf / lookahead: 6.0 / 1.0  min_hop = 1
+max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
+```
+
+* The wrong handler is caught by `_check` (`axis.py:252-257`): with `pl = 0` the WINDOW rule predicts
+  `(32 − 4)//1 + 1 = 29` output frames, but the module produced 32. The length probes are your safety net when
+  writing handlers.
+* With `pl = 3`: `S = 1`, `a = −1 − 3 = −4`, `b = 1 + (4 − 1 − 3) = 1` (ch10's WINDOW rule applied to the
+  conv's `a = −1, b = 1`); `rf = 6`, lookahead stays 1 — a causal op adds context, not latency.
+* The FIFO of `avg` is initialised with `pl = 3` zero frames (ch06) and holds 3 in steady state — exactly the
+  `F.pad(x, (3, 0))` of the offline module, now spread across calls.
+* The error is `5.96e-08`, not 0: `avg_pool1d` on chunk lengths 1/3/8/32 picks different kernels
+  (§1.2, note 1).
+
+`res.forward_gm.code` shows the standard `emit_window` block twice (`cat` with the FIFO, `size`, `pad`,
+`narrow`, ch12) with `self.avg__stream` a `_StreamPool("avg", 1, 0, 4, 1, 0)` wrapper. If your module looks
+like neither a pool nor a conv, use `compute={"type": "pad", ...}` (`builder.py:411-422`) for a pure FIFO, or
+add a new `compute["type"]` branch to `emit_window_compute`.
+
+### 3.4 Adding a new `Kind` — the checklist
+
+A handler can only express the existing kinds. A new temporal behaviour (e.g. `ATTN` with a KV cache, or
+`LINEAR_UPSAMPLE`) touches, in pipeline order:
+
+1. `temporal.py:14-24` — add the `Kind` member; add any new fields to `TemporalSpec` (`:27-46`).
+2. `registry.py` — a handler returning the spec; register it in `MODULE_TABLE` / `FUNCTION_TABLE`
+   (`:893-907`) or via `register_handler`.
+3. `axis.py:212-224` `_expected_out_len` — the `L → L'` rule, so `_check` validates your handler.
+4. `analysis.py:108-153` `_pass_rf` — the `S, a, b` update (`a = −inf` for recurrent kinds).
+5. `analysis.py:189-271` `_pass_counts` — `N(T)` and every carried state as a `StateSpec` (role name, initial
+   frames, `frames` array for steady / max sizes).
+6. `builder.py:249-279` `_emit` dispatch + an `emit_*` method for forward *and* flush (`self.final`), writing
+   `self.state_out[...]` for every state you declared.
+7. `report.py:157-162` `rows` — decide what `k / s / pl / pr` mean for the new kind (they are `None` for
+   non-window kinds today).
+8. A zoo model (`model_zoo/`, ch15) with a wide hop set, a closed-form vs simulation test if `N(T)` has one, and —
+   if the kind has an interval receptive field — an autograd check like `tests/test_receptive_field_reference.py:54`.
+
+## 4. Exercises
+
+**E1.** Why is `x[..., -c:]` rejected while `x[..., :-c]` streams? Which state does each of `x[..., :-c]` and
+`x[..., c:]` create, and with how many initial frames?
+
+<details><summary>Answer</summary>
+
+Run on `(1, 2, 20)`:
+
+```
+x[..., -3:]  UnsupportedOpError: node 'getitem': x[..., -c:] (suffix of the time axis) is not streamable
+x[..., :-3]  OK   kind=crop_tail crop=3 S=1 a=0 b=0 states=[('hold', 0)]
+x[..., 3:]   OK   kind=crop_head crop=3 S=1 a=3 b=3 states=[('drop', 3)]
+```
+
+`x[..., :-c]` means "every frame except the last `c`": output `j` is input `j`, only the *decision to emit* is
+delayed until `c` more frames have arrived — a local rule (CROP_TAIL keeps a `hold` buffer of up to `c` frames,
+0 initially, released never; the flush discards them). `x[..., c:]` drops the first `c` frames — a `drop`
+counter initialised to `c`, and `a = b = c` because output 0 is input `c`. `x[..., -c:]` means "the last `c`
+frames of the whole sequence": which frames those are is only known at `flush()`, and every earlier frame must be
+thrown away retroactively — there is no per-frame rule, so `registry.py:573-574` rejects it.
+</details>
+
+**E2.** `bad_avgpool_count_include_pad` (`AvgPool1d(3, stride=1, padding=1, count_include_pad=False)`) is
+rejected at `registry.py:292-293`. Rewrite it with supported ops so that it is exactly equal offline *and*
+streams.
+
+<details><summary>Answer</summary>
+
+`count_include_pad=False` divides each window by the number of *real* frames in it (2 at the two edges, 3
+inside). Both the windowed sum and the count are ordinary zero-padded average pools:
+
+```python
+class AvgNoPadCount(nn.Module):
+    def forward(self, x):
+        ones = x * 0 + 1                                  # pointwise: 1 wherever a real frame exists
+        num = F.avg_pool1d(F.pad(x, (1, 1)), 3, 1) * 3    # windowed sum of x (zeros in the padding)
+        cnt = F.avg_pool1d(F.pad(ones, (1, 1)), 3, 1) * 3 # number of real frames in each window
+        return num / cnt
+```
+
+```
+original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not streamable
+offline equal   : True
+min_hop = 1  rf = 3.0  lookahead = 1.0
+kinds  : [('mul', 'pointwise'), ('add', 'pointwise'), ('pad', 'window'), ('avg_pool1d', 'window'), ('mul_1', 'pointwise'), ('pad_1', 'window'), ('avg_pool1d_1', 'window'), ('mul_2', 'pointwise'), ('truediv', 'sync')]
+stream max abs err (hops 1, 4, 7) = 0.0
+```
+
+The `ones` path is pointwise, so the two branches have identical `S, a, b` and the final `truediv` is a SYNC
+without delay. During streaming the left edge is handled by the `pad` FIFO (initial zeros → count 2 for frame
+0) and the right edge by `flush()`, which injects the right pad into both branches. This is the "equivalent
+rewrite" pattern of README "Streamizing your own backbone".
+</details>
+
+**E3.** Predict the error for `torch.cumsum(x, dim=-1)` on `(1, 2, 20)`, and for `dim=1`. Could `cumsum` over
+time be supported, and as which `Kind`?
+
+<details><summary>Answer</summary>
+
+`torch.cumsum` is in `_REDUCE_FNS` with dim position 1 (`registry.py:789`), so `_dim_op(1)` normalises the
+`dim` and compares it with the time axis (`:648-649`):
+
+```
+torch.cumsum(x, dim=-1)    UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)
+torch.cumsum(x, dim=1)     OK
+```
+
+Over channels (`dim=1`) it is pointwise along time. Over time it is *causal*, so it could stream exactly with a
+running-sum state: `S' = S`, `a = −inf`, `b' = b`, `N(T) = N_in(T)`, one state of one frame (the last partial
+sum) — the same shape as `Kind.RNN` (`analysis.py:151`, `:250-268`) with a trivial cell. It is rejected only
+because no handler / builder recipe exists (group (c) in disguise); the §3.4 checklist applies.
+</details>
+
+## Next
+
+[Appendix A — Formula cheat-sheet](appendix_a_formula_cheatsheet.md): the Distill formulas, this repo's
+generalisations, `N(T)` and the state-size formulas on one page.

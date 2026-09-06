@@ -1,0 +1,425 @@
+# 第 18 章 — 限制、roadmap 與擴充方式
+
+[← 回大綱](table_of_content_zh.md) · English: [ch18_limitations_roadmap_and_extending.md](ch18_limitations_roadmap_and_extending.md) · 下一章：[附錄 A — 公式速查表](appendix_a_formula_cheatsheet_zh.md)
+
+## 目標
+
+* 理解 library **為什麼** 拒絕每一個 op —— 分成三組：需要整條序列、破壞被追蹤的時間軸、v1 尚未實作。
+* 把 `README.md` 的四條「Notes / limitations」讀成第 6–13 章設計的必然結果。
+* 對每一項 roadmap，知道要改 *本 repo* 的哪些函式。
+* 自己擴充 library：`register_pointwise`、一個真正能跑的 `register_handler`（重用 builder 既有的 `compute`
+  recipe），以及新增一種全新 `Kind` 的檢查清單。
+
+先備知識：第 7 章（三種例外）、第 8 章（長度探測與 `_check`）、第 9 章（`NodeCtx`、handler 表）、第 11–13 章
+（一種 `Kind` 在 analysis 與 builder 各需要什麼）。
+
+## 1. 觀念
+
+### 1.1 op 被拒絕的三種理由
+
+`registry.py` / `axis.py` 裡的每一個拒絕都是三句話之一。前兩句是 *數學上的*（在第 6 章的 FIFO 語意下，任何實作都
+不可能 exact）；第三句是 *工程上的*（還沒有人寫 handler / builder recipe）。
+
+**(a) op 需要整條序列（或未來）。** 輸出幀 `j` 依賴任意遠的未來幀，不存在有限的 lookahead `b`，`streamize`
+只能拒絕：
+
+* *attention*（`nn.MultiheadAttention`、`F.scaled_dot_product_attention`、`TransformerEncoder*`）：每個 query
+  都看所有 key，包含未來的。
+* *沿時間的 softmax / normalisation / reduction*（`F.softmax(dim=time)`、`x.mean(dim=time)`、`x.abs().max()`、
+  `GroupNorm`、`InstanceNorm`、`F.normalize`、`torch.norm`、`cumsum`、`cumprod`）：幀 `j` 的值被所有幀的統計量
+  除過、或累加了所有幀。（`cumsum` 這種因果的 op *可以* 用 `a = −inf` 的 state 串流，見 E3。）
+* *adaptive pooling*（`AdaptiveAvgPool*`）：kernel 大小是 `ceil(L / out)`，即依賴總長度。
+* adapter 裡的 *全訊號統計量*（`x / x.std()`）與 *training mode 的 BatchNorm*：整條時間軸的統計量 —— README
+  「Streamizing your own backbone」要你把它們移到 module 外 / 呼叫 `.eval()`。
+* *bidirectional RNN*：反向那一路從最後一幀開始。
+* *位置 `arange(L)`*：幀 `j` 的值是絕對位置 `j`；streaming graph 只知道相對於當前 chunk 的偏移（更早就被攔下：
+  動態長度只能餵 `view/reshape/expand`）。
+* *沿時間的 flip / roll / sort / topk / diff、`fft` / `stft` / `istft`*：都是一次重排或轉換整條時間軸。
+
+**(b) op 破壞被追蹤的時間軸。** Library 需要每個 tensor 都有一個「是時間」的維度（第 8 章）。這些 op 打破這個
+不變量，`S / a / b` 根本無法定義：
+
+* *把時間 flatten 併掉*（`(B, C, T)` 上的 `nn.Flatten(1)`）：變動的維度大小變成 `C·T`；LAYOUT 規則期望 `L → L`，
+  `_check` 失敗（`time length 20 -> 80`）。
+* *沿時間的 Linear*（`nn.Linear(T, ·)`）：權重把序列長度寫死；2L 探測直接讓它崩潰。
+* *沿時間的 `cat` / `stack`*：同一個幀索引得同時出現在兩個位置。
+* *strided time slice* `x[..., ::2]`：純 decimation 原則上可串流，但 stride 相對 chunk 邊界的相位沒有被追蹤 ——
+  改用 `MaxPool1d(1, stride)`（第 17 章 §1.4）。
+* *絕對前綴* `x[..., :c]`：`c` 之後的幀必須永遠 *丟棄*，這是整條序列的全域性質；只有 `x[..., :-c]`（固定延遲，
+  CROP_TAIL）是區域運算。
+* *後綴* `x[..., -c:]`：「最後 `c` 幀」要等序列結束才知道（E1）。
+* *整數索引* `x[:, 0]` 直接把時間軸拿掉。
+* *動態 slice 邊界* `x[..., :y.shape[-1]]` 與 *流進 tensor op 的資料相依整數*：分析是靜態的；每個 chunk 都變的長度
+  無法決定一個 op 的視窗。同理 *沿時間收縮的 matmul*、*tensor / boolean 索引*、`item()`、`tolist()`、`numpy()`。
+
+**(c) v1 尚未實作。** 可串流，但缺 handler / builder recipe：
+
+* `ceil_mode=True` pooling —— 輸出數用 `ceil` 而非 `floor`，最後一個視窗可能不完整，需要特別的 flush 規則。
+  `count_include_pad=False` *且* 有時間 padding 的 `AvgPool` —— 首尾視窗的除數與中間不同（可精確改寫的練習，E2）。
+* `linear` / `bilinear` interpolation —— 分數 rate 的 window op（roadmap）。`reflect` / `replicate` / `circular`
+  padding 與 `padding_mode != 'zeros'` —— pad 的值是 *幀的複本*，所以是帶 lookahead 的 window op（roadmap）。
+* 帶 `output_size` 的 `ConvTranspose`、`*Cell` module（改用 `nn.LSTM/GRU/RNN`）、`split/chunk/unbind`、`einsum`、
+  `bmm`、`gather/scatter`、`repeat/tile`、`PixelShuffle`、`Embedding`，以及任何 *未知* op：未知的 leaf module
+  即使形狀相符也 **不** 假設為 pointwise（`registry.py:951-952`），錯誤訊息會提示你若它是 pointwise 就呼叫
+  `register_pointwise`。
+
+`GroupNorm` / `InstanceNorm` 在禁止表裡與 (c) 的項目排在一起，但其實屬於 (a)：它們沿 `(C, T)` / `T` 做 normalise。
+
+### 1.2 「Notes / limitations」解讀（`README.md:223-228`）
+
+1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`_StreamConv`、`_StreamPool`，
+   第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在
+   1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
+2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在
+   變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
+3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:140`），`analyze` 把唯一帶
+   `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:292`）。
+4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride
+   區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位
+   用的是區間的不同子集，報表給的是聯集。
+
+### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:230-238`）
+
+* **靜態 shape 的 steady-state graph。** 在 `min_hop` 倍數的 hop 下 warm-up 之後，builder 發出的每個 `size` /
+  `sub` / `floordiv` / `max` 節點（`builder.py:156-198`）每次呼叫都算出同一個整數。可以用 `fx.Interpreter` 在
+  steady state 跑一次 forward graph、記錄每個整數節點的值、換成常數（`narrow` 用固定 `start/length`，`pad` 用固定
+  數量），產生第三個 `GraphModule`。`StateSpec.steady_frames` 已經給出固定的 buffer 大小。Warm-up 仍用動態 graph。
+* **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。
+  Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、
+  `b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後
+  一幀）。要放寬的是 `_upsample_spec`（`registry.py:426-427`）的 mode 檢查。
+* **Reflect / replicate / circular padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor
+  *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的
+  WINDOW；今天由 `_pad_spec`（`registry.py:349-350`）拒絕。`circular` 需要 *整條* 序列，留在 (a) 組。
+* **帶 KV cache 的 causal / block-wise attention。** 新的 `Kind`（例如 `ATTN`），state 是一個不斷成長的 key/value
+  tensor：`S' = S`、`a = −inf`（像 RNN，`analysis.py:151`）、causal mask 時 `b` 不變，block 大小 `B` 時 `b + B−1`。
+  Registry 必須檢查 mask；builder 發出 cache 的 concat 與切片後的 attention。照 §3.4 的清單做。
+* **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:87-98`）已經會收集一個節點的多個輸入，但 placeholder 的
+  處理假設只有一個（`registry.py:938-942`、`analysis.py:292`、`builder.py:230-233`），`StreamRunner.feed` 也只吃
+  一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
+* **分數 rate 路徑上的精確 receptive-field 集合。** 把區間 `[a, b]` 換成逐輸出相位的集合（stride-`s` 的 CONVT
+  有 `s` 個區間）；`Report.receptive_field` 同時報聯集與各相位。
+
+## 2. 程式碼在哪裡
+
+所有拒絕點，依 pipeline 順序（未標記者皆為 `UnsupportedOpError`；AT = `AxisTrackingError`，AL = `AlignmentError`）：
+
+| 階段 | 程式碼 | 拒絕什麼 |
+|---|---|---|
+| shape 探測 | `axis.py:38-42` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
+| 時間軸推斷 | `axis.py:93-99` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
+| 動態整數 | `axis.py:260-261`、`:276-286` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
+| RNN 最終 state | `axis.py:287-290` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
+| 長度檢查 | `axis.py:212-224` `_expected_out_len`、`:227-257` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
+| 禁止表 | `registry.py:799-813` `_FORBIDDEN_FNS`、`:814-819` `_FORBIDDEN_METHODS`、`:820-835` `_FORBIDDEN_MODULES` | attention、adaptive pool、fft/stft、sort/topk、split/chunk、`*Cell`、reflect/replicate/circular pad、Embedding … |
+| 帶 `dim` 的 op | `registry.py:787-798` 表 → `_dim_op` `:627-651` | 沿時間的 reduction / softmax / flip / roll / cumsum / cat / stack；`dim=None` 的 reduction |
+| conv | `registry.py:230-231`、`:239-240`、`:260`、`:265`、`:274-275` | `padding_mode != 'zeros'`、帶 stride 的 `'same'`、時間軸在 weight 上 |
+| pooling | `registry.py:285-294` `_pool_params`、`:307-308`、`:329-330` | `ceil_mode`、`count_include_pad=False` + padding、`return_indices` |
+| pad | `registry.py:347-352` `_pad_spec` | 動態數量、沿時間的非 constant mode、負 pad |
+| convT / upsample | `registry.py:395-396`、`:423-433` `_upsample_spec` | 明確 `output_size`、明確 `size`、非 nearest mode、非整數倍率 |
+| RNN | `registry.py:468-480` `_rnn_module` | bidirectional、時間軸不在 module 預期的位置、非常數 `h0` |
+| getitem | `registry.py:505-506`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
+| linear / matmul / norms | `registry.py:659-660` `_linear`、`:672-680` `_matmul`、`:689-690` `_batchnorm`、`:700-701`、`:712-713` `_layernorm_*`、`:723-724` `_softmax_module`、`:733-734` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
+| elementwise | `registry.py:150`、`:155`、`:165` `_elementwise`；`:132` `_single_time_input`；`:60` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
+| 未知 op | `registry.py:947-964` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
+| rate / builder | `analysis.py:123-126`；`builder.py:279`、`:284`、`:397`、`:423` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `compute["type"]` |
+
+拒絕語料庫 `model_zoo/unsupported.py`（20 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；
+錯誤欄是 §3.1 腳本印出來的：
+
+| 模型 | 行 | 錯誤 | 在哪個節點 / 為什麼 |
+|---|---|---|---|
+| `bad_softmax_over_time` | `:18` | `UnsupportedOpError` | `softmax`：`_dim_op`，`dim=-1` 是時間 (a) |
+| `bad_mean_over_time` | `:23` | `UnsupportedOpError` | `mean`：`_dim_op`，`dim=2` 是時間 (a) |
+| `bad_global_reduction` | `:28` | `UnsupportedOpError` | `max_1`：對所有維度 reduction (a) |
+| `bad_bidirectional_gru` | `:33` | `UnsupportedOpError` | `g`：`_rnn_module` bidirectional (a) |
+| `bad_maxpool_ceil_mode` | `:45` | `UnsupportedOpError` | `body_0`：`_pool_params` ceil_mode (c) |
+| `bad_avgpool_count_include_pad` | `:50` | `UnsupportedOpError` | `body_0`：`_pool_params`（c，見 E2） |
+| `bad_linear_interpolation` | `:55` | `UnsupportedOpError` | `body_0`：`_upsample_spec` mode (c) |
+| `bad_attention` | `:60` | `UnsupportedOpError` | `att`：`_FORBIDDEN_MODULES` (a) |
+| `bad_flatten_time` | `:72` | `AxisTrackingError` | `body_1`：`Linear(40, 3)` 在 `2L` 崩潰 (b) |
+| `bad_positional_arange` | `:77` | `UnsupportedOpError` | `arange`：動態長度消費者規則 (a) |
+| `bad_linear_over_time` | `:82` | `AxisTrackingError` | `body_0`：`Linear(20, 20)` 在 `2L` 崩潰 (b) |
+| `bad_groupnorm` | `:87` | `UnsupportedOpError` | `body_1`：`_FORBIDDEN_MODULES` (a) |
+| `bad_adaptive_pool` | `:92` | `UnsupportedOpError` | `body_0`：`_FORBIDDEN_MODULES` (a) |
+| `bad_strided_time_slice` | `:97` | `UnsupportedOpError` | `getitem`：step ≠ 1 (b) |
+| `bad_time_prefix_slice` | `:102` | `UnsupportedOpError` | `getitem`：`[..., :5]` (b) |
+| `bad_batchnorm_training` | `:107` | `UnsupportedOpError` | `bn`：`_batchnorm` training (a) |
+| `bad_cat_along_time` | `:122` | `UnsupportedOpError` | `cat`：`_dim_op(is_cat)` (b) |
+| `bad_unknown_op` | `:127` | `UnsupportedOpError` | `cummax`：未知 function (c) |
+| `bad_final_hidden_reuse` | `:132` | `UnsupportedOpError` | `transpose`：消費 RNN 最終 state (a) |
+| `bad_lstm_cell` | `:145` | `UnsupportedOpError` | `getitem`：`x[:, 0]` 拿掉時間 —— 根本沒走到 `GRUCell` (b/c) |
+
+通用的禁止 handler 很小 —— 只在有帶時間軸的輸入時才觸發，所以同一個 op 用在常數上仍然允許：
+
+```python
+# streamization/registry.py:183-188
+def _forbidden(reason: str) -> Callable:
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        if not ctx.time_args():
+            return _const(ctx)
+        raise ctx.err(reason)
+    return h
+```
+
+Pooling 的兩個 (c) 拒絕放在 module 與 functional 形式共用的 helper 裡：
+
+```python
+# streamization/registry.py:285-294
+def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    k = _ntuple(kernel, nd)[ki]
+    s = _ntuple(kernel if stride is None else stride, nd)[ki]
+    p = _ntuple(padding, nd)[ki]
+    d = _ntuple(dilation, nd)[ki]
+    if ceil_mode:
+        raise ctx.err("ceil_mode=True pooling is not streamable")
+    if kind == "avg" and not count_include_pad and p > 0:
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+    return k, s, p, d
+```
+
+`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` /
+`_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`
+（`axis.py:276-286`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry.py:510`、`:514`）
+只能被 `output` 消費（`axis.py:287-290`）。
+
+兩個擴充點。兩者都把 module type 插在 `MODULE_TABLE` 的 *最前面*，所以註冊的子類別會贏過其父類別的內建（或禁止）
+項目：
+
+```python
+# streamization/registry.py:910-926
+def register_pointwise(target) -> None:
+    """Escape hatch: declare a function / method name / module type as pointwise along time."""
+    if isinstance(target, str):
+        METHOD_TABLE[target] = _elementwise
+    elif isinstance(target, type) and issubclass(target, nn.Module):
+        MODULE_TABLE.insert(0, (target, _elementwise))
+    else:
+        FUNCTION_TABLE[target] = _elementwise
+
+
+def register_handler(target, handler) -> None:
+    if isinstance(target, str):
+        METHOD_TABLE[target] = handler
+    elif isinstance(target, type) and issubclass(target, nn.Module):
+        MODULE_TABLE.insert(0, (target, handler))
+    else:
+        FUNCTION_TABLE[target] = handler
+```
+
+## 3. 手算範例
+
+所有腳本在 repo 根目錄用 `.venv/bin/python` 執行（`warnings.simplefilter("ignore")`；import `model_zoo` 會註冊
+所有模型）。用自訂的 `fx.Tracer` 把我們自己的 module type 保留為 leaf —— 一般的 `symbolic_trace` 會 *穿透* 它們，
+而它們的內容（`sigmoid`、`F.pad`、`F.avg_pool1d`）本來就能串流：
+
+```python
+def trace_with_leaves(model, *leaf_types):
+    class T(fx.Tracer):
+        def is_leaf_module(self, m, qualname):
+            return isinstance(m, leaf_types) or super().is_leaf_module(m, qualname)
+    return fx.GraphModule(model, T().trace(model))
+```
+
+### 3.1 三個錯誤、三個階段
+
+```python
+from model_zoo import by_name
+for name in ["bad_softmax_over_time", "bad_flatten_time", "bad_final_hidden_reuse"]:
+    e = by_name(name)
+    try:
+        streamize(e.build(), e.example_input(), time_dim=e.time_dim)
+    except (UnsupportedOpError, AxisTrackingError) as err:
+        print(f"{name:28s} {type(err).__name__:18s} {err}")
+```
+
+```
+bad_softmax_over_time        UnsupportedOpError node 'softmax': operates along the time axis (not streamable)
+bad_flatten_time             AxisTrackingError  node 'body_1': fails when the sequence length changes (RuntimeError: mat1 and mat2 shapes cannot be multiplied (1x80 and 40x3))
+bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
+```
+
+三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry.py:649`）、`2L` shape 探測（`axis.py:42` ——
+注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則
+（`axis.py:290`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下：`AxisTrackingError node 'body_0':
+time length 20 -> 80 does not match the layout rule (expected 20)`。
+
+### 3.2 `register_pointwise`：自訂 activation
+
+帶一個看似可學參數 `beta` 的 `Swish` 沿時間是 pointwise 的，但作為 leaf 它是未知的：
+
+```python
+class Swish(nn.Module):
+    def __init__(self, beta=1.5):
+        super().__init__(); self.beta = beta
+    def forward(self, x):
+        return x * torch.sigmoid(self.beta * x)
+
+m = Net().eval()                      # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+gm = trace_with_leaves(m, Swish)
+try:
+    streamize(gm, x)
+except UnsupportedOpError as e:
+    print("before:", type(e).__name__, e)
+register_pointwise(Swish)
+res = streamize(gm, x)
+print("after :", res.analysis.analysis.infos["act"].spec.kind, " min_hop =", res.min_hop)
+print("max abs err over hops (2, 6, 32) =", verify_equivalence(gm, res, x, hops=(2, 6, 32)))
+```
+
+```
+before: UnsupportedOpError node 'act': unknown module type Swish; use register_pointwise() if it is pointwise along time
+after : Kind.POINTWISE  min_hop = 2
+max abs err over hops (2, 6, 32) = 0.0
+```
+
+`register_pointwise(Swish)` 正是 `tests/test_registry.py:122-147` 對它的 `Weird` module 做的事；接著 builder 用
+`emit_copy`（第 12 章）發出 `act`，把 module 原封不動複製進 streaming graph。
+
+### 3.3 `register_handler`：把因果移動平均當成 WINDOW
+
+一個對最後 `k` 幀取平均的 module（左側補零、無 lookahead）。Handler 回傳 `pl = k − 1` 的
+`TemporalSpec(Kind.WINDOW, ...)`，並重用 builder 的 `"pool_module"` recipe（`builder.py:385-390`）—— 它會從
+module 讀 `kernel_size / stride / padding`（以及透過 `getattr` 讀 `dilation`、`count_include_pad`、
+`divisor_override`），所以 module 要提供這些屬性：
+
+```python
+class CausalAvgPool1d(nn.Module):
+    def __init__(self, k):
+        super().__init__()
+        self.kernel_size, self.stride, self.padding = k, 1, 0     # read by the builder's _StreamPool
+        self.ceil_mode, self.count_include_pad = False, True
+    def forward(self, x):
+        return F.avg_pool1d(F.pad(x, (self.kernel_size - 1, 0)), self.kernel_size, self.stride)
+
+def causal_avg_handler(pl_override=None):
+    def h(ctx):
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        k = ctx.module.kernel_size
+        pl = k - 1 if pl_override is None else pl_override
+        return TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=k, s=1, pl=pl, pr=0, pad_value=0.0,
+                            kernel_index=0, out_time_dim=ctx.out_time_dim,
+                            compute={"type": "pool_module", "kind": "avg", "nd": 1, "target": ctx.node.target})
+    return h
+```
+
+先不註冊、再用故意寫錯的 handler（`pl = 0`）、最後用正確的，模型是
+`Conv1d(2, 4, 3, padding=1) → CausalAvgPool1d(4) → relu`，`x = randn(1, 2, 32)`：
+
+```
+unregistered      : node 'avg': unknown module type CausalAvgPool1d; use register_pointwise() if it is pointwise along time
+wrong handler     : AxisTrackingError node 'avg': time length 32 -> 32 does not match the window rule (expected 29)
+correct handler   : kind = window  k = 4  s = 1  pl = 3  pr = 0  S = 1  a = -4  b = 1
+states            : [('s0_conv_fifo', 'fifo', 1, 2), ('s1_avg_fifo', 'fifo', 3, 3)]
+output rf / lookahead: 6.0 / 1.0  min_hop = 1
+max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
+```
+
+* 寫錯的 handler 被 `_check`（`axis.py:252-257`）攔下：`pl = 0` 時 WINDOW 規則預測 `(32 − 4)//1 + 1 = 29` 個
+  輸出幀，module 卻產生 32 個。長度探測是你寫 handler 時的安全網。
+* `pl = 3` 時：`S = 1`、`a = −1 − 3 = −4`、`b = 1 + (4 − 1 − 3) = 1`（第 10 章的 WINDOW 規則套在 conv 的
+  `a = −1, b = 1` 上）；`rf = 6`，lookahead 維持 1 —— 因果 op 增加 context，不增加延遲。
+* `avg` 的 FIFO 以 `pl = 3` 個零幀初始化（第 6 章），steady state 保留 3 幀 —— 正是 offline module 的
+  `F.pad(x, (3, 0))`，只是分散到各次呼叫。
+* 誤差是 `5.96e-08` 而非 0：`avg_pool1d` 在 chunk 長度 1/3/8/32 上挑到不同 kernel（§1.2 第 1 點）。
+
+`res.forward_gm.code` 顯示標準的 `emit_window` 區塊出現兩次（與 FIFO `cat`、`size`、`pad`、`narrow`，第 12 章），
+`self.avg__stream` 是 `_StreamPool("avg", 1, 0, 4, 1, 0)` wrapper。若你的 module 既不像 pool 也不像 conv，用
+`compute={"type": "pad", ...}`（`builder.py:411-422`）得到純 FIFO，或在 `emit_window_compute` 新增一個
+`compute["type"]` 分支。
+
+### 3.4 新增一種 `Kind` —— 檢查清單
+
+Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cache 的 `ATTN`，或 `LINEAR_UPSAMPLE`）依 pipeline
+順序要碰：
+
+1. `temporal.py:14-24` —— 新增 `Kind` 成員；在 `TemporalSpec`（`:27-46`）加上需要的新欄位。
+2. `registry.py` —— 回傳該 spec 的 handler；註冊到 `MODULE_TABLE` / `FUNCTION_TABLE`（`:893-907`）或用
+   `register_handler`。
+3. `axis.py:212-224` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
+4. `analysis.py:108-153` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
+5. `analysis.py:189-271` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算
+   steady / max 大小的 `frames` 陣列）。
+6. `builder.py:249-279` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告
+   的每個 state 寫 `self.state_out[...]`。
+7. `report.py:157-162` `rows` —— 決定新 kind 的 `k / s / pl / pr` 是什麼（目前非 window 的 kind 都是 `None`）。
+8. 一個 zoo 模型（`model_zoo/`，第 15 章）搭配寬的 hop 集合；若 `N(T)` 有閉式解就加閉式 vs 模擬的測試；若該 kind
+   有區間 receptive field，加一個像 `tests/test_receptive_field_reference.py:54` 的 autograd 檢查。
+
+## 4. 練習
+
+**E1.** 為什麼 `x[..., -c:]` 被拒絕而 `x[..., :-c]` 可以串流？`x[..., :-c]` 與 `x[..., c:]` 各建立哪種 state、初始
+幾幀？
+
+<details><summary>參考解答</summary>
+
+在 `(1, 2, 20)` 上執行：
+
+```
+x[..., -3:]  UnsupportedOpError: node 'getitem': x[..., -c:] (suffix of the time axis) is not streamable
+x[..., :-3]  OK   kind=crop_tail crop=3 S=1 a=0 b=0 states=[('hold', 0)]
+x[..., 3:]   OK   kind=crop_head crop=3 S=1 a=3 b=3 states=[('drop', 3)]
+```
+
+`x[..., :-c]` 的意思是「除了最後 `c` 幀的每一幀」：輸出 `j` 就是輸入 `j`，只是 *是否吐出的決定* 延到再收到 `c` 幀
+之後 —— 這是區域規則（CROP_TAIL 保留最多 `c` 幀的 `hold` buffer，初始 0 幀，永不釋放；flush 時丟掉）。
+`x[..., c:]` 丟掉最前面 `c` 幀 —— 一個初始為 `c` 的 `drop` 計數器，且 `a = b = c`，因為輸出 0 是輸入 `c`。
+`x[..., -c:]` 的意思是「整條序列的最後 `c` 幀」：是哪幾幀要到 `flush()` 才知道，且之前的每一幀都得回溯地丟掉 ——
+沒有逐幀規則，所以 `registry.py:573-574` 拒絕它。
+</details>
+
+**E2.** `bad_avgpool_count_include_pad`（`AvgPool1d(3, stride=1, padding=1, count_include_pad=False)`）在
+`registry.py:292-293` 被拒絕。用支援的 op 改寫它，使其 offline 完全相等 *且* 能串流。
+
+<details><summary>參考解答</summary>
+
+`count_include_pad=False` 是把每個視窗除以裡面 *真實* 幀的數量（兩端 2、中間 3）。視窗和與計數都是普通的補零
+average pool：
+
+```python
+class AvgNoPadCount(nn.Module):
+    def forward(self, x):
+        ones = x * 0 + 1                                  # pointwise: 1 wherever a real frame exists
+        num = F.avg_pool1d(F.pad(x, (1, 1)), 3, 1) * 3    # windowed sum of x (zeros in the padding)
+        cnt = F.avg_pool1d(F.pad(ones, (1, 1)), 3, 1) * 3 # number of real frames in each window
+        return num / cnt
+```
+
+```
+original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not streamable
+offline equal   : True
+min_hop = 1  rf = 3.0  lookahead = 1.0
+kinds  : [('mul', 'pointwise'), ('add', 'pointwise'), ('pad', 'window'), ('avg_pool1d', 'window'), ('mul_1', 'pointwise'), ('pad_1', 'window'), ('avg_pool1d_1', 'window'), ('mul_2', 'pointwise'), ('truediv', 'sync')]
+stream max abs err (hops 1, 4, 7) = 0.0
+```
+
+`ones` 那條路是 pointwise，所以兩個分支的 `S, a, b` 完全相同，最後的 `truediv` 是不需延遲的 SYNC。串流時左邊界由
+`pad` 的 FIFO 處理（初始零 → 幀 0 的計數為 2），右邊界由 `flush()` 處理，它把右 pad 注入兩個分支。這就是 README
+「Streamizing your own backbone」的「等價改寫」模式。
+</details>
+
+**E3.** 預測 `torch.cumsum(x, dim=-1)` 在 `(1, 2, 20)` 上的錯誤，以及 `dim=1` 的情況。沿時間的 `cumsum` 可以被
+支援嗎？會是哪種 `Kind`？
+
+<details><summary>參考解答</summary>
+
+`torch.cumsum` 在 `_REDUCE_FNS` 裡、dim 位置為 1（`registry.py:789`），所以 `_dim_op(1)` 會正規化 `dim` 並與時間
+軸比較（`:648-649`）：
+
+```
+torch.cumsum(x, dim=-1)    UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)
+torch.cumsum(x, dim=1)     OK
+```
+
+沿 channel（`dim=1`）它沿時間是 pointwise。沿時間它是 *因果的*，所以可以用一個累加和 state 精確串流：`S' = S`、
+`a = −inf`、`b' = b`、`N(T) = N_in(T)`，一個一幀大小的 state（最後的部分和）—— 與 `Kind.RNN`（`analysis.py:151`、
+`:250-268`）同樣的形狀，只是 cell 很平凡。它被拒絕只因為沒有 handler / builder recipe（其實是偽裝的 (c) 組）；
+適用 §3.4 的清單。
+</details>
+
+## 下一章
+
+[附錄 A — 公式速查表](appendix_a_formula_cheatsheet_zh.md)：Distill 公式、本 repo 的推廣、`N(T)` 與 state 大小
+公式，一頁看完。
