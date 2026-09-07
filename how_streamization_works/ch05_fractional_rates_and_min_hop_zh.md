@@ -91,8 +91,8 @@ min_hop = lcm( numerator(S_n)  for all nodes n )
 （`analysis.py:305-310`）。README 的例子：`Conv1d(s=2) → ConvTranspose1d(s=3) → Conv1d(s=2)` 的
 `S = 1, 2, 2/3, 4/3`，分子 `1, 2, 2, 4`，`lcm = 4`；每次呼叫 `4 → 2 → 6 → 3` 幀。CRNN 的 `S = 1, 2, 4` →
 `lcm = 4`。使用者指定的 `hop` 若不是倍數只會觸發警告（`analysis.py:313-315`）：每次呼叫的 shape 變成週期性而非
-固定（第 6 章）。模擬範圍 `T_max = max(4·hop, 2·⌈rf⌉ + 2·hop, 64)` 向上取到 hop 的倍數
-（`analysis.py:323-324`），steady-state 的大小就在那裡讀取。
+固定（第 6 章）。模擬範圍 `T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 hop 的倍數
+（`analysis.py:329-330`），steady-state 的大小就在那裡讀取。
 
 ### 1.7 注意事項：分數路徑上的界限是 superset
 
@@ -116,8 +116,8 @@ roadmap 上。對 streaming 而言這無害：superset 只代表 buffer 永遠�
 | RNN `a = −inf` | `streamization/analysis.py:150-151`、`temporal.py:11` `NEG_INF` | |
 | min hop | `streamization/analysis.py:305-310` | 分子的 `lcm` |
 | hop 警告 | `streamization/analysis.py:313-315` | 非倍數 → 週期性 shape |
-| `T_max` | `streamization/analysis.py:323-324` | |
-| 每次呼叫的幀數 | `streamization/analysis.py:336-337` | `hop / S` |
+| `T_max` | `streamization/analysis.py:329-330` | |
+| 每次呼叫的幀數 | `streamization/analysis.py:342-343` | `hop / S` |
 | convT 的 state | `streamization/analysis.py:223-239` | `tail`（tau）、`drop`（p）、`hold`（h） |
 | 測試 | `tests/test_analysis.py:68-74`、`tests/test_upsample.py:24-28`、`tests/test_convtranspose.py:10-11` `GRID`、`:36-40` | |
 | zoo | `model_zoo/upsample.py:20-27`（`convt_big_padding`、`convt_k_lt_s`）、`:62-64`、`:81-99` `unet_convt` | |
@@ -338,7 +338,7 @@ Skip connection 連接的 tensor 本來就有相同的 `S`（`e2` 與 `d3` 都�
 
 <details><summary>參考解答</summary>
 
-每個每次呼叫的數量都是相關 tensor 的 `hop / S`（`analysis.py:336-337`）：`_1` 的 `in/call` 是
+每個每次呼叫的數量都是相關 tensor 的 `hop / S`（`analysis.py:342-343`）：`_1` 的 `in/call` 是
 `hop / S_input = 4 / 2 = 2` 幀，`out/call` 是 `4 / (2/3) = 6`。在輸入端量 hop 是唯一能讓這些數同時都是整數的
 選擇 — 這正是 `min_hop` 的定義。
 </details>

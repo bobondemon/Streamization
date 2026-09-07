@@ -34,7 +34,7 @@ need is then a function of these vectors:
 
 ### 1.2 The simulation vector
 
-`analyze()` (`analysis.py:323-326`) chooses `T_max` — a multiple of `hop`, at least `4·hop`, `2·ceil(rf) + 2·hop`
+`analyze()` (`analysis.py:329-332`) chooses `T_max` — a multiple of `hop`, at least `4·hop`, `2·ceil(span) + 2·hop`
 and `64` — and sets `T_steady = T_max`, `T = arange(T_max + 1)`. Two details matter:
 
 * `T` contains **every integer**, not only multiples of the hop. So `max_frames` covers the raggedness of arbitrary
@@ -115,23 +115,23 @@ reproduces this with
   sync states, a `_{branch}` suffix — e.g. `s2_add_sync_relu`.
 * `StateSpec.bytes_steady / bytes_max` (`temporal.py:76-91`) = `frames × frame_numel × itemsize` for time states;
   for fixed-shape RNN states the product of the integer dims times `example_batch` for `'B'`. `example_batch` is
-  filled in by `analyze()` (`analysis.py:339-342`).
-* `in_frames_per_call = hop / S_in`, `out_frames_per_call = hop / S` (`analysis.py:332-337`): the `in/call` and
+  filled in by `analyze()` (`analysis.py:345-348`).
+* `in_frames_per_call = hop / S_in`, `out_frames_per_call = hop / S` (`analysis.py:338-343`): the `in/call` and
   `out/call` columns of the report.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| simulation vector | `streamization/analysis.py:323-326` | `T_max`, `T_steady = T_max`, `T = arange(T_max + 1)` |
-| pass-2 driver loop | `analysis.py:328-330` | topological order, one shared `states` list |
+| simulation vector | `streamization/analysis.py:329-332` | `T_max`, `T_steady = T_max`, `T = arange(T_max + 1)` |
+| pass-2 driver loop | `analysis.py:334-336` | topological order, one shared `states` list |
 | symbolic state shape | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | one frame's numel | `analysis.py:173-178` `_frame_numel` | with the example batch |
 | frame vector → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`, `max = frames.max()` |
 | per-kind rules | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`, SYNC `:207`, WINDOW `:217`, CONVT `:223`, UPSAMPLE `:240`, CROP `:242/:246`, RNN `:250` |
 | transposed-conv constants | `analysis.py:101-105` `_convt_consts` | `tau, D, h` |
 | constant `h0` | `analysis.py:274-281` `_rnn_h0`, resolved at `:296-300` | `init_tensor` |
-| per-call frames | `analysis.py:332-337` | `hop / S` |
+| per-call frames | `analysis.py:338-343` | `hop / S` |
 | state bytes | `streamization/temporal.py:76-91` | `bytes_steady`, `bytes_max`, `_fixed_bytes` |
 | keeping buffer totals | `analysis.py:73-79` | sums over `state_specs` |
 

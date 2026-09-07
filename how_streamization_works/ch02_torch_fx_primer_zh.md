@@ -72,7 +72,7 @@ Streaming `forward` 需要 *動態* 長度：warm-up 期間 FIFO 會長大、chu
 | `ShapeProp` 子類別 | `streamization/axis.py:28-56` `_Prop(ShapeProp)` | 覆寫 `run_node`；報錯時指名 node；記錄 tuple 輸出 |
 | 三次 `ShapeProp` | `streamization/axis.py:129-158` `_propagate_all` | 長度 `L`，再 `2L`（或 `L+d`），再 batch `B+1` |
 | 「隨 L 變的維度」 | `streamization/axis.py:90-100` `_varying_dim` | 讀取記錄下來的 shape |
-| 拓撲走訪 | `streamization/analysis.py:302-303, 329-330` | `for name in order: _pass_rf(...)` / `_pass_counts(...)` |
+| 拓撲走訪 | `streamization/analysis.py:302-303, 335-336` | `for name in order: _pass_rf(...)` / `_pass_counts(...)` |
 | builder | `streamization/builder.py:139-149` `_Builder.__init__` | `self.g = Graph()`、`self.env`、`state_in`、`state_out` |
 | 整數 node 輔助函數 | `streamization/builder.py:156-198` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | 常數就直接折疊，否則發出 `call_function` |
 | 主迴圈 | `streamization/builder.py:226-247` `_Builder.build` | 先 placeholder，再逐 node `_emit`，標上 `meta["orig"]` |

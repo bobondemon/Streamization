@@ -143,7 +143,8 @@ forward form of Eq.(9) (`P_{l−1} = s_l·P_l + p_l` accumulates the same produc
 | input node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
 | pointwise / layout | `streamization/analysis.py:130-131` | copies `(S, a, b)` |
 | **window rule** | `streamization/analysis.py:132-135` | the forward form of Eqs. 8-9 |
-| output summary | `streamization/analysis.py:321-322` | `rf = b − a`, `lookahead = b` of the output node |
+| output summary | `streamization/analysis.py:43-53` | `S_out`, `receptive_field`, `lookahead` of the output node |
+| horizon span | `streamization/analysis.py:326-328` | `max` over every node of `b − a`, or `b` when `a = −inf` |
 | Distill names in the report | `streamization/report.py:119-134` `receptive_field / effective_stride / effective_padding` | `rf`, `S`, `−a` |
 | empirical check | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd gives the true dependency set |
 | tight vs superset | `tests/test_analysis.py:163-181` | tight on integer-stride paths |

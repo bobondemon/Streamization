@@ -212,7 +212,7 @@ last 2 frames wait for `flush()`, which injects each layer's right zero padding 
 <details><summary>Answer</summary>
 
 `in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it
-receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:332-337`.)
+receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:338-343`.)
 </details>
 
 **E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in

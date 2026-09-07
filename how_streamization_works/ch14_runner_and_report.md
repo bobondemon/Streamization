@@ -293,7 +293,7 @@ the state bytes. Why does the result differ from `report.keeping_bytes`?
 <details><summary>Answer</summary>
 
 The measured total is `352 = 2 × 176`. Every state has a `'B'` entry, and `bytes_steady` substitutes
-`example_batch = 1` (`temporal.py:76-91`, `analysis.py:339-342`); the report is per example batch, the runner
+`example_batch = 1` (`temporal.py:76-91`, `analysis.py:345-348`); the report is per example batch, the runner
 allocates the real batch through `concrete_shape(frames, batch_size)`.
 </details>
 

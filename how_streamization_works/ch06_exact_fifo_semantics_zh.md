@@ -96,7 +96,7 @@ transposed conv 釋放它的 tail；crop 釋放它的 `hold`。這 **不等於**
 | convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`、`drop`、`hold`、`h`/`c` |
 | init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:62-68` | `frames[T_steady]`、`frames.max()` |
 | 初始 state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`、`T_steady` | `analysis.py:323-326` | |
+| `T_max`、`T_steady` | `analysis.py:329-332` | |
 | hop 警告 | `analysis.py:313-315` | 非倍數 → 週期性 |
 | forward 與 flush 的 window | `streamization/builder.py:364-367, 372-375` `emit_window` | 只有 `final` 時 `pad pr` 與 `k_eff` |
 | keeping bytes | `analysis.py:73-79`、`temporal.py:77-91` | steady / max |

@@ -102,7 +102,7 @@ min_hop = lcm( numerator(S_n)  for all nodes n )
 `S = 1, 2, 2/3, 4/3`, numerators `1, 2, 2, 4`, `lcm = 4`; per call `4 → 2 → 6 → 3` frames. For the CRNN
 `S = 1, 2, 4` → `lcm = 4`. A user-chosen `hop` that is not a multiple only triggers a warning
 (`analysis.py:313-315`): per-call shapes are then periodic, not constant (chapter 6). The simulation horizon
-`T_max = max(4·hop, 2·⌈rf⌉ + 2·hop, 64)` rounded up to a hop multiple (`analysis.py:323-324`) is where the
+`T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64)` rounded up to a hop multiple (`analysis.py:329-330`) is where the
 steady-state sizes are read off.
 
 ### 1.7 The caveat: bounds on fractional paths are a superset
@@ -128,8 +128,8 @@ means a buffer that is never too small.
 | RNN `a = −inf` | `streamization/analysis.py:150-151`, `temporal.py:11` `NEG_INF` | |
 | min hop | `streamization/analysis.py:305-310` | `lcm` of numerators |
 | hop warning | `streamization/analysis.py:313-315` | non-multiple → periodic shapes |
-| `T_max` | `streamization/analysis.py:323-324` | |
-| per-call frames | `streamization/analysis.py:336-337` | `hop / S` |
+| `T_max` | `streamization/analysis.py:329-330` | |
+| per-call frames | `streamization/analysis.py:342-343` | `hop / S` |
 | convT states | `streamization/analysis.py:223-239` | `tail` (tau), `drop` (p), `hold` (h) |
 | tests | `tests/test_analysis.py:68-74`, `tests/test_upsample.py:24-28`, `tests/test_convtranspose.py:10-11` `GRID`, `:36-40` | |
 | zoo | `model_zoo/upsample.py:20-27` (`convt_big_padding`, `convt_k_lt_s`), `:62-64`, `:81-99` `unet_convt` | |
@@ -350,7 +350,7 @@ Skip connections join tensors that already have equal `S` (`e2` with `d3`, both 
 
 <details><summary>Answer</summary>
 
-Every per-call count is `hop / S` of the relevant tensor (`analysis.py:336-337`): `in/call` of `_1` is
+Every per-call count is `hop / S` of the relevant tensor (`analysis.py:342-343`): `in/call` of `_1` is
 `hop / S_input = 4 / 2 = 2` frames, `out/call` is `4 / (2/3) = 6`. Measuring the hop at the input is the only
 choice that makes all of these integers simultaneously — that is the definition of `min_hop`.
 </details>

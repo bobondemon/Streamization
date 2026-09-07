@@ -75,7 +75,7 @@ from `x.size(1)` is accepted while a hard-coded `T` is not (chapter 8).
 | `ShapeProp` subclass | `streamization/axis.py:28-56` `_Prop(ShapeProp)` | overrides `run_node`; names the failing node; records tuple outputs |
 | three `ShapeProp` runs | `streamization/axis.py:129-158` `_propagate_all` | length `L`, then `2L` (or `L+d`), then batch `B+1` |
 | "dim that varies with L" | `streamization/axis.py:90-100` `_varying_dim` | reads the recorded shapes |
-| topological walks | `streamization/analysis.py:302-303, 329-330` | `for name in order: _pass_rf(...)` / `_pass_counts(...)` |
+| topological walks | `streamization/analysis.py:302-303, 335-336` | `for name in order: _pass_rf(...)` / `_pass_counts(...)` |
 | the builder | `streamization/builder.py:139-149` `_Builder.__init__` | `self.g = Graph()`, `self.env`, `state_in`, `state_out` |
 | int-node helpers | `streamization/builder.py:156-198` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | fold constants, else emit `call_function` |
 | main loop | `streamization/builder.py:226-247` `_Builder.build` | placeholders first, then `_emit` per node, tags `meta["orig"]` |

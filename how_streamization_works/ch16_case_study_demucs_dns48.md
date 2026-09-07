@@ -240,7 +240,8 @@ Follow `b` (the lookahead) through the graph with the ch10 rules:
 * `up_1_conv`: CONVT on `S = 1/2`: `b = 111/2 + 111/2·(1/2) = 333/4`; `S = 1/4`.
 * `encoder_0_0`: WINDOW `k = 8, s = 4, pl = 0` on `S = 1/4`: `b = 333/4 + 7·(1/4) = 85`; `S = 1`.
   Each further encoder layer adds `7·S`: `85 + 7 = 92`, `92 + 28 = 120`, `120 + 112 = 232`, `232 + 448 = 680`.
-* `lstm_lstm`: `a = −inf` (receptive field unbounded into the past), `b` unchanged.
+* `lstm_lstm`: `a = −inf` (receptive field unbounded into the past), `b` unchanged. The reported buffers below
+  stay exact all the same: what a state has to hold follows `b`, which the LSTM leaves finite, not `a`.
 * decoder `ConvTranspose1d(k=8, s=4, p=0)`: `b' = b + 0 = 680` for all of them (CONVT adds `p/s·S = 0`).
 * `down_0_conv`: WINDOW `k = 223, s = 2, pl = 111` on `S = 1/4`: `b = 680 + (222 − 111)·(1/4) = 707.75`.
 * `down_1_conv`: on `S = 1/2`: `b = 707.75 + 111·(1/2) = 763.25` — the model's lookahead.

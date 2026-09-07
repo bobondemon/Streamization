@@ -135,7 +135,8 @@ S' = S·s          a' = a − pl·S          b' = b + (k − 1 − pl)·S
 | 輸入 node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
 | pointwise / layout | `streamization/analysis.py:130-131` | 複製 `(S, a, b)` |
 | **window 規則** | `streamization/analysis.py:132-135` | Eq. 8-9 的正向形式 |
-| 輸出摘要 | `streamization/analysis.py:321-322` | 輸出 node 的 `rf = b − a`、`lookahead = b` |
+| 輸出摘要 | `streamization/analysis.py:43-53` | 輸出 node 的 `S_out`、`receptive_field`、`lookahead` |
+| 視野 span | `streamization/analysis.py:326-328` | 對每個 node 取 `b − a` 的 max，`a = −inf` 時用 `b` |
 | 報表中的 Distill 名稱 | `streamization/report.py:119-134` `receptive_field / effective_stride / effective_padding` | `rf`、`S`、`−a` |
 | 實證檢查 | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd 給出真正的依賴集合 |
 | tight 與 superset | `tests/test_analysis.py:163-181` | 整數 stride 路徑上是 tight 的 |

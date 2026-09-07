@@ -128,12 +128,11 @@ Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch
 |---|---|---|---|
 | `min_hop` (`H`) | `lcm` over all nodes of `numerator(S)` (lowest terms) | `analysis.py:305-310` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
 | `hop` | user value, default `H`; if `hop mod H ≠ 0` only a warning — shapes become periodic with period `lcm(hop, H)/hop` calls | `analysis.py:311-315` | [ch06 §1.6](ch06_exact_fifo_semantics.md) |
-| `in_frames_per_call` | `hop / S_in` (`S` of the first time-bearing input; `hop` for the placeholder) | `analysis.py:336` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
-| `out_frames_per_call` | `hop / S` | `analysis.py:337` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
-| `rf` for the horizon | `max` over output tensors of `b − a` (note: not `+ 1`; `0` when `a = −inf`) | `analysis.py:321` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| `look` | `max` over output tensors of `b` | `analysis.py:322` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| `T_max` | `max(4·hop, 2·⌈rf⌉ + 2·hop, 64)`, then rounded **up** to a multiple of `hop` | `analysis.py:323-324` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| `T_steady`, `T` | `T_steady = T_max`; `T = 0, 1, …, T_max` | `analysis.py:325-326` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
+| `in_frames_per_call` | `hop / S_in` (`S` of the first time-bearing input; `hop` for the placeholder) | `analysis.py:342` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
+| `out_frames_per_call` | `hop / S` | `analysis.py:343` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
+| `span` for the horizon | `max` over **every** node of `b − a` (note: not `+ 1`), falling back to `b` when `a = −inf` | `analysis.py:326-328` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| `T_max` | `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, then rounded **up** to a multiple of `hop` | `analysis.py:329-330` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| `T_steady`, `T` | `T_steady = T_max`; `T = 0, 1, …, T_max` | `analysis.py:331-332` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | steady-state theorem | at `T = m·H` every `N_n(T)` is affine in `m` with slope `H/S_n` (an integer); state sizes are differences of counts, so they are constant after warm-up at hop multiples, periodic otherwise | `README.md:114-116` | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | algorithmic latency | `lookahead + hop` frames (exact streamer at the minimal hop) | — | [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 

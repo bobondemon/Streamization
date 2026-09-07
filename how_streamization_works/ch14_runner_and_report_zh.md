@@ -273,7 +273,7 @@ AssertionError: chunk_sizes must sum to the sequence length
 <details><summary>參考解答</summary>
 
 實測總量是 `352 = 2 × 176`。每個 state 都有 `'B'` 項，而 `bytes_steady` 代入的是 `example_batch = 1`
-（`temporal.py:76-91`、`analysis.py:339-342`）；報表是以範例 batch 計，runner 則透過 `concrete_shape(frames, batch_size)` 配置真實的 batch。
+（`temporal.py:76-91`、`analysis.py:345-348`）；報表是以範例 batch 計，runner 則透過 `concrete_shape(frames, batch_size)` 配置真實的 batch。
 </details>
 
 **E2.** 以每 5 幀串流 `lstm_returns_state_tuple`（`model_zoo/rnn.py:42-52`，回傳 `y * 2, (h, c)`）並 `concat_outputs`。

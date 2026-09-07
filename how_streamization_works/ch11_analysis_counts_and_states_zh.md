@@ -29,7 +29,7 @@ transposed convolution、crop、RNN 混在一起，最乾淨又精確的做法�
 
 ### 1.2 模擬向量
 
-`analyze()`（`analysis.py:323-326`）選定 `T_max` — 是 `hop` 的倍數，且至少是 `4·hop`、`2·ceil(rf) + 2·hop` 與 `64` —
+`analyze()`（`analysis.py:329-332`）選定 `T_max` — 是 `hop` 的倍數，且至少是 `4·hop`、`2·ceil(span) + 2·hop` 與 `64` —
 並設 `T_steady = T_max`、`T = arange(T_max + 1)`。兩個細節很重要：
 
 * `T` 含**每一個整數**，不只是 hop 的倍數。所以 `max_frames` 涵蓋任意切塊（任何長度、含空 chunk）造成的參差，而不只是 steady-state 的排程。
@@ -95,22 +95,22 @@ Offline 的 `padding=p` 會從*兩端*各移除 `p` 幀，`output_padding=op` �
 
 * State 名稱是 `s{idx}_{node}_{role}`（`analysis.py:203`），`idx` 是在全域 list 中的位置；sync state 再加 `_{branch}` 後綴 — 例如 `s2_add_sync_relu`。
 * `StateSpec.bytes_steady / bytes_max`（`temporal.py:76-91`）：時間 state 為 `frames × frame_numel × itemsize`；固定 shape 的 RNN state
-  則是整數維度的乘積，`'B'` 以 `example_batch` 代入。`example_batch` 由 `analyze()` 填入（`analysis.py:339-342`）。
-* `in_frames_per_call = hop / S_in`、`out_frames_per_call = hop / S`（`analysis.py:332-337`）：就是報表的 `in/call` 與 `out/call` 欄。
+  則是整數維度的乘積，`'B'` 以 `example_batch` 代入。`example_batch` 由 `analyze()` 填入（`analysis.py:345-348`）。
+* `in_frames_per_call = hop / S_in`、`out_frames_per_call = hop / S`（`analysis.py:338-343`）：就是報表的 `in/call` 與 `out/call` 欄。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 模擬向量 | `streamization/analysis.py:323-326` | `T_max`、`T_steady = T_max`、`T = arange(T_max + 1)` |
-| pass-2 主迴圈 | `analysis.py:328-330` | topological order，共用一個 `states` list |
+| 模擬向量 | `streamization/analysis.py:329-332` | `T_max`、`T_steady = T_max`、`T = arange(T_max + 1)` |
+| pass-2 主迴圈 | `analysis.py:334-336` | topological order，共用一個 `states` list |
 | 符號化 state shape | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | 一幀的 numel | `analysis.py:173-178` `_frame_numel` | 以範例 batch 計 |
 | 幀數向量 → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`、`max = frames.max()` |
 | 各 Kind 規則 | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`、SYNC `:207`、WINDOW `:217`、CONVT `:223`、UPSAMPLE `:240`、CROP `:242/:246`、RNN `:250` |
 | transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | `tau, D, h` |
 | 常數 `h0` | `analysis.py:274-281` `_rnn_h0`，在 `:296-300` 解析 | `init_tensor` |
-| 每次呼叫的幀數 | `analysis.py:332-337` | `hop / S` |
+| 每次呼叫的幀數 | `analysis.py:338-343` | `hop / S` |
 | state bytes | `streamization/temporal.py:76-91` | `bytes_steady`、`bytes_max`、`_fixed_bytes` |
 | keeping buffer 總和 | `analysis.py:73-79` | 對 `state_specs` 加總 |
 

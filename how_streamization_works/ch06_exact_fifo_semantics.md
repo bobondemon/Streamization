@@ -109,7 +109,7 @@ sizes are **periodic** with period `lcm(hop, H) / hop` calls — still exact, on
 | convT / upsample / crops / rnn | `analysis.py:223-268` | `tail`, `drop`, `hold`, `h`/`c` |
 | init / steady / max | `analysis.py:181-186` `_mk_state`, `temporal.py:62-68` | `frames[T_steady]`, `frames.max()` |
 | initial states | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`, `T_steady` | `analysis.py:323-326` | |
+| `T_max`, `T_steady` | `analysis.py:329-332` | |
 | hop warning | `analysis.py:313-315` | non-multiple → periodic |
 | forward vs flush window | `streamization/builder.py:364-367, 372-375` `emit_window` | `pad pr` and `k_eff` only when `final` |
 | keeping bytes | `analysis.py:73-79`, `temporal.py:77-91` | steady / max |

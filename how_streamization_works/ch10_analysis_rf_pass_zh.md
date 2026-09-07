@@ -57,8 +57,11 @@
 
 `T_max` 是 ch11 幀數模擬的視野：`N(T)` 在 `T = 0 … T_max` 上計算，state 大小在 `T_steady = T_max` 讀取。它必須涵蓋
 warm-up（網路進入穩態前需要 `b` 幀 lookahead 與 `b − a` 幀 context），再加上至少一整個 hop 的餘裕，所以 `analyze` 取
-`max(4·hop, 2·⌈rf⌉ + 2·hop, 64)` 並 *向上* 取整到 `hop` 的倍數 — 穩態只存在於 hop 的倍數（README "A steady state
-always exists"）。注意這裡用的 `rf` 是輸出的 `b − a`（不是 `b − a + 1`），且 `a = −inf` 時為 `0`。
+`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 並 *向上* 取整到 `hop` 的倍數 — 穩態只存在於 hop 的倍數（README "A steady state
+always exists"）。這裡用的 span 是 `b − a`（不是 `b − a + 1`），且對 *每個* node 取 max 而非只看輸出，因為左 padding
+超過 `k_eff − 1` 的 window 會讓 `b` 變小。`a = −inf` 時退回用 lookahead `b`：RNN 之後 receptive field 無界，但模擬要
+追上的是分支 warm-up，而那由 `b` 界定。若在此用 `0`，視野會塌回 `64` 幀的下限，並低估所有還沒飽和的 state
+（`tests/test_rnn.py`）。
 
 ## 2. 程式碼在哪裡
 
@@ -71,8 +74,8 @@ always exists"）。注意這裡用的 `rf` 是輸出的 `b − a`（不是 `b �
 | 帶時間軸的輸入 | `analysis.py:87-98` `_time_inputs` | 去重、依 arg 順序；第一個是參考 |
 | transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | `τ, D, h` — pass 2 使用（ch11） |
 | pass 1 | `analysis.py:108-153` `_pass_rf` | 每種 `Kind` 一個分支 |
-| 進入點 | `analysis.py:289-346` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
-| 屬性查找 | `analysis.py:349-352` `getattr_recursive` | `"g.h0"` → tensor |
+| 進入點 | `analysis.py:289-352` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
+| 屬性查找 | `analysis.py:355-358` `getattr_recursive` | `"g.h0"` → tensor |
 
 ### 2.1 `_time_inputs`：哪些輸入算數，哪一個是參考
 
@@ -161,19 +164,20 @@ RNN 的 `h0` 是一個 `get_attr` node（ch09）；`getattr_recursive(gm, "g.h0"
 `StateSpec.init_tensor`。接著是輸出摘要與視野：
 
 ```python
-# streamization/analysis.py:318-326
+# streamization/analysis.py:318-332
 out_infos = [info for info, _ in _time_inputs(nodes[output_node], infos)]
-rf = max([float(i.b - (i.a if i.a != NEG_INF else i.b)) for i in out_infos] + [0.0])
-look = max([float(i.b) for i in out_infos] + [0.0])
-T_max = int(max(4 * hop, 2 * math.ceil(rf) + 2 * hop, 64))
+spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
+         for i in infos.values() if i.a is not None and i.b is not None]
+span = max(spans + [0.0])
+T_max = int(max(4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
 T_max = ((T_max + hop - 1) // hop) * hop
 T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
 ```
 
 `output_infos` 是圖回傳的帶時間軸 tensor（`Analysis.S_out`、`.lookahead`、`.receptive_field` 讀第一個）。
-Pass 2（ch11）之後，每個有 `S` 的 node 會填入每次呼叫的幀數（`:332-337`）：`in_frames_per_call = hop / 第一個輸入的 S`、
-`out_frames_per_call = hop / S`，而 `example_batch` 是範例輸入的 batch 大小（`:339-345`），並複製到每個 `StateSpec`。
+Pass 2（ch11）之後，每個有 `S` 的 node 會填入每次呼叫的幀數（`:338-343`）：`in_frames_per_call = hop / 第一個輸入的 S`、
+`out_frames_per_call = hop / S`，而 `example_batch` 是範例輸入的 batch 大小（`:345-351`），並複製到每個 `StateSpec`。
 
 ## 3. 手算範例
 
@@ -194,8 +198,9 @@ Pass 2（ch11）之後，每個有 `S` 的 node 會填入每次呼叫的幀數�
 | `gru` | RNN | 4 | `−inf` | 6 |
 | `getitem`、`fc` | LAYOUT、POINTWISE | 4 | `−inf` | 6 |
 
-最小 hop：分子 `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`。`T_max`：輸出的 `a = −inf`，所以 `rf = 0`，
-`T_max = max(16, 0 + 8, 64) = 64`，已是 4 的倍數。驗證：
+最小 hop：分子 `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`。`T_max`：輸出的 `a = −inf`，所以它自己的 span 退回
+`b = 6`，但 `pool` 的 span 是 `6 − (−4) = 10`，而視野對每個 node 取 max，因此
+`T_max = max(16, 20 + 8, 64) = 64`，已是 4 的倍數。驗證：
 
 ```python
 import sys, warnings; warnings.simplefilter("ignore")
@@ -284,7 +289,7 @@ getitem_1  crop_tail S=1    a=0     b=5     rf=6.0 look=5.0
 ```
 
 `u`：`S = 3/3 = 1`，`a = 0 − (2/3)·3 = −2`。`getitem`（crop 2）：兩個偏移都 `+2·1`。tail crop 不改變任何東西。
-再看兩個 `T_max`：ch01 的兩層 conv 小模型（`rf = b − a = 4`、`hop = 1`）得到 `max(4, 8 + 2, 64) = 64`；
+再看兩個 `T_max`：ch01 的兩層 conv 小模型（`span = b − a = 4`、`hop = 1`）得到 `max(4, 8 + 2, 64) = 64`；
 `Conv1d(1, 1, 65, padding=32, stride=3)`（`b − a = 64`、`hop = 3`）得到 `max(12, 128 + 6, 64) = 134`，
 向上取整到 3 的倍數：**135**。
 
@@ -312,7 +317,7 @@ Autograd 對輸出 0、1、2 都給 `{0, 1, 2, 3}`，對輸出 3 給 `{2, 3, 4, 
 只斷言 `d <= expected`，只對整數 stride 的模型要求相等。
 </details>
 
-**E3.** 為什麼 `analyze` 把 `T_max` *向上* 取整到 `hop` 的倍數（`analysis.py:324`），而不是直接取一個大常數？
+**E3.** 為什麼 `analyze` 把 `T_max` *向上* 取整到 `hop` 的倍數（`analysis.py:330`），而不是直接取一個大常數？
 
 <details><summary>參考解答</summary>
 
@@ -327,8 +332,8 @@ state 大小在 `min_hop` 的倍數固定，否則週期變化）；在非倍數
 <details><summary>參考解答</summary>
 
 它們只讀 `output_infos[0]`（`analysis.py:43-53`）：第一個帶時間軸的輸出 `fc`，所以 `S_out = 4`、lookahead 6、`rf = inf`。
-`pool` 輸出（`rf = 11`）只能透過它自己的 `NodeInfo` 列看到。用來算 `T_max` 的 `rf` 與 `look`（`:321-322`）確實對所有輸出
-取 `max`，所以模擬視野仍然安全。
+`pool` 輸出（`rf = 11`）只能透過它自己的 `NodeInfo` 列看到。模擬視野（`:326-329`）不受影響：它對每個 node 取 span
+而非只看輸出，所以已經涵蓋 `pool`。
 </details>
 
 ## 下一章

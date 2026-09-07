@@ -124,12 +124,11 @@ window 鏈的封閉式（`tests/test_analysis.py:45`；[ch06 §1.2](ch06_exact_f
 |---|---|---|---|
 | `min_hop`（`H`） | 所有 node 的 `numerator(S)`（最簡分數的分子）取 `lcm` | `analysis.py:305-310` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
 | `hop` | 使用者給定值，預設 `H`；若 `hop mod H ≠ 0` 只會警告——shape 變成週期性，週期為 `lcm(hop, H)/hop` 次呼叫 | `analysis.py:311-315` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
-| `in_frames_per_call` | `hop / S_in`（第一個帶時間軸輸入的 `S`；placeholder 為 `hop`） | `analysis.py:336` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
-| `out_frames_per_call` | `hop / S` | `analysis.py:337` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
-| 模擬範圍用的 `rf` | 對所有輸出張量取 `b − a` 的 `max`（注意：不是 `+ 1`；`a = −inf` 時為 `0`） | `analysis.py:321` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
-| `look` | 對所有輸出張量取 `b` 的 `max` | `analysis.py:322` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
-| `T_max` | `max(4·hop, 2·⌈rf⌉ + 2·hop, 64)`，再 **向上** 取到 `hop` 的倍數 | `analysis.py:323-324` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
-| `T_steady`、`T` | `T_steady = T_max`；`T = 0, 1, …, T_max` | `analysis.py:325-326` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
+| `in_frames_per_call` | `hop / S_in`（第一個帶時間軸輸入的 `S`；placeholder 為 `hop`） | `analysis.py:342` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
+| `out_frames_per_call` | `hop / S` | `analysis.py:343` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
+| 模擬範圍用的 `span` | 對 **每個** node 取 `b − a` 的 `max`（注意：不是 `+ 1`），`a = −inf` 時退回用 `b` | `analysis.py:326-328` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
+| `T_max` | `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再 **向上** 取到 `hop` 的倍數 | `analysis.py:329-330` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
+| `T_steady`、`T` | `T_steady = T_max`；`T = 0, 1, …, T_max` | `analysis.py:331-332` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady-state（穩態）定理 | 在 `T = m·H` 處每個 `N_n(T)` 都是 `m` 的仿射函數，斜率 `H/S_n`（整數）；state 大小是幀數的差，所以 warm-up 後在 hop 倍數處固定，其他情況為週期性 | `README.md:114-116` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | 演算法延遲（latency） | `lookahead + hop` 幀（以最小 hop 運作的 exact streamer） | — | [ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 

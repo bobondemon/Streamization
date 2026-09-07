@@ -233,7 +233,8 @@ down_1_conv  window    223 2 111 111 1   1     -inf   3053/4 inf    763.25    51
 * `up_1_conv`：`S = 1/2` 上的 CONVT：`b = 111/2 + 111/2·(1/2) = 333/4`；`S = 1/4`。
 * `encoder_0_0`：`S = 1/4` 上的 WINDOW `k = 8, s = 4, pl = 0`：`b = 333/4 + 7·(1/4) = 85`；`S = 1`。
   之後每層 encoder 加 `7·S`：`85 + 7 = 92`、`92 + 28 = 120`、`120 + 112 = 232`、`232 + 448 = 680`。
-* `lstm_lstm`：`a = −inf`（receptive field 往過去無界），`b` 不變。
+* `lstm_lstm`：`a = −inf`（receptive field 往過去無界），`b` 不變。下面回報的 buffer 仍然精確：state 需要持有多少
+  取決於 LSTM 之後仍然有限的 `b`，而非 `a`。
 * decoder 的 `ConvTranspose1d(k=8, s=4, p=0)`：每一個都 `b' = b + 0 = 680`（CONVT 加的是 `p/s·S = 0`）。
 * `down_0_conv`：`S = 1/4` 上的 WINDOW `k = 223, s = 2, pl = 111`：`b = 680 + (222 − 111)·(1/4) = 707.75`。
 * `down_1_conv`：`S = 1/2` 上：`b = 707.75 + 111·(1/2) = 763.25` —— 模型的 lookahead。

@@ -61,6 +61,8 @@ state 幀數、keeping bytes，以及該 node 執行時同時存活的峰值 byt
 
 * **keeping buffer** — 呼叫之間攜帶的記憶體（conv 的 FIFO、分支對齊用的 delay line、transposed-conv 的 overlap tail、
   RNN hidden state）。同時回報 steady state 與 warm-up 期間的最大值。
+  RNN 之後 receptive field 回報為 `inf`（hidden state 依賴整段過去），但 buffer 分析仍然精確：state 需要持有多少，
+  取決於穿過 RNN 後仍然有限的 lookahead `b`，而非 `a` 往回延伸多遠。
 * **working buffer** — 一次 steady-state 呼叫中同時存活的 tensor storage 峰值，以 `fx.Interpreter` 實測
   （view 共用 storage，不重複計算）。
 * **最小 hop（minimal hop）** — 所有累積 stride 分子的 `lcm`；例如 conv(s=2) → convT(s=3) → conv(s=2) 的 rate 是

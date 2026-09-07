@@ -61,9 +61,13 @@ Any `hop` is accepted; one that is not a multiple only triggers a warning, becau
 `T_max` is the horizon of the frame-count simulation of ch11: `N(T)` is computed for `T = 0 … T_max` and the
 state sizes are read at `T_steady = T_max`. It must cover warm-up (the network needs `b` frames of lookahead
 and `b − a` frames of context before it is in steady state) plus at least one full hop of margin, so
-`analyze` takes `max(4·hop, 2·⌈rf⌉ + 2·hop, 64)` and rounds it *up* to a multiple of `hop` — the steady state
-only exists at multiples of the hop (README "A steady state always exists"). Note that the `rf` used here is
-`b − a` of the output (not `b − a + 1`), and `0` when `a = −inf`.
+`analyze` takes `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` and rounds it *up* to a multiple of `hop` — the steady state
+only exists at multiples of the hop (README "A steady state always exists"). The span used here is `b − a`
+(not `b − a + 1`), and it is taken over *every* node, not just the outputs, because `b` shrinks across a window
+whose left padding exceeds `k_eff − 1`. When `a = −inf` it falls back to the lookahead `b`: downstream of an RNN
+the receptive field is unbounded, but what the simulation has to outrun is the branch warm-up, and `b` bounds
+that. Using `0` there would collapse the horizon to the `64`-frame floor and understate every state that has not
+saturated by then (`tests/test_rnn.py`).
 
 ## 2. Where it lives in the code
 
@@ -76,8 +80,8 @@ only exists at multiples of the hop (README "A steady state always exists"). Not
 | time-bearing inputs | `analysis.py:87-98` `_time_inputs` | dedup, arg order; the first is the reference |
 | transposed-conv constants | `analysis.py:101-105` `_convt_consts` | `τ, D, h` — used by pass 2 (ch11) |
 | pass 1 | `analysis.py:108-153` `_pass_rf` | one branch per `Kind` |
-| entry | `analysis.py:289-346` `analyze` | `h0`, pass 1, min hop, summary, `T_max`, pass 2, per-call counts |
-| attribute lookup | `analysis.py:349-352` `getattr_recursive` | `"g.h0"` → tensor |
+| entry | `analysis.py:289-352` `analyze` | `h0`, pass 1, min hop, summary, `T_max`, pass 2, per-call counts |
+| attribute lookup | `analysis.py:355-358` `getattr_recursive` | `"g.h0"` → tensor |
 
 ### 2.1 `_time_inputs`: which inputs matter, and which one is the reference
 
@@ -168,11 +172,12 @@ The `h0` of an RNN is a `get_attr` node (ch09); `getattr_recursive(gm, "g.h0")` 
 pass 2 can store it as `StateSpec.init_tensor`. Then the output summary and the horizon:
 
 ```python
-# streamization/analysis.py:318-326
+# streamization/analysis.py:318-332
 out_infos = [info for info, _ in _time_inputs(nodes[output_node], infos)]
-rf = max([float(i.b - (i.a if i.a != NEG_INF else i.b)) for i in out_infos] + [0.0])
-look = max([float(i.b) for i in out_infos] + [0.0])
-T_max = int(max(4 * hop, 2 * math.ceil(rf) + 2 * hop, 64))
+spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
+         for i in infos.values() if i.a is not None and i.b is not None]
+span = max(spans + [0.0])
+T_max = int(max(4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
 T_max = ((T_max + hop - 1) // hop) * hop
 T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
@@ -180,8 +185,8 @@ T = np.arange(T_max + 1, dtype=np.int64)
 
 `output_infos` are the time-bearing tensors the graph returns (`Analysis.S_out`, `.lookahead`,
 `.receptive_field` read the first). After pass 2 (ch11) the per-call counts are filled for every node with an
-`S` (`:332-337`): `in_frames_per_call = hop / S_of_first_input`, `out_frames_per_call = hop / S`, and
-`example_batch` is the batch size of the example input (`:339-345`), copied into every `StateSpec`.
+`S` (`:338-343`): `in_frames_per_call = hop / S_of_first_input`, `out_frames_per_call = hop / S`, and
+`example_batch` is the batch size of the example input (`:345-351`), copied into every `StateSpec`.
 
 ## 3. Worked example
 
@@ -202,8 +207,9 @@ Walk `x → c1 → relu → c2 → relu_1 → add → pool → transpose → gru
 | `gru` | RNN | 4 | `−inf` | 6 |
 | `getitem`, `fc` | LAYOUT, POINTWISE | 4 | `−inf` | 6 |
 
-Minimal hop: numerators `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`. `T_max`: the output's `a = −inf`, so
-`rf = 0` and `T_max = max(16, 0 + 8, 64) = 64`, already a multiple of 4. Confirm:
+Minimal hop: numerators `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`. `T_max`: the output's `a = −inf`, so its
+own span falls back to `b = 6`, but `pool` spans `6 − (−4) = 10` and the horizon takes the `max` over every node,
+giving `T_max = max(16, 20 + 8, 64) = 64`, already a multiple of 4. Confirm:
 
 ```python
 import sys, warnings; warnings.simplefilter("ignore")
@@ -293,7 +299,7 @@ getitem_1  crop_tail S=1    a=0     b=5     rf=6.0 look=5.0
 ```
 
 `u`: `S = 3/3 = 1`, `a = 0 − (2/3)·3 = −2`. `getitem` (crop 2): both offsets `+2·1`. The tail crop changes
-nothing. And two `T_max` values: the two-conv toy of ch01 (`rf = b − a = 4`, `hop = 1`) gives
+nothing. And two `T_max` values: the two-conv toy of ch01 (`span = b − a = 4`, `hop = 1`) gives
 `max(4, 8 + 2, 64) = 64`; `Conv1d(1, 1, 65, padding=32, stride=3)` (`b − a = 64`, `hop = 3`) gives
 `max(12, 128 + 6, 64) = 134`, rounded up to the multiple of 3: **135**.
 
@@ -323,7 +329,7 @@ be exact for `j = 1`, but the rule is only a superset in general: a transposed c
 test asserts `d <= expected` for `convT` / `upsample` and equality only for integer-stride models.
 </details>
 
-**E3.** Why does `analyze` round `T_max` *up* to a multiple of `hop` (`analysis.py:324`) rather than simply
+**E3.** Why does `analyze` round `T_max` *up* to a multiple of `hop` (`analysis.py:330`) rather than simply
 taking a large constant?
 
 <details><summary>Answer</summary>
@@ -340,8 +346,9 @@ do `Analysis.S_out`, `.lookahead` and `.receptive_field` report, and why is that
 <details><summary>Answer</summary>
 
 They read `output_infos[0]` only (`analysis.py:43-53`): the first time-bearing output, `fc`, so `S_out = 4`,
-lookahead 6, `rf = inf`. The `pool` output (`rf = 11`) is only visible through its own `NodeInfo` row. `rf` and
-`look` used for `T_max` (`:321-322`) do take the `max` over all outputs, so the simulation horizon is still safe.
+lookahead 6, `rf = inf`. The `pool` output (`rf = 11`) is only visible through its own `NodeInfo` row. The
+simulation horizon (`:326-329`) is unaffected: it spans every node, not just the outputs, so it already covers
+`pool`.
 </details>
 
 ## Next

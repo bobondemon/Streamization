@@ -206,7 +206,7 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 <details><summary>參考解答</summary>
 
 `in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。
-`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:332-337`。）
+`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:338-343`。）
 </details>
 
 **E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。

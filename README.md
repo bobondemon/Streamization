@@ -66,6 +66,9 @@ peak live bytes while the node executes.
 
 * **keeping buffer** – memory carried between calls (conv FIFOs, delay lines for branch alignment,
   transposed-conv overlap tails, RNN hidden states). Reported at steady state and at its warm-up maximum.
+  Downstream of an RNN the receptive field is reported as `inf` (the hidden state depends on the whole past),
+  but the buffer analysis stays exact: what a state has to hold is set by the lookahead `b`, which stays
+  finite through an RNN, not by how far back `a` reaches.
 * **working buffer** – peak of simultaneously live tensor storage during one steady-state call, measured with
   an `fx.Interpreter` (views share storage and are not double counted).
 * **minimal hop** – `lcm` of the numerators of all cumulative strides; e.g. conv(s=2) → convT(s=3) → conv(s=2)
