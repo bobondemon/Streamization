@@ -318,9 +318,15 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> A
     out_infos = []
     for info, _ in _time_inputs(nodes[output_node], infos):
         out_infos.append(info)
-    rf = max([float(i.b - (i.a if i.a != NEG_INF else i.b)) for i in out_infos] + [0.0])
-    look = max([float(i.b) for i in out_infos] + [0.0])
-    T_max = int(max(4 * hop, 2 * math.ceil(rf) + 2 * hop, 64))
+    # How long the frame-count simulation below must run to reach steady state. Downstream of an RNN
+    # `a` is -inf and the receptive field is unbounded, but what has to saturate is the branch warm-up
+    # (sync delay lines, FIFO fills), which is governed by the always-finite lookahead `b`; falling back
+    # to `b` there keeps the horizon finite without truncating the counts. Taken over every node, not
+    # just the outputs, because `b` shrinks across a window whose left padding exceeds `k_eff - 1`.
+    spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
+             for i in infos.values() if i.a is not None and i.b is not None]
+    span = max(spans + [0.0])
+    T_max = int(max(4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
     T_max = ((T_max + hop - 1) // hop) * hop
     T_steady = T_max
     T = np.arange(T_max + 1, dtype=np.int64)

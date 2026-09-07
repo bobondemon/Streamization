@@ -65,3 +65,44 @@ def test_init_state_with_other_batch_size():
     x5 = torch.randn(5, 20, 3)
     out = r.run(x5)
     assert torch.allclose(out, m(x5), atol=1e-6)
+
+
+@pytest.mark.parametrize("cls", [nn.GRU, nn.LSTM])
+def test_reported_buffers_are_not_truncated_downstream_of_an_rnn(cls):
+    """An RNN sets a = -inf, which used to collapse the simulation horizon and understate the buffers.
+
+    The two branches differ by 99 frames of lookahead, so the delay line needs 99 frames -- more than
+    the 64-frame floor the horizon fell back to. The report must match what the runner actually holds.
+    """
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.rnn = cls(4, 4, batch_first=True)
+            self.big = nn.Conv1d(4, 4, 201, padding=100)     # lookahead 100
+            self.small = nn.Conv1d(4, 4, 3, padding=1)       # lookahead 1
+
+        def forward(self, x):                                 # (B, 4, T)
+            h, _ = self.rnn(x.transpose(1, 2))
+            h = h.transpose(1, 2)
+            return self.big(h) + self.small(h)
+
+    torch.manual_seed(0)
+    x = torch.randn(1, 4, 600)
+    res, _ = assert_streams_equal(M(), x, hops=[1, 7, 600])
+    assert res.analysis.to_dict()["receptive_field"] == float("inf")
+
+    runner = res.runner()
+    peak = {}
+    for i in range(0, x.shape[-1], res.hop):
+        runner.feed(x[..., i:i + res.hop])
+        for spec, t in zip(res.state_specs, runner.states):
+            if spec.time_dim is not None:
+                peak[spec.name] = max(peak.get(spec.name, 0), t.shape[spec.time_dim])
+
+    for spec in res.state_specs:
+        if spec.time_dim is not None:
+            assert spec.max_frames == peak[spec.name], \
+                f"{spec.name}: report says {spec.max_frames} frames, runner holds {peak[spec.name]}"
+
+    sync = [s for s in res.state_specs if s.role == "sync"]
+    assert [s.max_frames for s in sync] == [99]               # not the 63 of a 64-frame horizon
