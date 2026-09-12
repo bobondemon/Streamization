@@ -154,7 +154,7 @@ def build(self) -> Graph:
 
 1. **The original inputs**: every original placeholder is copied (with its `meta`) and recorded in `env`.
 2. **The state inputs**: one placeholder per state, in `state_specs` order, recorded in `state_in`. Steps 1 and 2 are what give the signature `forward(input_1, s0__0_fifo)`.
-3. **Emit node by node**: every other node goes to `_emit` (below). Every new node created while emitting original node `n` is tagged `meta["orig"] = n.name` — one original node may turn into a dozen new ones (the conv of §1.1 became 13), and this tag lets the report attribute memory use back to the original node (chapter 14); it also helps debugging.
+3. **Emit node by node**: every other node goes to `_emit` (below). Every new node created while emitting original node `n` is tagged `meta["orig"] = n.name` — one original node may turn into a dozen new ones (the conv of §1.1 became 12), and this tag lets the report attribute memory use back to the original node (chapter 14); it also helps debugging.
 4. **The output**: `emit_output` turns the return value into `(original output, *new states)`, again in `state_specs` order:
 
 ```python
@@ -190,12 +190,19 @@ def _emit(self, n: Node) -> None:
             self.emit_window(n, info)
         elif kind is Kind.RNN:
             self.emit_rnn(n, info)
-        ...                                 # CONVT / UPSAMPLE / CROP_HEAD / CROP_TAIL likewise
+        elif kind is Kind.CONVT:
+            self.emit_convt(n, info)
+        elif kind is Kind.UPSAMPLE:
+            self.emit_upsample(n, info)
+        elif kind is Kind.CROP_HEAD:
+            self.emit_crop_head(n, info)
+        elif kind is Kind.CROP_TAIL:
+            self.emit_crop_tail(n, info)
         else:
             raise UnsupportedOpError(n.name, f"builder has no recipe for {kind}")
 ```
 
-(The `if True:` is an indentation leftover with no effect.) The body is the final `if / elif` chain. The two special cases before it:
+(The `if True:` is an indentation leftover with no effect.) The body is the final `if / elif` chain; the five emitters from `emit_rnn` on are in chapter 13. The two special cases before it:
 
 * `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `:589-593`), put into `root`, and the node is copied.
 * `getitem` on a tuple: the RNN emitter stores a *tuple of new nodes* in `env`, and a later `y[0]` just picks the corresponding node at build time, emitting nothing. Chapter 13 uses this; it can be ignored here.
@@ -752,7 +759,32 @@ The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`builder.py:181-
 
 <details><summary>Answer</summary>
 
-`k_eff = 1`, `k_fwd = 2`. Forward: 3 frames → `n_out = (3 − 2)//2 + 1 = 1`, state keeps `3 − 2 = 1`; then `L = 4` → 2 frames, state 0. Flush: `L = 1`, `k_cnt = k_eff = 1` → `n_out = (1 − 1)//2 + 1 = 1`, but `consumed = 2 > L`; without the clamp `narrow(buf, 2, −1)` would fail. It prints `1, 2, 1` = 4 frames, the offline `Conv1d(k=1, s=2)` output for 7 frames (`(7 − 1)//2 + 1 = 4`); the flush code contains `min_1 = min(mul, size)`.
+`k_eff = 1`, `k_fwd = 2`. Forward: 3 frames → `n_out = (3 − 2)//2 + 1 = 1`, state keeps `3 − 2 = 1`; then `L = 4` → 2 frames, state 0. Flush: `L = 1`, `k_cnt = k_eff = 1` → `n_out = (1 − 1)//2 + 1 = 1`, but `consumed = 2 > L`; without the clamp `narrow(buf, 2, −1)` would fail. In total `1 + 2 + 1 = 4` frames, the offline `Conv1d(k=1, s=2)` output for 7 frames (`(7 − 1)//2 + 1 = 4`).
+
+```python
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(2, 2, 1, stride=2)).eval()
+x = torch.randn(1, 2, 7)
+r = streamize(m, x)
+st = r.init_state(); outs = []
+for a, b in [(0, 3), (3, 6)]:
+    y, *st = r.forward_gm(x[..., a:b], *st); outs.append(y)
+    print("forward", b - a, "->", y.shape[-1], "| FIFO", st[0].shape[-1])
+y, *st = r.flush_gm(x[..., 6:], *st); outs.append(y)
+print("flush", x.shape[-1] - 6, "->", y.shape[-1])
+print(torch.allclose(torch.cat(outs, -1), m(x), atol=1e-6), m(x).shape[-1])
+print([l.strip() for l in r.flush_gm.code.split("\n") if "min(" in l])
+```
+
+```
+forward 3 -> 1 | FIFO 1
+forward 3 -> 2 | FIFO 0
+flush 1 -> 1
+True 4
+['min_1 = min(mul, size);  mul = None']
+```
+
+The last line is the flush graph's `min(consumed, L)` (`mul` is `n_out · s`, `size` is `L`).
 </details>
 
 **E3.** Why does the flush graph have `c1__stream_1` but share the very same `fc` with the forward graph?

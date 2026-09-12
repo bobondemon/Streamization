@@ -154,7 +154,7 @@ def build(self) -> Graph:
 
 1. **原本的輸入**：每個原 placeholder 複製一份（連同 `meta`），記進 `env`。
 2. **state 輸入**：依 `state_specs` 的順序，每個 state 一個 placeholder，記進 `state_in`。步驟 1、2 決定了簽名 `forward(input_1, s0__0_fifo)`。
-3. **逐 node 發出**：其他 node 交給 `_emit`（下面）。發出原 node `n` 的過程中新建的每個 node 都標上 `meta["orig"] = n.name` — 一個原 node 可能變成十幾個新 node（§1.1 的 conv 變成 13 個），這個標記讓 report 能把記憶體用量歸回原 node（第 14 章），也方便除錯。
+3. **逐 node 發出**：其他 node 交給 `_emit`（下面）。發出原 node `n` 的過程中新建的每個 node 都標上 `meta["orig"] = n.name` — 一個原 node 可能變成十幾個新 node（§1.1 的 conv 變成 12 個），這個標記讓 report 能把記憶體用量歸回原 node（第 14 章），也方便除錯。
 4. **輸出**：`emit_output` 把回傳值改成 `(原本的輸出, *新 state)`，順序同樣是 `state_specs`：
 
 ```python
@@ -190,12 +190,19 @@ def _emit(self, n: Node) -> None:
             self.emit_window(n, info)
         elif kind is Kind.RNN:
             self.emit_rnn(n, info)
-        ...                                 # CONVT / UPSAMPLE / CROP_HEAD / CROP_TAIL 同理
+        elif kind is Kind.CONVT:
+            self.emit_convt(n, info)
+        elif kind is Kind.UPSAMPLE:
+            self.emit_upsample(n, info)
+        elif kind is Kind.CROP_HEAD:
+            self.emit_crop_head(n, info)
+        elif kind is Kind.CROP_TAIL:
+            self.emit_crop_tail(n, info)
         else:
             raise UnsupportedOpError(n.name, f"builder has no recipe for {kind}")
 ```
 
-（`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`。前面兩個特例：
+（`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面兩個特例：
 
 * `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`:589-593`）放進 `root`，再複製 node。
 * 對 tuple 做 `getitem`：RNN 的 emitter 會在 `env` 裡存一個 *新 node 的 tuple*，之後的 `y[0]` 在建圖時直接取出對應的 node，不產生新 node。第 13 章會用到，本章可以忽略。
@@ -752,7 +759,32 @@ forward graph 的同一區塊是 `cat = …; size = cat.size(2); sub = size - 3;
 
 <details><summary>參考解答</summary>
 
-`k_eff = 1`、`k_fwd = 2`。forward：3 幀 → `n_out = (3 − 2)//2 + 1 = 1`，state 留 `3 − 2 = 1`；接著 `L = 4` → 2 幀，state 0。flush：`L = 1`、`k_cnt = k_eff = 1` → `n_out = (1 − 1)//2 + 1 = 1`，但 `consumed = 2 > L`；沒有夾住的話 `narrow(buf, 2, −1)` 會失敗。實際印出 `1, 2, 1` = 4 幀，等於 offline 的 `Conv1d(k=1, s=2)` 對 7 幀的輸出（`(7 − 1)//2 + 1 = 4`）；flush 程式碼含 `min_1 = min(mul, size)`。
+`k_eff = 1`、`k_fwd = 2`。forward：3 幀 → `n_out = (3 − 2)//2 + 1 = 1`，state 留 `3 − 2 = 1`；接著 `L = 4` → 2 幀，state 0。flush：`L = 1`、`k_cnt = k_eff = 1` → `n_out = (1 − 1)//2 + 1 = 1`，但 `consumed = 2 > L`；沒有夾住的話 `narrow(buf, 2, −1)` 會失敗。合計 `1 + 2 + 1 = 4` 幀，等於 offline 的 `Conv1d(k=1, s=2)` 對 7 幀的輸出（`(7 − 1)//2 + 1 = 4`）。
+
+```python
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(2, 2, 1, stride=2)).eval()
+x = torch.randn(1, 2, 7)
+r = streamize(m, x)
+st = r.init_state(); outs = []
+for a, b in [(0, 3), (3, 6)]:
+    y, *st = r.forward_gm(x[..., a:b], *st); outs.append(y)
+    print("forward", b - a, "->", y.shape[-1], "| FIFO", st[0].shape[-1])
+y, *st = r.flush_gm(x[..., 6:], *st); outs.append(y)
+print("flush", x.shape[-1] - 6, "->", y.shape[-1])
+print(torch.allclose(torch.cat(outs, -1), m(x), atol=1e-6), m(x).shape[-1])
+print([l.strip() for l in r.flush_gm.code.split("\n") if "min(" in l])
+```
+
+```
+forward 3 -> 1 | FIFO 1
+forward 3 -> 2 | FIFO 0
+flush 1 -> 1
+True 4
+['min_1 = min(mul, size);  mul = None']
+```
+
+最後一行就是 flush graph 裡的 `min(consumed, L)`（`mul` 是 `n_out · s`，`size` 是 `L`）。
 </details>
 
 **E3.** 為什麼 flush graph 有 `c1__stream_1`，卻和 forward graph 共用同一個 `fc`？
