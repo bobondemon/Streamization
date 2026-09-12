@@ -219,7 +219,7 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
     return (body_2__bias, narrow_4, narrow_6, narrow_11, narrow_13)
 ```
 
-注意 `add_2 = 2 + mul_2`：`tau` 是 Python int，所以 `add(tau, ns)` 把常數摺疊了，只有動態的 `ns` 變成 node（第 12 章 §1.3）。
+注意 `add_2 = 2 + mul_2`：`tau` 是 Python int，所以 `add(tau, ns)` 把常數摺疊了，只有動態的 `ns` 變成 node（第 12 章 §1.4）。
 以 `hop = 1` 串流 30 幀，從第一次呼叫起每次吐 `2` 幀（`out/call = hop / S = 1 / (1/2) = 2`），`allclose == True`；state 的 shape 保持
 `[(1, 3, 2), (0,), (1, 1, 2), (0,)]` — 兩個 drop 計數器在第一幀之後就空了。
 

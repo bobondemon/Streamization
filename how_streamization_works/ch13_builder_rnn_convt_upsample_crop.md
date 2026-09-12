@@ -238,7 +238,7 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
 ```
 
 Note `add_2 = 2 + mul_2`: `tau` is a Python int, so `add(tau, ns)` folded the constant and only the dynamic
-`ns` became a node (ch12 §1.3). Streaming 30 frames with `hop = 1` gives `2` output frames per call from the
+`ns` became a node (ch12 §1.4). Streaming 30 frames with `hop = 1` gives `2` output frames per call from the
 first call on (`out/call = hop / S = 1 / (1/2) = 2`) and `allclose == True`; the states keep the shapes
 `[(1, 3, 2), (0,), (1, 1, 2), (0,)]` — both drop counters are already empty after the first frame.
 
