@@ -5,8 +5,8 @@
 ## Goal
 
 * Understand why streaming needs the receptive field: it decides how many past frames must be kept and how many future frames must be waited for.
-* Master the Distill article's (Araujo et al. 2019) receptive-field arithmetic for a chain of layers: the size recurrence and closed form, the interval `[u0, v0]`, effective stride / padding, the centre, dilation.
-* Map it onto this repo's vocabulary — cumulative stride `S`, offsets `a, b`, `rf = b − a + 1`, `lookahead = max(b, 0)` — and see that the repo's *forward* rule and the article's *backward* recurrence compute the same thing.
+* Master the Distill article's (Araujo et al. 2019) receptive-field arithmetic for a chain of layers: the size recurrence and closed form, the interval $[u_0, v_0]$, effective stride / padding, the centre, dilation.
+* Map it onto this repo's vocabulary — cumulative stride $S$, offsets $a, b$, $\mathrm{rf} = b - a + 1$, $\mathrm{lookahead} = \max(b, 0)$ — and see that the repo's *forward* rule and the article's *backward* recurrence compute the same thing.
 * Re-derive the `S, a, b` columns of the CRNN report by hand, and verify them with autograd.
 
 Prerequisites: [Chapter 1](ch01_overview.md) (the `S`, `a`, `b`, `rf`, `lookahead` columns of the CRNN report). Chapter 2 is not needed here.
@@ -15,7 +15,7 @@ Prerequisites: [Chapter 1](ch01_overview.md) (the `S`, `a`, `b`, `rf`, `lookahea
 
 **Why streaming needs this.** Before a stream can emit an output frame, every input frame that frame uses must already have arrived and must still be in memory. So for every output frame we need two things: the *earliest* input frame it uses (which decides how many past frames to keep) and the *latest* one (which decides how many future frames to wait for). The interval between those two ends is the receptive field.
 
-The simplest example is one conv with `k = 3, stride 1, padding 1`: output frame `j` reads input frames `j − 1, j, j + 1`, so it needs 1 past frame and 1 future frame. Stack two such layers: output frame `j` reads frames `j − 1 .. j + 1` of the first layer, each of which reads one input frame on either side, `j − 2 .. j + 2` in total:
+The simplest example is one conv with $k = 3$, stride 1, padding 1: output frame $j$ reads input frames $j - 1, j, j + 1$, so it needs 1 past frame and 1 future frame. Stack two such layers: output frame $j$ reads frames $j - 1, \dots, j + 1$ of the first layer, each of which reads one input frame on either side, $j - 2, \dots, j + 2$ in total:
 
 ```
 input frames      j−2  j−1   j   j+1  j+2
@@ -25,76 +25,69 @@ layer-1 output        j−1    j    j+1
 layer-2 output               j
 ```
 
-A 5-frame interval with 2 future frames — the `rf 5`, `lookahead 2` of chapter 1's toy-model report. This chapter turns that reasoning into general formulas: first for an arbitrary chain of layers in the Distill article's notation (§1.1–1.5), then in this repo's three numbers `S, a, b` (§1.6).
+A 5-frame interval with 2 future frames — the `rf 5`, `lookahead 2` of chapter 1's toy-model report. This chapter turns that reasoning into general formulas: first for an arbitrary chain of layers in the Distill article's notation (§1.1–1.5), then in this repo's three numbers $S, a, b$ (§1.6).
 
 ### 1.1 Setting and notation (Distill)
 
-A single-path network is a chain of `L` layers. Layer `l` has kernel size `k_l`, stride `s_l` and left padding `p_l`; its input feature map is `f_{l−1}` and its output `f_l` (`f_0` = the network input, `f_L` = the output). Indices start at 0 and point into the *unpadded* feature map, so a negative index means "inside the left padding".
+A single-path network is a chain of $L$ layers. Layer $l$ has kernel size $k_l$, stride $s_l$ and left padding $p_l$; its input feature map is $f_{l-1}$ and its output $f_l$ ($f_0$ = the network input, $f_L$ = the output). Indices start at 0 and point into the *unpadded* feature map, so a negative index means "inside the left padding".
 
-Everything follows from one fact: **output element `u` of layer `l` reads elements `u·s_l − p_l` through `u·s_l − p_l + k_l − 1` of `f_{l−1}`** (the window starts at `u·s_l`, shifted left by `p_l`, and is `k_l` wide).
+Everything follows from one fact: **output element $u$ of layer $l$ reads elements $u \cdot s_l - p_l$ through $u \cdot s_l - p_l + k_l - 1$ of its input** $f_{l-1}$ (the window starts at $u \cdot s_l$, shifted left by $p_l$, and is $k_l$ wide).
 
-The right padding `q_l` appears in none of the formulas: it only decides how many extra outputs come out at the *end* of the sequence, not *which* inputs a given output reads.
+The right padding $q_l$ appears in none of the formulas: it only decides how many extra outputs come out at the *end* of the sequence, not *which* inputs a given output reads.
 
-The **receptive field** of an output element is the set of input elements that can affect it. In a chain it is always a contiguous interval, so two numbers describe it: its size `r_0` and its position.
+The **receptive field** of an output element is the set of input elements that can affect it. In a chain it is always a contiguous interval, so two numbers describe it: its size $r_0$ and its position.
 
 ### 1.2 Size: recurrence and closed form
 
-If we care about `r_l` consecutive elements `u .. u + r_l − 1` of `f_l`, then by the fact above they read `f_{l−1}` from `u·s_l − p_l` to `(u + r_l − 1)·s_l − p_l + k_l − 1`, i.e. `s_l·(r_l − 1) + k_l` elements. Starting from one output element (`r_L = 1`) and walking **backwards** to the input:
+If we care about $r_l$ consecutive elements $u, \dots, u + r_l - 1$ of $f_l$, then by the fact above they read $f_{l-1}$ from $u \cdot s_l - p_l$ to $(u + r_l - 1) \cdot s_l - p_l + k_l - 1$, i.e. $s_l (r_l - 1) + k_l$ elements. Starting from one output element ($r_L = 1$) and walking **backwards** to the input:
 
-```
-Eq.(1)   r_{l-1} = s_l · r_l + (k_l − s_l)
-```
+$$r_{l-1} = s_l \cdot r_l + (k_l - s_l) \tag{1}$$
 
 Unrolling the recurrence gives the closed form
 
-```
-Eq.(2)   r_0 = Σ_{l=1..L} (k_l − 1) · Π_{i=1..l-1} s_i  + 1
-```
+$$r_0 = \sum_{l=1}^{L} (k_l - 1) \prod_{i=1}^{l-1} s_i + 1 \tag{2}$$
 
-The intuitive reading: layer `l`'s kernel covers `k_l − 1` elements of `f_{l−1}` beyond a single one, and two neighbouring elements of `f_{l−1}` are `Π_{i=1..l-1} s_i` frames apart in the input; each layer contributes one term, plus 1 for the centre frame. The two-layer `k = 3, s = 1` example: `r_0 = 2·1 + 2·1 + 1 = 5`.
+The intuitive reading: layer $l$'s kernel covers $k_l - 1$ elements of $f_{l-1}$ beyond a single one, and two neighbouring elements of $f_{l-1}$ are $\prod_{i=1}^{l-1} s_i$ frames apart in the input; each layer contributes one term, plus 1 for the centre frame. The two-layer $k = 3,\ s = 1$ example: $r_0 = 2 \cdot 1 + 2 \cdot 1 + 1 = 5$.
 
-Padding does **not** appear: it changes *which* input elements are read, not how many. Dilation does: a kernel with dilation rate `α` spans `α·(k − 1) + 1` elements, so replace every `k_l` by that (this repo calls it `k_eff`).
+Padding does **not** appear: it changes *which* input elements are read, not how many. Dilation does: a kernel with dilation rate $\alpha$ spans $\alpha (k - 1) + 1$ elements, so replace every $k_l$ by that (this repo calls it `k_eff`).
 
 ### 1.3 Position: the interval `[u, v]`
 
-Let the output elements of interest in layer `L` be `u_L .. v_L` (a single element: `u_L = v_L`). Walking backwards, the left end of `u_l`'s window and the right end of `v_l`'s window are the two ends of the fact of §1.1:
+Let the output elements of interest in layer $L$ be $u_L, \dots, v_L$ (a single element: $u_L = v_L$). Walking backwards, the left end of $u_l$'s window and the right end of $v_l$'s window are the two ends of the fact of §1.1:
 
-```
-Eq.(3)   u_{l-1} = −p_l + u_l · s_l
-Eq.(4)   v_{l-1} = −p_l + v_l · s_l + k_l − 1
-```
+$$u_{l-1} = -p_l + u_l \cdot s_l \tag{3}$$
+
+$$v_{l-1} = -p_l + v_l \cdot s_l + k_l - 1 \tag{4}$$
 
 Unrolled the same way:
 
-```
-Eq.(5)   u_0 = u_L · Π_{i=1..L} s_i − Σ_{l=1..L} p_l · Π_{i=1..l-1} s_i
-Eq.(6)   v_0 = v_L · Π_{i=1..L} s_i − Σ_{l=1..L} (1 + p_l − k_l) · Π_{i=1..l-1} s_i
-```
+$$u_0 = u_L \prod_{i=1}^{L} s_i - \sum_{l=1}^{L} p_l \prod_{i=1}^{l-1} s_i \tag{5}$$
 
-and `r_0 = v_0 − u_0 + 1` gives back Eq.(2). The two-layer `k = 3, s = 1, p = 1` example with `u_L = v_L = j`: `u_0 = j − (1 + 1) = j − 2`, `v_0 = j − ((1 + 1 − 3) + (1 + 1 − 3)) = j + 2` — the interval of the opening picture.
+$$v_0 = v_L \prod_{i=1}^{L} s_i - \sum_{l=1}^{L} (1 + p_l - k_l) \prod_{i=1}^{l-1} s_i \tag{6}$$
+
+and $r_0 = v_0 - u_0 + 1$ gives back Eq.(2). The two-layer $k = 3,\ s = 1,\ p = 1$ example with $u_L = v_L = j$: $u_0 = j - (1 + 1) = j - 2$, $v_0 = j - \big((1 + 1 - 3) + (1 + 1 - 3)\big) = j + 2$ — the interval of the opening picture.
 
 ### 1.4 Effective stride, effective padding, centre
 
-The two quantities in Eq.(5) deserve names. Define the **effective stride** `S_l = Π_{i=l+1..L} s_i` (how many elements of `f_l` one output step corresponds to) and the **effective padding** `P_l = Σ_{m=l+1..L} p_m · Π_{i=l+1..m-1} s_i` (all the padding, converted into elements of `f_l`, added up). Then Eq.(5) for a single output element becomes
+The two quantities in Eq.(5) deserve names. Define the **effective stride** $S_l$ and the **effective padding** $P_l$:
 
-```
-Eq.(7)   u_0 = −P_0 + u_L · S_0
-```
+$$S_l = \prod_{i=l+1}^{L} s_i, \qquad P_l = \sum_{m=l+1}^{L} p_m \prod_{i=l+1}^{m-1} s_i$$
 
-Read it as: output element `u_L`'s receptive field starts `P_0` frames to the left of input `u_L · S_0`. Both satisfy a backward recurrence (starting from `S_L = 1`, `P_L = 0`):
+$S_l$ is how many elements of $f_l$ one output step corresponds to; $P_l$ is all the padding, converted into elements of $f_l$, added up. Then Eq.(5) for a single output element becomes
 
-```
-Eq.(8)   S_{l-1} = s_l · S_l
-Eq.(9)   P_{l-1} = s_l · P_l + p_l
-```
+$$u_0 = -P_0 + u_L \cdot S_0 \tag{7}$$
 
-The centre of output element `u_L`'s receptive field is its left end plus half its width:
+Read it as: output element $u_L$'s receptive field starts $P_0$ frames to the left of input $u_L \cdot S_0$. Both satisfy a backward recurrence (starting from $S_L = 1$, $P_L = 0$):
 
-```
-Eq.(10)  c_0 = u_L · S_0 − P_0 + (r_0 − 1) / 2
-```
+$$S_{l-1} = s_l \cdot S_l \tag{8}$$
 
-So the receptive-field centres of neighbouring output elements are `S_0` apart. With the customary `p_l = (k_l − 1) / 2` (`"same"` padding), substituting into the definition of `P_0` gives exactly `P_0 = (r_0 − 1)/2` (term by term the same as Eq.(2)), so `c_0 = u_L · S_0`: the centres sit at `0, S_0, 2·S_0, ...`.
+$$P_{l-1} = s_l \cdot P_l + p_l \tag{9}$$
+
+The centre of output element $u_L$'s receptive field is its left end plus half its width:
+
+$$c_0 = u_L \cdot S_0 - P_0 + \frac{r_0 - 1}{2} \tag{10}$$
+
+So the receptive-field centres of neighbouring output elements are $S_0$ apart. With the customary $p_l = (k_l - 1)/2$ (`"same"` padding), substituting into the definition of $P_0$ gives exactly $P_0 = (r_0 - 1)/2$ (term by term the same as Eq.(2)), so $c_0 = u_L \cdot S_0$: the centres sit at $0, S_0, 2 S_0, \dots$.
 
 ### 1.5 The article's table, and theory vs practice
 
@@ -104,43 +97,58 @@ Note that these are *theoretical* receptive fields, which overestimate the *effe
 
 ### 1.6 This repo's vocabulary: `S, a, b`
 
-The repo gives every node a cumulative stride `S` and two offsets `a ≤ b`, defined by
+The repo gives every node a cumulative stride $S$ and two offsets $a \le b$, defined by: output frame $j$ of the node reads network-input frames
 
-```
-output frame j of the node reads network-input frames  [ j·S + a ,  j·S + b ]
-```
+$$[\, j \cdot S + a,\ \ j \cdot S + b \,]$$
 
-**The anchor `j·S`.** One output step is `S` input steps, so output frame `j` corresponds in time to input frame `j·S`, called its *anchor*. `a` and `b` are offsets from the anchor: the window starts `−a` frames before the anchor and ends `b` frames after it. The two-layer example of the opening has `S = 1, a = −2, b = 2`. The report's two other columns follow:
+**The anchor $j \cdot S$.** One output step is $S$ input steps, so output frame $j$ corresponds in time to input frame $j \cdot S$, called its *anchor*. $a$ and $b$ are offsets from the anchor: the window starts $-a$ frames before the anchor and ends $b$ frames after it. The two-layer example of the opening has $S = 1,\ a = -2,\ b = 2$. The report's two other columns follow:
 
-* `rf = b − a + 1`: the number of frames in the window.
-* `lookahead = max(b, 0)`: to compute output `j`, the input must have reached `j·S + b`, i.e. `b` frames past the anchor. `b` can be negative (the output depends only on inputs *before* the anchor, exercise E3), and then there is nothing to wait for, hence 0.
+* $\mathrm{rf} = b - a + 1$: the number of frames in the window.
+* $\mathrm{lookahead} = \max(b, 0)$: to compute output $j$, the input must have reached $j \cdot S + b$, i.e. $b$ frames past the anchor. $b$ can be negative (the output depends only on inputs *before* the anchor, exercise E3), and then there is nothing to wait for, hence 0.
 
-A recurrent network (GRU, LSTM) makes its output depend on the *whole* past, so it sets `a = −∞`, `rf = inf` (chapter 5; exercise E4); `b` is unaffected.
+A recurrent network (GRU, LSTM) makes its output depend on the *whole* past, so it sets $a = -\infty$, $\mathrm{rf} = \infty$ (chapter 5; exercise E4); $b$ is unaffected.
 
 The correspondence with Distill is exact:
 
 | repo | Distill |
 |---|---|
-| `S` | effective stride `S_0` (Eq. 7-8) |
-| `−a` | effective padding `P_0` (Eq. 7, 9) |
-| `rf = b − a + 1` | `r_0` (Eq. 2) |
-| `j·S + a`, `j·S + b` | `u_0`, `v_0` with `u_L = v_L = j` (Eq. 5-6) |
-| `(a + b) / 2` | the centre `c_0` for `j = 0` (Eq. 10) |
-| `lookahead = max(b, 0)` | how far the window reaches *past* the anchor `j·S` — not in the article |
+| $S$ | effective stride $S_0$ (Eq. 7–8) |
+| $-a$ | effective padding $P_0$ (Eq. 7, 9) |
+| $\mathrm{rf} = b - a + 1$ | $r_0$ (Eq. 2) |
+| $j \cdot S + a$, $j \cdot S + b$ | $u_0$, $v_0$ with $u_L = v_L = j$ (Eq. 5–6) |
+| $(a + b)/2$ | the centre $c_0$ for $j = 0$ (Eq. 10) |
+| $\mathrm{lookahead} = \max(b, 0)$ | how far the window reaches *past* the anchor $j \cdot S$ — not in the article |
 
-**The forward rule.** Distill walks **backwards** from the output to the input (Eq. 1, 3-4, 8-9 all go `l → l−1`). The repo walks **forwards** in topological order, starting from the input (`S = 1, a = b = 0`: output frame `j` is input frame `j`) and carrying `(S, a, b)` down layer by layer — a graph may have many outputs but has a single time-bearing input, so one forward walk yields every node's values. The derivation is one step: if a node's output frame `i` reads network input `[i·S + a, i·S + b]` and a window layer `(k, s, pl)` follows, then by the fact of §1.1 the new output frame `j` reads that node's frames `i = j·s − pl` through `i = j·s − pl + k − 1`, i.e. network-input frames from `(j·s − pl)·S + a` to `(j·s − pl + k − 1)·S + b`. Written in the form `j·(S·s) + …`:
+**The forward rule.** Distill walks **backwards** from the output to the input (Eq. 1, 3–4, 8–9 all go $l \to l - 1$). The repo walks **forwards** in topological order: starting from the network input, it carries $(S, a, b)$ down layer by layer. The reason for going forwards: a graph may have many outputs but has a single time-bearing input, so one forward walk yields *every* node's values, whereas walking backwards would take one walk per output. The starting point is the network input itself: its output frame $j$ is input frame $j$, so
 
-```
-S' = S·s          a' = a − pl·S          b' = b + (k − 1 − pl)·S
-```
+$$S = 1, \qquad a = b = 0$$
 
-(`S` is always the value *before* the update.) Why this agrees with the backward recurrence: when the forward walk reaches layer `l`, the current `S` is exactly `Π_{i=1..l-1} s_i`, so
+**How one window layer changes $(S, a, b)$.** Suppose a node already has $(S, a, b)$, i.e. its output frame $i$ reads network-input frames $[\, i \cdot S + a,\ i \cdot S + b \,]$, and a window layer follows with kernel $k$ (`k_eff` when dilated, §1.2), stride $s$ and left padding $p$ (`pl` in the code). By the fact of §1.1, the new output frame $j$ reads the node's frames
 
-* `−a` grows by `p_l · Π_{i<l} s_i` per layer — summed up, that is Eq.(5)'s `Σ p_l · Π_{i<l} s_i = P_0`. Eq.(9) accumulates the same sum from the output end by "multiply by `s_l`, then add `p_l`", just in the opposite order (like evaluating a polynomial by Horner's rule).
-* `rf` grows by `(k_l − 1) · Π_{i<l} s_i` per layer — exactly the `l`-th term of Eq.(2).
-* `b` grows by `(k_l − 1 − p_l) · Π_{i<l} s_i` per layer — summed up, Eq.(6)'s `v_0` (with `v_L = 0`).
+$$i = j \cdot s - p,\ \ \dots,\ \ j \cdot s - p + k - 1$$
 
-A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames and simply keeps its input's `(S, a, b)`.
+Substituting the leftmost $i$ into $i \cdot S + a$ and the rightmost into $i \cdot S + b$ gives the two ends of the network-input frames it reads; then rewrite them in the form "$j \cdot$ new stride $+$ offset":
+
+$$\begin{aligned} (j s - p) \cdot S + a &= j \cdot (S s) + (a - p S) \\ (j s - p + k - 1) \cdot S + b &= j \cdot (S s) + \big(b + (k - 1 - p) S\big) \end{aligned}$$
+
+Matching this with the definition $[\, j \cdot S' + a',\ j \cdot S' + b' \,]$ gives the forward rule (the $S$ on the right-hand sides is always the value *before* the update):
+
+$$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S$$
+
+**What each term means.** All three do the same thing: take a quantity of this layer (in frames of the layer's input) and multiply it by $S$ to convert it into network-input frames.
+
+* $S' = S \cdot s$: each step of this layer skips $s$ of its input frames, and each of those is $S$ network-input frames.
+* $a' = a - p \cdot S$: the left padding makes the window reach $p$ more frames to the left of the anchor, i.e. $p \cdot S$ network-input frames.
+* $b' = b + (k - 1 - p) \cdot S$: the window extends $k - 1$ frames to the right of its left end; minus the $p$ frames the padding shifted it left, its right end sits $k - 1 - p$ frames past the anchor. So a layer padded only on the left, $p = k - 1$, adds no lookahead, while symmetric padding $p = (k - 1)/2$ adds $\frac{k - 1}{2} \cdot S$.
+* Subtracting the two gives $\mathrm{rf}' = \mathrm{rf} + (k - 1) \cdot S$: padding does not change the size, as in §1.2.
+
+**Why this agrees with the backward recurrence.** When the forward walk reaches layer $l$, the current $S$ is exactly $\prod_{i=1}^{l-1} s_i$, so (writing $k$, $p$ back as layer $l$'s $k_l$, $p_l$):
+
+* $-a$ grows by $p_l \prod_{i<l} s_i$ per layer — summed up, that is Eq.(5)'s $\sum_l p_l \prod_{i<l} s_i = P_0$. Eq.(9) accumulates the same sum from the output end by "multiply by $s_l$, then add $p_l$", just in the opposite order (like evaluating a polynomial by Horner's rule).
+* $\mathrm{rf}$ grows by $(k_l - 1) \prod_{i<l} s_i$ per layer — exactly the $l$-th term of Eq.(2).
+* $b$ grows by $(k_l - 1 - p_l) \prod_{i<l} s_i$ per layer — summed up, Eq.(6)'s $v_0$ (with $v_L = 0$).
+
+A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames and simply keeps its input's $(S, a, b)$.
 
 ## 2. Where it lives in the code
 
@@ -270,7 +278,7 @@ def empirical_dependencies(m, x, time_dim, out_time_dim):
 
 ## 3. Worked example: the CRNN chain `x → c1 → relu → c2 → relu_1 → add → pool`
 
-The layers on the main path are `c1 = (k5, s2, pl2)`, `c2 = (k3, s1, pl1)`, `pool = (k2, s2, pl0)`; the ReLUs and (for now) `add` keep their input's `(S, a, b)` — chapter 4 explains why `add` may do so.
+The layers on the main path are `c1 = (k5, s2, pl2)`, `c2 = (k3, s1, pl1)`, `pool = (k2, s2, pl0)`; the ReLUs and (for now) `add` keep their input's $(S, a, b)$ — chapter 4 explains why `add` may do so.
 
 ### 3.1 The forward rule (what `_pass_rf` does)
 
@@ -291,11 +299,15 @@ c2    S=2  a=-4  b=4  rf=9  lookahead=4
 pool  S=4  a=-4  b=6  rf=11  lookahead=6
 ```
 
-Step by step: `c1`: `S = 1·2 = 2`, `a = 0 − 2·1 = −2`, `b = 0 + (5 − 1 − 2)·1 = 2`. `c2`: `S = 2·1 = 2`, `a = −2 − 1·2 = −4`, `b = 2 + (3 − 1 − 1)·2 = 4`. `pool`: `S = 2·2 = 4`, `a = −4 − 0 = −4`, `b = 4 + (2 − 1 − 0)·2 = 6`. These are exactly the `S, a, b, rf, lookahead` columns of `examples/output/crnn/report.txt:3-9` (`relu`, `relu_1`, `add` repeat their input's row). Note that `c2`'s `k = 3` adds `1·2 = 2` frames to `b`, not 1: after `c1`'s stride 2, one frame of `c2` is 2 input frames.
+Applying the three formulas of §1.6 step by step:
+
+$$\begin{array}{llll} \texttt{c1}: & S = 1 \cdot 2 = 2, & a = 0 - 2 \cdot 1 = -2, & b = 0 + (5 - 1 - 2) \cdot 1 = 2 \\ \texttt{c2}: & S = 2 \cdot 1 = 2, & a = -2 - 1 \cdot 2 = -4, & b = 2 + (3 - 1 - 1) \cdot 2 = 4 \\ \texttt{pool}: & S = 2 \cdot 2 = 4, & a = -4 - 0 \cdot 2 = -4, & b = 4 + (2 - 1 - 0) \cdot 2 = 6 \end{array}$$
+
+These are exactly the `S, a, b, rf, lookahead` columns of `examples/output/crnn/report.txt:3-9` (`relu`, `relu_1`, `add` repeat their input's row). Note that `c2`'s $k = 3$ adds $1 \cdot 2 = 2$ frames to $b$, not 1: after `c1`'s stride 2, one frame of `c2` is 2 input frames.
 
 ### 3.2 The Distill backward recurrence on the same chain
 
-Start at `pool`'s output with `r = 1, S = 1, P = 0` and apply Eq. (1), (8), (9) layer by layer backwards:
+Start at `pool`'s output with $r = 1,\ S = 1,\ P = 0$ and apply Eq. (1), (8), (9) layer by layer backwards:
 
 ```python
 r, S, P = 1, 1, 0
@@ -310,7 +322,11 @@ c2    r=4  S=2  P=1
 c1    r=11  S=4  P=4
 ```
 
-So `r_0 = 11`, `S_0 = 4`, `P_0 = 4` — the repo's `rf = 11`, `S = 4`, `−a = 4`. The closed forms agree: Eq.(2) `r_0 = (5−1)·1 + (3−1)·2 + (2−1)·2 + 1 = 4 + 4 + 2 + 1 = 11`; Eq.(5) with `u_L = 0`: `u_0 = 0 − (2·1 + 1·2 + 0·2) = −4 = a`; Eq.(6) with `v_L = 0`: `v_0 = 0 − ((1+2−5)·1 + (1+1−3)·2 + (1+0−2)·2) = −(−2 − 2 − 2) = 6 = b`; Eq.(10) centre `c_0 = −4 + (11 − 1)/2 = 1`, i.e. `(a + b)/2 = (−4 + 6)/2 = 1`. So output frame `j` of `pool` reads input frames `[4j − 4, 4j + 6]`: an 11-frame window centred `1` frame to the right of the anchor `4j` — the max-pool has no left padding, so the window leans towards the future.
+So $r_0 = 11$, $S_0 = 4$, $P_0 = 4$ — the repo's $\mathrm{rf} = 11$, $S = 4$, $-a = 4$. The closed forms agree:
+
+$$\begin{aligned} r_0 &= (5 - 1) \cdot 1 + (3 - 1) \cdot 2 + (2 - 1) \cdot 2 + 1 = 4 + 4 + 2 + 1 = 11 && \text{Eq.(2)} \\ u_0 &= 0 - (2 \cdot 1 + 1 \cdot 2 + 0 \cdot 2) = -4 = a && \text{Eq.(5)},\ u_L = 0 \\ v_0 &= 0 - \big((1 + 2 - 5) \cdot 1 + (1 + 1 - 3) \cdot 2 + (1 + 0 - 2) \cdot 2\big) = -(-2 - 2 - 2) = 6 = b && \text{Eq.(6)},\ v_L = 0 \\ c_0 &= -4 + (11 - 1)/2 = 1 = (a + b)/2 && \text{Eq.(10)} \end{aligned}$$
+
+So output frame $j$ of `pool` reads input frames $[4j - 4,\ 4j + 6]$: an 11-frame window centred 1 frame to the right of the anchor $4j$ — the max-pool has no left padding, so the window leans towards the future.
 
 The library gets the same numbers at every node. `streamize` returns a `StreamizeResult`; its `.analysis` is the report object (`Report`), and the report's `.analysis` is the analysis result (`Analysis`), whose `infos[node name]` is each node's `NodeInfo` (chapter 7):
 
@@ -340,7 +356,7 @@ pool    S=4 a=-4 b=6 rf=11.0 look=6.0
 
 ### 3.3 Checking with autograd
 
-The first two convs alone (`conv_stack`, `tests/test_analysis.py:133`) have `rf = 9, S = 2, P = 4`; autograd returns the same interval, clipped by the sequence boundary:
+The first two convs alone (`conv_stack`, `tests/test_analysis.py:133`) have $\mathrm{rf} = 9,\ S = 2,\ P = 4$; autograd returns the same interval, clipped by the sequence boundary:
 
 ```python
 import sys; sys.path.insert(0, "tests")
@@ -364,7 +380,7 @@ j= 5: autograd [6, 14]   formula [6, 14]
 j=23: autograd [42, 47]   formula [42, 50]
 ```
 
-Inside the sequence (`j = 5`) the two are identical (tight); at the boundaries the formula reaches into the padding (`−4`, `50 > 47`), which is exactly what "effective padding" means — offline, those positions are padded zeros, not real input frames. `test_empirical_rf_matches_analysis` (`tests/test_analysis.py:163-181`) asserts precisely this for eight models. Dilation goes through `k_eff`: `Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` has `k_eff = [5, 9]`, `rf = 13`, `P = 6`.
+Inside the sequence ($j = 5$) the two are identical (tight); at the boundaries the formula reaches into the padding ($-4$, $50 > 47$), which is exactly what "effective padding" means — offline, those positions are padded zeros, not real input frames. `test_empirical_rf_matches_analysis` (`tests/test_analysis.py:163-181`) asserts precisely this for eight models. Dilation goes through `k_eff`: `Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` has `k_eff` 5 and 9, $\mathrm{rf} = 13$, $P = 6$.
 
 ### 3.4 External cross-check
 
@@ -372,25 +388,25 @@ Inside the sequence (`j = 5`) the two are identical (tight); at the boundaries t
 
 ## 4. Exercises
 
-**E1.** Change the CRNN's `c1` to `Conv1d(1, 8, 5, stride=2, padding=0)`. Use the forward rule to get `S, a, b` for `c1`, `c2`, `pool`, then the backward recurrence for `r_0, S_0, P_0`. Which output frames of `pool` now have a purely *causal* window (`b ≤ 0`)?
+**E1.** Change the CRNN's `c1` to `Conv1d(1, 8, 5, stride=2, padding=0)`. Use the forward rule to get $S, a, b$ for `c1`, `c2`, `pool`, then the backward recurrence for $r_0, S_0, P_0$. Which output frames of `pool` now have a purely *causal* window ($b \le 0$)?
 
 <details><summary>Answer</summary>
 
-`c1`: `S=2, a=0, b=4`; `c2`: `S=2, a=−2, b=6`; `pool`: `S=4, a=−2, b=8`. Backwards: `pool r=2,S=2,P=0`; `c2 r=4,S=2,P=1`; `c1 r=11,S=4,P=2`. The same `rf = 11` and `S = 4` (padding never changes them), effective padding `2 = −a`. No output frame is causal: `b = 8 > 0`, and the lookahead went from 6 to 8, because removing left padding pushes the whole window to the right.
+`c1`: $S = 2,\ a = 0,\ b = 4$; `c2`: $S = 2,\ a = -2,\ b = 6$; `pool`: $S = 4,\ a = -2,\ b = 8$. Backwards: `pool` $r = 2,\ S = 2,\ P = 0$; `c2` $r = 4,\ S = 2,\ P = 1$; `c1` $r = 11,\ S = 4,\ P = 2$. The same $\mathrm{rf} = 11$ and $S = 4$ (padding never changes them), effective padding $2 = -a$. No output frame is causal: $b = 8 > 0$, and the lookahead went from 6 to 8, because removing left padding pushes the whole window to the right.
 </details>
 
-**E2.** Chain `n` convs with `k = 3, s = 1, p = 1`; write `rf` and `lookahead` as functions of `n`. Check `n = 2` against chapter 1's toy model (`rf 5, lookahead 2`).
+**E2.** Chain $n$ convs with $k = 3,\ s = 1,\ p = 1$; write $\mathrm{rf}$ and $\mathrm{lookahead}$ as functions of $n$. Check $n = 2$ against chapter 1's toy model (`rf 5, lookahead 2`).
 
 <details><summary>Answer</summary>
 
-`S` stays 1, and every layer adds `(k − 1 − pl)·S = 1` to `b` and subtracts `pl·S = 1` from `a`: `a = −n`, `b = n`, `rf = 2n + 1`, `lookahead = n`. Eq.(2) also gives `Σ (3 − 1)·1 + 1 = 2n + 1`. `n = 2`: `rf 5`, `lookahead 2` (the picture at the start of this chapter).
+$S$ stays 1, and every layer adds $(k - 1 - p) \cdot S = 1$ to $b$ and subtracts $p \cdot S = 1$ from $a$: $a = -n$, $b = n$, $\mathrm{rf} = 2n + 1$, $\mathrm{lookahead} = n$. Eq.(2) also gives $\sum_{l=1}^{n} (3 - 1) \cdot 1 + 1 = 2n + 1$. $n = 2$: `rf 5`, `lookahead 2` (the picture at the start of this chapter).
 </details>
 
-**E3.** Why is `lookahead = max(b, 0)` rather than `b`? Give a layer with `b < 0` and watch how its streaming version behaves.
+**E3.** Why is $\mathrm{lookahead} = \max(b, 0)$ rather than $b$? Give a layer with $b < 0$ and watch how its streaming version behaves.
 
 <details><summary>Answer</summary>
 
-The lookahead means "how many input frames past the anchor `j·S` must be waited for to compute output `j`". `b < 0` means output `j` is already determined before the anchor, so there is nothing to wait for: 0, not a negative number. The simplest example is a pure delay `F.pad(x, (2, 0))`: output frame `j` is input frame `j − 2` (the first two are padded zeros), `a = b = −2`:
+The lookahead means "how many input frames past the anchor $j \cdot S$ must be waited for to compute output $j$". $b < 0$ means output $j$ is already determined before the anchor, so there is nothing to wait for: 0, not a negative number. The simplest example is a pure delay `F.pad(x, (2, 0))`: output frame $j$ is input frame $j - 2$ (the first two are padded zeros), $a = b = -2$:
 
 ```python
 import torch.nn.functional as F
@@ -410,16 +426,16 @@ print(outs)
 [3, 1, 1, 1]
 ```
 
-Feeding one frame at a time, the first call already emits 3 frames (the two padded zeros plus the frame that just arrived) and every later call 1 — the output appears ahead of the anchor, with no waiting at all. Another common source is a conv with more left padding than `k − 1`: by the forward rule, `pl > k − 1` gives `b = (k − 1 − pl)·S < 0`.
+Feeding one frame at a time, the first call already emits 3 frames (the two padded zeros plus the frame that just arrived) and every later call 1 — the output appears ahead of the anchor, with no waiting at all. Another common source is a conv with more left padding than $k - 1$: by the forward rule, $p > k - 1$ gives $b = (k - 1 - p) \cdot S < 0$.
 </details>
 
-**E4.** Redo the dependency check on the CRNN's output (`fc`, time in dim 1) with a 64-frame input. What does `empirical_dependencies` return for `j = 3`? Why is it not `[j·S + a, j·S + b]`?
+**E4.** Redo the dependency check on the CRNN's output (`fc`, time in dim 1) with a 64-frame input. What does `empirical_dependencies` return for $j = 3$? Why is it not $[\, j \cdot S + a,\ j \cdot S + b \,]$?
 
 <details><summary>Answer</summary>
 
-`deps[3] = {0, 1, ..., 18}`: every input frame up to `4·3 + 6 = 18`. The lower bound is 0 because the GRU makes `a = −inf` (`analysis.py:150-151`, §1.6): the receptive field extends to the start of the sequence and the report prints `rf = inf`. The upper bound `18` is exactly `j·S + b` with `b = 6` — an RNN does not change `b`.
+`deps[3] = {0, 1, ..., 18}`: every input frame up to $4 \cdot 3 + 6 = 18$. The lower bound is 0 because the GRU makes $a = -\infty$ (`analysis.py:150-151`, §1.6): the receptive field extends to the start of the sequence and the report prints `rf = inf`. The upper bound 18 is exactly $j \cdot S + b$ with $b = 6$ — an RNN does not change $b$.
 </details>
 
 ## Next
 
-[Chapter 4 — Multi-path networks and branch alignment](ch04_multipath_alignment.md): what happens when two paths with different `(a, b)` meet at an `add`.
+[Chapter 4 — Multi-path networks and branch alignment](ch04_multipath_alignment.md): what happens when two paths with different $(a, b)$ meet at an `add`.
