@@ -57,7 +57,7 @@
 | transposed conv | `:381-420` `_convt_spec`、`_convt_module`、`_convt_fn` | 拒絕 `output_size` |
 | upsample | `:423-455` `_upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
 | RNN | `:463-488` `_rnn_module` | `extra["outputs"]`、`h0` |
-| 索引 / shape 整數 | `:496-580` `_getitem`、`:583-593` `_getattr`、`:596-605` `_size` | `_int_arith`（`:608-613`）目前沒有登記在表裡，見 §2.8 |
+| 索引 / shape 整數 | `:496-580` `_getitem`、`:583-593` `_getattr`、`:596-605` `_size`、`:608-613` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`:758-759`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
 | 帶 `dim` 的 op | `:627-651` `_dim_op`、`:654-661` `_linear`、`:664-685` `_matmul`、`:688-735` norm / softmax / GLU | |
 | 表 | `:750-835` 清單、`:837-907` 建表 | |
 | 擴充 API | `:910-926` `register_pointwise`、`register_handler` | |
@@ -319,7 +319,7 @@ raise ctx.err("slicing the time axis with both start and stop is not supported")
 
 `_getattr`（`:583-593`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`:596-605`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`METHOD_TABLE["numel"]`（`:884`）也帶 `dyn_time`，因為元素個數含有時間長度。
 
-那整數再經過算術（`T // 2`）之後呢？檔案裡有一個 `_int_arith`（`:608-613`），用意是把 `dyn_time` 傳下去，但它目前沒有登記在任何表裡：`operator.floordiv` 等對應的是 `_elementwise`，而整數輸入沒有時間軸，`_elementwise` 回傳不帶 `dyn_time` 的 `_const`。結果是 `x * x.size(-1)` 會被第 8 章的規則拒絕，`x * (x.size(-1) // 2)` 卻會通過（§3.5）— 這是目前實作的一個漏洞。
+那整數再經過算術（`T // 2`）之後呢？`operator.add`、`sub`、`mul`、`truediv`、`floordiv`、`pow`、`neg`、`mod` 既能作用在 tensor 上也能作用在 Python 整數上，所以它們列在 `_INT_ARITH_FNS`（`:758-759`），對應到 `_int_arith`（`:608-613`，在 `:841-842` 登記）。結果是 tensor 時（`ctx.out_rank` 不是 `None`），`_int_arith` 直接交給 `_elementwise`；結果是整數時，它回傳一個 `CONST`，只要有任何輸入帶 `dyn_time`，這個 `CONST` 就也帶 `dyn_time`。所以 `T // 2` 仍然代表時間長度：第 8 章的規則允許它繼續流進整數算術（`axis.py:281`）或 `view`，但會像拒絕 `x * x.size(-1)` 一樣拒絕 `x * (x.size(-1) // 2)`（§3.5）。`C // 2` 得到 `dyn_time = False`，仍是普通的整數。`torch.*` 函式（`torch.add`、`torch.mul` ……）只接受 tensor，所以仍然對應 `_elementwise`。
 
 ### 2.9 帶 `dim` 的 op
 
@@ -613,13 +613,13 @@ getattr_1  call_function  const     {'shape_of': 2, 'rank': 3}
 getitem    call_function  const     {'dyn_time': False}
 getitem_1  call_function  const     {'dyn_time': False}
 getitem_2  call_function  const     {'dyn_time': True}
-floordiv   call_function  const     {}
+floordiv   call_function  const     {'dyn_time': False}
 view       call_method    layout    {'rewrite_time_size': True}
 ```
 
-`x.shape` 是一個 `getattr` node（fx 把它命名為 `getattr_1`，避開 Python 內建的 `getattr`），記下「第 2 項是時間」。三個 `getitem` 中只有第三個（索引 2）是 `dyn_time`，它流進 `view`，這是第 8 章允許的用法；builder 之後會把那一項換成實際長度。`C // 2` 不涉及時間，是普通的整數。
+`x.shape` 是一個 `getattr` node（fx 把它命名為 `getattr_1`，避開 Python 內建的 `getattr`），記下「第 2 項是時間」。三個 `getitem` 中只有第三個（索引 2）是 `dyn_time`，它流進 `view`，這是第 8 章允許的用法；builder 之後會把那一項換成實際長度。`C // 2` 也經過 `_int_arith`（§2.8），但它的輸入都不帶 `dyn_time`，所以是普通的整數（`dyn_time: False`）。
 
-§2.8 提到的漏洞：`dyn_time` 不會經過整數算術傳下去。
+§2.8 的 `_int_arith` 實際運作：`dyn_time` 會經過整數算術傳下去，所以拿長度的一半當數值也會被拒絕。
 
 ```python
 attempt("x * x.size(-1)", lambda x: x * x.size(-1), x)
@@ -628,10 +628,10 @@ attempt("x * (x.size(-1) // 2)", lambda x: x * (x.size(-1) // 2), x)
 
 ```
 x * x.size(-1)               -> UnsupportedOpError: node 'mul': uses the dynamic time length from 'size' (only view/reshape/expand may)
-x * (x.size(-1) // 2)        -> ok
+x * (x.size(-1) // 2)        -> UnsupportedOpError: node 'mul': uses the dynamic time length from 'floordiv' (only view/reshape/expand may)
 ```
 
-第二個模型串流時會用「這次 chunk 長度的一半」去乘，結果和 offline 不同，卻沒有被拒絕。
+第二個訊息點名的是 `floordiv`，也就是 `mul` 實際消費的 node：它從 `size` 繼承了 `dyn_time`。如果沒有這個傳遞，模型會被接受，串流時用「這次 chunk 長度的一半」去乘，結果和 offline 不同。
 
 ### 3.6 帶 `dim` 的 op 與一批拒絕範例
 

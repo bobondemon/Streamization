@@ -57,7 +57,7 @@ Most handlers follow the same four steps:
 | transposed conv | `:381-420` `_convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
 | upsample | `:423-455` `_upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `:463-488` `_rnn_module` | `extra["outputs"]`, `h0` |
-| indexing / shape ints | `:496-580` `_getitem`, `:583-593` `_getattr`, `:596-605` `_size` | `_int_arith` (`:608-613`) is not registered in any table yet, see §2.8 |
+| indexing / shape ints | `:496-580` `_getitem`, `:583-593` `_getattr`, `:596-605` `_size`, `:608-613` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`:758-759`) and keeps `dyn_time`, see §2.8 |
 | ops with a `dim` | `:627-651` `_dim_op`, `:654-661` `_linear`, `:664-685` `_matmul`, `:688-735` norm / softmax / GLU | |
 | tables | `:750-835` lists, `:837-907` construction | |
 | extension API | `:910-926` `register_pointwise`, `register_handler` | |
@@ -319,7 +319,7 @@ When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) 
 
 `_getattr` (`:583-593`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`:596-605`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `METHOD_TABLE["numel"]` (`:884`) carries `dyn_time` too, since the element count includes the time length.
 
-What about further arithmetic on the int (`T // 2`)? The file has an `_int_arith` (`:608-613`) meant to pass `dyn_time` on, but it is not registered in any table: `operator.floordiv` and friends map to `_elementwise`, and since int inputs have no time axis, `_elementwise` returns a `_const` without `dyn_time`. As a result `x * x.size(-1)` is rejected by ch08's rule while `x * (x.size(-1) // 2)` passes (§3.5) — a hole in the current implementation.
+What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`:758-759`) and mapped to `_int_arith` (`:608-613`, registered at `:841-842`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `_elementwise`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `_elementwise`, since they only accept tensors.
 
 ### 2.9 Ops with a `dim`
 
@@ -613,13 +613,13 @@ getattr_1  call_function  const     {'shape_of': 2, 'rank': 3}
 getitem    call_function  const     {'dyn_time': False}
 getitem_1  call_function  const     {'dyn_time': False}
 getitem_2  call_function  const     {'dyn_time': True}
-floordiv   call_function  const     {}
+floordiv   call_function  const     {'dyn_time': False}
 view       call_method    layout    {'rewrite_time_size': True}
 ```
 
-`x.shape` is a `getattr` node (fx names it `getattr_1` to avoid Python's built-in `getattr`) that records "entry 2 is time". Of the three `getitem`s only the third (index 2) is `dyn_time`; it flows into `view`, which ch08 allows, and the builder will later replace that entry with the actual length. `C // 2` has nothing to do with time and is a plain int.
+`x.shape` is a `getattr` node (fx names it `getattr_1` to avoid Python's built-in `getattr`) that records "entry 2 is time". Of the three `getitem`s only the third (index 2) is `dyn_time`; it flows into `view`, which ch08 allows, and the builder will later replace that entry with the actual length. `C // 2` goes through `_int_arith` (§2.8), but none of its inputs carries `dyn_time`, so it is a plain int (`dyn_time: False`).
 
-The hole mentioned in §2.8: `dyn_time` does not survive int arithmetic.
+§2.8's `_int_arith` at work: `dyn_time` survives int arithmetic, so using half the length as a value is rejected as well.
 
 ```python
 attempt("x * x.size(-1)", lambda x: x * x.size(-1), x)
@@ -628,10 +628,10 @@ attempt("x * (x.size(-1) // 2)", lambda x: x * (x.size(-1) // 2), x)
 
 ```
 x * x.size(-1)               -> UnsupportedOpError: node 'mul': uses the dynamic time length from 'size' (only view/reshape/expand may)
-x * (x.size(-1) // 2)        -> ok
+x * (x.size(-1) // 2)        -> UnsupportedOpError: node 'mul': uses the dynamic time length from 'floordiv' (only view/reshape/expand may)
 ```
 
-When streamed, the second model multiplies by "half of this chunk's length", which differs from offline, yet it is not rejected.
+The second message names `floordiv`, the node `mul` actually consumes: it inherited `dyn_time` from `size`. Without that propagation the model would be accepted and, when streamed, multiply by "half of this chunk's length", which differs from offline.
 
 ### 3.6 Ops with a `dim`, and a batch of rejections
 
