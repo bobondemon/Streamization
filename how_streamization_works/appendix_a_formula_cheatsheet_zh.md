@@ -36,7 +36,7 @@
 |---|---|---|---|---|
 | 不變式 | 輸出幀 `j` 讀取網路輸入幀 `[j·S + a, j·S + b]` | `u_L = v_L = j` 時的 `[u_0, v_0]`（式 5–6） | `streamization/temporal.py:119-121` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | anchor（錨點） | `j·S` | `u_L·S_0` | — | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `S` | cumulative stride（累積步幅）= 每個輸出幀對應的網路輸入幀數，是 `Fraction`；輸入處 `S = 1` | effective stride `S_0`（式 7–8） | `temporal.py:119`、`report.py:123-127` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
+| `S` | cumulative stride（累積步幅）= 每個輸出幀對應的網路輸入幀數，是 `Fraction`；輸入處 `S = 1` | effective stride `S_0`（式 7–8） | `temporal.py:119`、`report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | effective padding | `−a`（`a = −inf` 時為 `None`） | `P_0`（式 7、9） | `report.py:128-134` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
 | `rf` | `b − a + 1`；`a = −inf` 時為 `inf` | `r_0`（式 2） | `temporal.py:139-145` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | lookahead（前瞻） | `max(b, 0)` | Distill 沒有 | `temporal.py:147-149` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md) |
@@ -45,7 +45,7 @@
 | `k_eff` | `d·(k − 1) + 1`（dilation `d`） | 擴張後的 kernel | `temporal.py:33`、`registry.py:214-215` `_window_spec` | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | `k_fwd` | `max(k_eff, s)` — forward 呼叫中用來 *計數* 的 kernel | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.3](ch11_analysis_counts_and_states_zh.md) |
 | 輸出摘要 | `S_out`、`receptive_field`、`lookahead` 讀 `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
-| 界限品質 | 整數 stride 路徑上是緊的；跨過 `CONVT` / `UPSAMPLE` 只保證 `true ⊆ [⌈j·S + a⌉, ⌊j·S + b⌋]`（superset） | — | `README.md:228`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
+| 界限品質 | 整數 stride 路徑上是緊的；跨過 `CONVT` / `UPSAMPLE` 只保證 `true ⊆ [⌈j·S + a⌉, ⌊j·S + b⌋]`（superset） | — | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
 
 ## A.3 各 `Kind` 的正向 receptive-field 規則（`_pass_rf`，`streamization/analysis.py:108-153`）
 
@@ -102,7 +102,7 @@ Transposed conv 的三個常數（`_convt_consts`，`analysis.py:101-105`；[ch0
 | `D` | `p + max(0, s − k_eff)` | 整條串流結尾會被移除的幀數（右側裁切 `p`，加上 `k_eff < s` 時留下的空隙） |
 | `h` | `max(0, D − tau − op)` | forward 路徑必須扣住的幀數（`hold` state） |
 
-window 鏈的封閉式（`tests/test_analysis.py:45`；[ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 E4](ch11_analysis_counts_and_states_zh.md)）：
+window 鏈的封閉式（`tests/test_analysis.py:33-46`；[ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md)）：
 
 | 量 | 公式 | 解讀 |
 |---|---|---|
@@ -110,7 +110,7 @@ window 鏈的封閉式（`tests/test_analysis.py:45`；[ch06 §1.2](ch06_exact_f
 | 第一個輸出幀 | 在 `T = b + 1`（`b ≥ 0` 時） | 前 `b` 個輸入幀什麼都不吐：這就是 warm-up（暖機） |
 | 每個 state | `init` = padding / 計數器起始值；`steady` = `frames[T_max]`；`max` = 對 **所有** 整數 `T` 取 `frames.max()` | `max` 涵蓋任意不規則切塊；`steady` 在 hop 的倍數處讀取 |
 
-## A.6 Hop、每次呼叫的幀數與模擬範圍（`analyze`，`streamization/analysis.py:289-346`）
+## A.6 Hop、每次呼叫的幀數與模擬範圍（`analyze`，`streamization/analysis.py:289-352`）
 
 | 量 | 公式 | 程式碼 | 章節 |
 |---|---|---|---|
@@ -121,7 +121,7 @@ window 鏈的封閉式（`tests/test_analysis.py:45`；[ch06 §1.2](ch06_exact_f
 | 模擬範圍用的 `span` | 對 **每個** node 取 `b − a` 的 `max`（注意：不是 `+ 1`），`a = −inf` 時退回用 `b` | `analysis.py:326-328` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
 | `T_max` | `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再 **向上** 取到 `hop` 的倍數 | `analysis.py:329-330` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
 | `T_steady`、`T` | `T_steady = T_max`；`T = 0, 1, …, T_max` | `analysis.py:331-332` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
-| steady-state（穩態）定理 | 在 `T = m·H` 處每個 `N_n(T)` 都是 `m` 的仿射函數，斜率 `H/S_n`（整數）；state 大小是幀數的差，所以 warm-up 後在 hop 倍數處固定，其他情況為週期性 | `README.md:114-116` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
+| steady-state（穩態）定理 | 在 `T = m·H` 處每個 `N_n(T)` 都是 `m` 的仿射函數，斜率 `H/S_n`（整數）；state 大小是幀數的差，所以 warm-up 後在 hop 倍數處固定，其他情況為週期性 | `README.md:119-121` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | 演算法延遲（latency） | `lookahead + hop` 幀（以最小 hop 運作的 exact streamer） | — | [ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 
 ## A.7 記憶體：keeping buffer 與 working buffer
@@ -132,19 +132,19 @@ window 鏈的封閉式（`tests/test_analysis.py:45`；[ch06 §1.2](ch06_exact_f
 | 時間 state 的 bytes | `steady_frames · frame_numel · itemsize`（`bytes_steady`）與 `max_frames · frame_numel · itemsize`（`bytes_max`） | `temporal.py:76-82` | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md) |
 | 固定 state（`h`、`c`）的 bytes | 整數維度的乘積 × `'B'` 對應的 `example_batch` × `itemsize` | `temporal.py:84-91` `_fixed_bytes` | [ch11 §1.5](ch11_analysis_counts_and_states_zh.md) |
 | keeping buffer（steady / max） | `Σ_states bytes_steady` / `Σ_states bytes_max` | `analysis.py:73-79`、`report.py:140-146` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §3.2](ch14_runner_and_report_zh.md) |
-| working buffer | 一次 steady-state `forward_gm` 呼叫中，逐 node 統計「同時存活的相異 storage 的 `nbytes` 總和」的峰值（view 不重複計算）；先餵 `n_warmup = min(64, ⌈(⌊lookahead⌋ + 1)/hop⌉ + 2)` 次 hop 大小的 chunk 再量 | `report.py:37-75` `measure_working_buffer`（`:49-50`）、`:18-33` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §1.5](ch14_runner_and_report_zh.md) |
+| working buffer | 一次 steady-state `forward_gm` 呼叫中，逐 node 統計「同時存活的相異 storage 的 `nbytes` 總和」的峰值（view 不重複計算）；先餵 `n_warmup = min(64, ⌈(⌊lookahead⌋ + 1)/hop⌉ + 2)` 次 hop 大小的 chunk 再量 | `report.py:37-75` `measure_working_buffer`（`:49-50`）、`:18-34` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §1.5](ch14_runner_and_report_zh.md) |
 | 初始 state 張量 | `torch.full(concrete_shape(init_frames, B), init_value)` 或 `init_tensor.clone()` | `temporal.py:163-177` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
 
 ## A.8 容差與保證
 
 | 檢查 | 值 | 程式碼 | 章節 |
 |---|---|---|---|
-| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:79-95` `verify_equivalence`（`:94`）、`README.md:225` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
+| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:79-95` `verify_equivalence`（`:94`）、`README.md:230` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
 | 長度 | 完全相等：shape 不符是 `AssertionError`，不是數值誤差 | `runner.py:91` | [ch14 §1.3](ch14_runner_and_report_zh.md) |
 | 測試用的 hop 集合 | `{1, H, 2H, H+1, L//3, L}` 加上長度 `0 .. 3H+2` 的隨機切塊 | `tests/conftest.py:11-30` | [ch15 §1.3](ch15_model_zoo_and_tests_zh.md) |
-| receptive-field 界限 | 整數 stride 路徑上是緊的；跨分數幀率時是 superset（`d ⊆ expected`） | `README.md:228`、`tests/test_analysis.py:174-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
+| receptive-field 界限 | 整數 stride 路徑上是緊的；跨分數幀率時是 superset（`d ⊆ expected`） | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
 | 參考 backbone | 8 / 8 個模型的 `rf / S / −a` 與 `google-research/receptive_field` 相同 | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones_zh.md) |
-| Demucs adapter | sinc 重取樣器 vs `denoiser` 原版 `atol=1e-5`；adapter vs 原版 `forward` 在 valid length 上 `atol=1e-4`；串流 vs offline 最大絕對差 `7e-8`、SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`、`README.md:163` | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
+| Demucs adapter | sinc 重取樣器 vs `denoiser` 原版 `atol=1e-5`；adapter vs 原版 `forward` 在 valid length 上 `atol=1e-4`；串流 vs offline 最大絕對差 `7e-8`、SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`、`README.md:168` | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
 
 ## 下一頁
 

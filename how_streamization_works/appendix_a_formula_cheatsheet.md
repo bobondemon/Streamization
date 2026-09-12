@@ -36,7 +36,7 @@ The repo walks **forward** in topological order from the input (`S = 1, a = b = 
 |---|---|---|---|---|
 | invariant | output frame `j` reads net-input frames `[j·S + a, j·S + b]` | `[u_0, v_0]` with `u_L = v_L = j` (Eqs. 5–6) | `streamization/temporal.py:119-121` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | anchor | `j·S` | `u_L·S_0` | — | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| `S` | cumulative stride = net-input frames per output frame, a `Fraction`; `S = 1` at the input | effective stride `S_0` (Eqs. 7–8) | `temporal.py:119`, `report.py:123-127` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
+| `S` | cumulative stride = net-input frames per output frame, a `Fraction`; `S = 1` at the input | effective stride `S_0` (Eqs. 7–8) | `temporal.py:119`, `report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
 | effective padding | `−a` (`None` when `a = −inf`) | `P_0` (Eqs. 7, 9) | `report.py:128-134` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
 | `rf` | `b − a + 1`; `inf` when `a = −inf` | `r_0` (Eq. 2) | `temporal.py:139-145` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | lookahead | `max(b, 0)` | not in Distill | `temporal.py:147-149` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md) |
@@ -45,7 +45,7 @@ The repo walks **forward** in topological order from the input (`S = 1, a = b = 
 | `k_eff` | `d·(k − 1) + 1` (dilation `d`) | dilated kernel | `temporal.py:33`, `registry.py:214-215` `_window_spec` | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | `k_fwd` | `max(k_eff, s)` — kernel used for *counting* in forward calls | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | output summary | `S_out`, `receptive_field`, `lookahead` read `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
-| bound quality | tight on integer-stride paths; across `CONVT` / `UPSAMPLE` only `true ⊆ [⌈j·S + a⌉, ⌊j·S + b⌋]` | — | `README.md:228`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
+| bound quality | tight on integer-stride paths; across `CONVT` / `UPSAMPLE` only `true ⊆ [⌈j·S + a⌉, ⌊j·S + b⌋]` | — | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
 
 ## A.3 Forward receptive-field rules per `Kind` (`_pass_rf`, `streamization/analysis.py:108-153`)
 
@@ -102,7 +102,7 @@ Transposed-conv constants (`_convt_consts`, `analysis.py:101-105`; [ch05 §1.2](
 | `D` | `p + max(0, s − k_eff)` | frames removed at the end of the whole stream (right crop `p` plus the empty gap when `k_eff < s`) |
 | `h` | `max(0, D − tau − op)` | frames the forward path must hold back (`hold` state) |
 
-Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 E4](ch11_analysis_counts_and_states.md)):
+Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch06 §1.3](ch06_exact_fifo_semantics.md)):
 
 | quantity | formula | reading |
 |---|---|---|
@@ -110,7 +110,7 @@ Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch
 | first output frame | at `T = b + 1` (for `b ≥ 0`) | the first `b` input frames produce nothing: the warm-up |
 | per state | `init` = padding / counter start; `steady` = `frames[T_max]`; `max` = `frames.max()` over **all** integers `T` | `max` covers ragged chunkings; `steady` is read at a hop multiple |
 
-## A.6 Hop, per-call frames and the simulation horizon (`analyze`, `streamization/analysis.py:289-346`)
+## A.6 Hop, per-call frames and the simulation horizon (`analyze`, `streamization/analysis.py:289-352`)
 
 | quantity | formula | code | chapter |
 |---|---|---|---|
@@ -121,7 +121,7 @@ Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch
 | `span` for the horizon | `max` over **every** node of `b − a` (note: not `+ 1`), falling back to `b` when `a = −inf` | `analysis.py:326-328` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
 | `T_max` | `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, then rounded **up** to a multiple of `hop` | `analysis.py:329-330` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
 | `T_steady`, `T` | `T_steady = T_max`; `T = 0, 1, …, T_max` | `analysis.py:331-332` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
-| steady-state theorem | at `T = m·H` every `N_n(T)` is affine in `m` with slope `H/S_n` (an integer); state sizes are differences of counts, so they are constant after warm-up at hop multiples, periodic otherwise | `README.md:114-116` | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
+| steady-state theorem | at `T = m·H` every `N_n(T)` is affine in `m` with slope `H/S_n` (an integer); state sizes are differences of counts, so they are constant after warm-up at hop multiples, periodic otherwise | `README.md:119-121` | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | algorithmic latency | `lookahead + hop` frames (exact streamer at the minimal hop) | — | [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 
 ## A.7 Memory: keeping and working buffer
@@ -132,19 +132,19 @@ Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch
 | bytes of a time state | `steady_frames · frame_numel · itemsize` (`bytes_steady`) and `max_frames · frame_numel · itemsize` (`bytes_max`) | `temporal.py:76-82` | [ch07 §2.3](ch07_pipeline_and_data_structures.md) |
 | bytes of a fixed state (`h`, `c`) | product of the integer dims × `example_batch` for `'B'` × `itemsize` | `temporal.py:84-91` `_fixed_bytes` | [ch11 §1.5](ch11_analysis_counts_and_states.md) |
 | keeping buffer (steady / max) | `Σ_states bytes_steady` / `Σ_states bytes_max` | `analysis.py:73-79`, `report.py:140-146` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §3.2](ch14_runner_and_report.md) |
-| working buffer | peak, over the nodes of one steady-state `forward_gm` call, of the total `nbytes` of distinct live storages (views not double-counted); measured after `n_warmup = min(64, ⌈(⌊lookahead⌋ + 1)/hop⌉ + 2)` hop-sized feeds | `report.py:37-75` `measure_working_buffer` (`:49-50`), `:18-33` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §1.5](ch14_runner_and_report.md) |
+| working buffer | peak, over the nodes of one steady-state `forward_gm` call, of the total `nbytes` of distinct live storages (views not double-counted); measured after `n_warmup = min(64, ⌈(⌊lookahead⌋ + 1)/hop⌉ + 2)` hop-sized feeds | `report.py:37-75` `measure_working_buffer` (`:49-50`), `:18-34` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §1.5](ch14_runner_and_report.md) |
 | initial state tensors | `torch.full(concrete_shape(init_frames, B), init_value)` or `init_tensor.clone()` | `temporal.py:163-177` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
 
 ## A.8 Tolerances and guarantees
 
 | check | value | code | chapter |
 |---|---|---|---|
-| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:79-95` `verify_equivalence` (`:94`), `README.md:225` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
+| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:79-95` `verify_equivalence` (`:94`), `README.md:230` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
 | lengths | exact: a shape mismatch is an `AssertionError`, not a numerical error | `runner.py:91` | [ch14 §1.3](ch14_runner_and_report.md) |
 | test hop set | `{1, H, 2H, H+1, L//3, L}` plus random chunkings of length `0 .. 3H+2` | `tests/conftest.py:11-30` | [ch15 §1.3](ch15_model_zoo_and_tests.md) |
-| receptive-field bounds | tight on integer-stride paths; superset across fractional rates (`d ⊆ expected`) | `README.md:228`, `tests/test_analysis.py:174-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
+| receptive-field bounds | tight on integer-stride paths; superset across fractional rates (`d ⊆ expected`) | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
 | reference backbones | `rf / S / −a` equal to `google-research/receptive_field` on 8 / 8 models | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones.md) |
-| Demucs adapter | sinc resamplers vs `denoiser` originals `atol=1e-5`; adapter vs original `forward` `atol=1e-4` on valid lengths; streamed vs offline max abs diff `7e-8`, SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`, `README.md:163` | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |
+| Demucs adapter | sinc resamplers vs `denoiser` originals `atol=1e-5`; adapter vs original `forward` `atol=1e-4` on valid lengths; streamed vs offline max abs diff `7e-8`, SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`, `README.md:168` | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |
 
 ## Next
 
