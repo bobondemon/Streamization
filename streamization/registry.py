@@ -755,13 +755,13 @@ _UNARY_FNS = [
     torch.erf, torch.pow, torch.sigmoid_, torch.tanh_, torch.clone, torch.detach, torch.nan_to_num, torch.threshold,
     F.threshold, torch.logical_not, torch.isnan, F.prelu, torch.addcmul, torch.lerp,
 ]
+_INT_ARITH_FNS = [operator.add, operator.sub, operator.mul, operator.truediv, operator.floordiv, operator.pow,
+                  operator.neg, operator.mod]   # also shape arithmetic on python ints -> _int_arith (keeps dyn_time)
 _BINARY_FNS = [
-    operator.add, operator.sub, operator.mul, operator.truediv, operator.floordiv, operator.pow, operator.neg,
-    operator.mod, operator.and_, operator.or_, operator.xor, operator.lt, operator.le, operator.gt, operator.ge,
-    operator.eq, operator.ne, operator.invert, operator.abs,
-    torch.add, torch.sub, torch.mul, torch.div, torch.true_divide, torch.maximum, torch.minimum, torch.where,
-    torch.fmod, torch.remainder, torch.atan2, torch.eq, torch.ne, torch.lt, torch.le, torch.gt, torch.ge,
-    torch.logical_and, torch.logical_or, torch.rsub, torch.hypot, torch.complex, torch.polar,
+    operator.and_, operator.or_, operator.xor, operator.lt, operator.le, operator.gt, operator.ge, operator.eq,
+    operator.ne, operator.invert, operator.abs, torch.add, torch.sub, torch.mul, torch.div, torch.true_divide,
+    torch.maximum, torch.minimum, torch.where, torch.fmod, torch.remainder, torch.atan2, torch.eq, torch.ne, torch.lt,
+    torch.le, torch.gt, torch.ge, torch.logical_and, torch.logical_or, torch.rsub, torch.hypot, torch.complex, torch.polar,
 ]
 _LAYOUT_FNS = [torch.transpose, torch.permute, torch.reshape, torch.unsqueeze, torch.squeeze, torch.flatten,
                torch.swapaxes, torch.swapdims, torch.movedim, torch.moveaxis, torch.t, torch.view_as_real,
@@ -838,8 +838,8 @@ FUNCTION_TABLE: dict = {}
 METHOD_TABLE: dict = {}
 MODULE_TABLE: list = []   # [(type, handler)] searched in order (subclass aware)
 
-for f in _UNARY_FNS + _BINARY_FNS:
-    FUNCTION_TABLE[f] = _elementwise
+for f in _UNARY_FNS + _BINARY_FNS + _INT_ARITH_FNS:
+    FUNCTION_TABLE[f] = _int_arith if f in _INT_ARITH_FNS else _elementwise
 for f in _LAYOUT_FNS:
     FUNCTION_TABLE[f] = _layout
 FUNCTION_TABLE[torch.reshape] = _view

@@ -101,6 +101,23 @@ def test_dynamic_time_length_only_for_view():
         classify(Bad(), torch.randn(2, 3, 20))
 
 
+def test_dynamic_time_length_survives_int_arithmetic():
+    class Bad(nn.Module):
+        def forward(self, x):
+            return x * (x.size(-1) // 2)
+
+    class Ok(nn.Module):
+        def forward(self, x):
+            B, C, T = x.shape
+            return x.view(B, 2, C // 2, T)
+
+    with pytest.raises(UnsupportedOpError, match="dynamic time length from 'floordiv'"):
+        classify(Bad(), torch.randn(1, 2, 20))
+    _, infos = classify(Ok(), torch.randn(2, 4, 20))
+    assert spec_of(infos, "floordiv").extra["dyn_time"] is False
+    assert spec_of(infos, "view").kind is Kind.LAYOUT and spec_of(infos, "view").out_time_dim == 3
+
+
 def test_rnn_tuple_outputs_and_final_state():
     class M(nn.Module):
         def __init__(self):
