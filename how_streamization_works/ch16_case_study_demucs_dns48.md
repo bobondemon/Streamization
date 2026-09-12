@@ -9,7 +9,7 @@
 * Know what `length_step` does for models that only accept lengths `L0 + k·P`.
 * Read the reported numbers (min hop 16 ms, lookahead 47.7 ms, keeping 187 KiB, working 701 KiB, SNR 109 dB) and understand why the authors' hand-written streamer only reaches 7.7 dB against the same offline model.
 
-Prerequisites: ch05 (fractional rates, `min_hop`), ch08 (`length_step`), ch10–ch11 (CONVT / WINDOW rules, delay lines), ch15.
+Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) (fractional rates, `min_hop`), [ch08](ch08_axis_tracking.md) (`length_step`), [ch10](ch10_analysis_rf_pass.md)–[ch11](ch11_analysis_counts_and_states.md) (CONVT / WINDOW rules, delay lines), [ch15](ch15_model_zoo_and_tests.md) (zoo entries and tests).
 
 ## 1. Concept
 
@@ -60,10 +60,10 @@ Lookahead is a property of the *offline* model (`b` of the output node, ch06): t
 | normalisation helper | `model_zoo/pretrained_demucs.py:117-119` `normalise` | `x / (floor + std)`, returns `std` |
 | loading + guard | `model_zoo/pretrained_demucs.py:122-131` `load_dns48` | raises `ZooUnavailable` when `denoiser` / weights are missing |
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`, `length_step=256` |
-| second-length search | `streamization/axis.py:127-147` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
+| second-length search | `streamization/axis.py:127-157` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
 | the example | `examples/demucs_dns48.py:63-156` `main` | clip → pad → normalise → streamize → 16 ms chunks → SNR → `DemucsStreamer` |
 | tests | `tests/test_pretrained_demucs_dns48.py:12`, `:28`, `:40` | resample equality, adapter == original, streams exactly |
-| README adapter recipe | `README.md:135-148` "Streamizing your own backbone" | the four kinds of glue |
+| README adapter recipe | `README.md:140-153` "Streamizing your own backbone" | the four kinds of glue |
 
 The docstring states the plan:
 
@@ -74,7 +74,7 @@ The original `Demucs.forward` has three pieces that cannot be streamed as writte
   * `F.pad(x, (0, valid_length(L) - L))` + `x[..., :L]`             -> the model is used at valid lengths only
     (L = 85 + 256 k for dns48), so both are identities and are dropped;
   * sinc resampling `upsample2` / `downsample2` written with `stack` / strided views -> rewritten as an exactly
-    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained.py).
+    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained_demucs_dns48.py).
 Everything else (encoder convs + GLU, unidirectional LSTM, decoder transposed convs, skip connections) is reused
 from the pre-trained module unchanged, so `DemucsStreamable` == the original model on valid-length inputs.
 ```
@@ -157,27 +157,35 @@ if length_step is None and d != L:
 
 ### 3.1 The resamplers, checked in isolation
 
-`denoiser` is installed in this `.venv` and the weights / clip are cached, so the pieces can be run (scratchpad script; the example script itself was **not** re-run, to leave `examples/output/demucs_dns48/report.txt` untouched):
+`denoiser` is installed in this `.venv` and the weights are cached (the first run downloads 71 MB), so the pieces can be run directly. The snippets below run in order in one Python session (from the repo root); the example script itself is not re-run here, so that `examples/output/demucs_dns48/report.txt` is not overwritten:
 
 ```python
+import torch, torch.nn as nn
 from model_zoo.pretrained_demucs import valid_length, _sinc_kernel, SincUpsample2, SincDownsample2
 from denoiser.resample import upsample2, downsample2
 from streamization import streamize
-print([(n, valid_length(n)) for n in (1, 85, 86, 800, 80000)])
+print("valid_length:", [(n, valid_length(n)) for n in (1, 85, 86, 800, 80000)])
 w = _sinc_kernel(); up, down = SincUpsample2(), SincDownsample2()
+print("sinc kernel taps:", len(w), "| K =", up.conv.kernel_size[0])
 wt = up.conv.weight.view(-1); odd = wt[1::2].clone(); odd[55] = 0.0
-print("centre tap wt[111] =", wt[111].item(), "| other odd taps zero:", bool((odd == 0).all()),
-      "| even taps == reversed sinc:", bool(torch.equal(wt[0::2], w.flip(0))))
-x = torch.randn(2, 1, 1000)
-print("up   vs denoiser:", f"{(up(x) - upsample2(x)).abs().max().item():.2e}")
-print("down vs denoiser:", f"{(down(x) - downsample2(x)).abs().max().item():.2e}")
-i = streamize(nn.Sequential(up).eval(), torch.randn(1, 1, 64)).analysis.analysis.output_infos[0]
-print("SincUpsample2 alone: S =", i.S, "a =", i.a, "b =", i.b, "rf =", i.rf)
+print("up kernel: centre tap wt[111] =", wt[111].item(), "| other odd taps all zero:", bool((odd == 0).all()),
+      "| even taps == time-reversed sinc:", bool(torch.equal(wt[0::2], w.flip(0))))
+wc = down.conv.weight.view(-1)
+print("down kernel: wc[111] =", wc[111].item(), "| even taps == 0.5*sinc:", bool(torch.equal(wc[0::2], 0.5 * w)))
+torch.manual_seed(0); x = torch.randn(2, 1, 1000)
+print("SincUpsample2 vs denoiser.upsample2 max|diff| =", f"{(up(x) - upsample2(x)).abs().max().item():.2e}")
+print("SincDownsample2 vs denoiser.downsample2 max|diff| =", f"{(down(x) - downsample2(x)).abs().max().item():.2e}")
+for name, mod in (("SincUpsample2", up), ("SincDownsample2", down)):
+    r = streamize(nn.Sequential(mod).eval(), torch.randn(1, 1, 64))
+    i = r.analysis.analysis.output_infos[0]
+    print(f"{name} alone: S = {i.S} a = {i.a} b = {i.b} rf = {i.rf} min_hop = {r.min_hop}")
 ```
+
+`odd[55]` is `wt[111]` (the 55th odd tap); it is zeroed first so that the check can confirm that the *other* odd taps are all zero.
 
 ```
 valid_length: [(1, 85), (85, 85), (86, 341), (800, 853), (80000, 80213)]
-sinc kernel taps: 112 | K = 4*56-1 = 223
+sinc kernel taps: 112 | K = 223
 up kernel: centre tap wt[111] = 1.0 | other odd taps all zero: True | even taps == time-reversed sinc: True
 down kernel: wc[111] = 0.5 | even taps == 0.5*sinc: True
 SincUpsample2 vs denoiser.upsample2 max|diff| = 1.67e-06
@@ -190,7 +198,7 @@ The `S, a, b` are ch10's CONVT rule with `k_eff = 223, s = 2, p = 111` applied t
 
 ### 3.2 Reading the saved report
 
-`examples/output/demucs_dns48/report.txt` (lines 6-9, 30, 56-58) — the head and tail of the per-node table:
+`examples/output/demucs_dns48/report.txt` (lines 6-9, 30, 56-58) — the head and tail of the per-node table (the separator line and the last `live_bytes` column omitted):
 
 ```
 node         kind      k   s pl  pr  S   rate  a      b      rf     lookahead in/call out/call state_frames keeping_bytes
@@ -243,21 +251,64 @@ Each encoder output is ready long before the matching decoder output (which wait
 
 ### 3.3 Streaming the clip and the official streamer
 
-Re-running the example's computations in a scratch script (same clip, same weights, no files written) gives:
+Redo the computations of `examples/demucs_dns48.py` with the same clip and the same weights, but without writing any file (the clip was downloaded into `examples/data/` the first time the example ran; this takes a dozen seconds or so):
+
+```python
+import math, warnings, numpy as np, soundfile as sf, torch.fx as fx
+from model_zoo.pretrained_demucs import DNS48_PERIOD, load_dns48
+from denoiser import pretrained
+from denoiser.demucs import DemucsStreamer
+
+def snr_db(ref, y):
+    return 10 * math.log10(float((ref ** 2).sum()) / max(float(((ref - y) ** 2).sum()), 1e-20))
+
+audio, sr = sf.read("examples/data/Lab41-SRI-VOiCES-rm1-babb-mc01-stu-clo.wav", dtype="float32")
+L = valid_length(len(audio)); x = torch.from_numpy(np.pad(audio, (0, L - len(audio)))).view(1, 1, -1)
+print("noisy clip:", len(audio), "samples at", sr, "Hz, padded to valid length", L)
+orig = pretrained.dns48().eval()
+with torch.no_grad():
+    y_ref = orig(x)
+model = load_dns48(); xn, std = model.normalise(x)
+res = streamize(fx.symbolic_trace(model), xn, time_dim=-1, length_step=DNS48_PERIOD); rep = res.analysis
+print("min hop =", res.min_hop, "| lookahead =", rep.lookahead, "| rf =", rep.receptive_field)
+print(f"keeping = {rep.keeping_bytes} B steady ({rep.keeping_bytes / 1024:.1f} KiB), {rep.keeping_bytes_max} B max ({rep.keeping_bytes_max / 1024:.1f} KiB), {len(res.state_specs)} states")
+print(f"working = {rep.working_bytes} B ({rep.working_bytes / 1024:.1f} KiB) at '{rep.working_peak_node}'")
+run = res.runner(); outs = []
+with torch.no_grad():
+    for i in range(0, L, res.min_hop):
+        outs.append(run.feed(xn[..., i:i + res.min_hop]))
+    outs.append(run.flush())
+y_stream = std * torch.cat(outs, -1)
+print("per-call frames[:5] =", [o.shape[-1] for o in outs[:5]])
+print(f"stream vs offline: max|diff| = {(y_stream - y_ref).abs().max().item():.2e}, SNR = {snr_db(y_ref, y_stream):.1f} dB")
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    r2 = streamize(fx.symbolic_trace(model), xn, time_dim=-1)
+print("without length_step:", [str(m.message) for m in caught if "length" in str(m.message)], "| min_hop", r2.min_hop)
+streamer = DemucsStreamer(orig, dry=0, num_frames=1)
+print(f"official DemucsStreamer: frame_length={streamer.frame_length}, total_length={streamer.total_length}, resample_lookahead={streamer.resample_lookahead}, stride={streamer.stride}")
+with torch.no_grad():
+    pieces = [streamer.feed(x[0, :, i:i + streamer.frame_length]) for i in range(0, L, streamer.frame_length)]
+    pieces.append(streamer.flush())
+y_off = torch.cat(pieces, -1)[None]; n = min(y_off.shape[-1], y_ref.shape[-1])
+print(f"official vs offline SNR = {snr_db(y_ref[..., :n], y_off[..., :n]):.1f} dB")
+```
 
 ```
-noisy clip: 80000 samples, padded to valid length 80213
-min hop = 256; lookahead = 763.25; rf = inf
+noisy clip: 80000 samples at 16000 Hz, padded to valid length 80213
+min hop = 256 | lookahead = 763.25 | rf = inf
 keeping = 191360 B steady (186.9 KiB), 256094 B max (250.1 KiB), 32 states
 working = 717760 B (700.9 KiB) at 'cat_23'
-first output after 768 samples, 173 frames; then 256 per chunk; per-call frames[:5] = [0, 0, 173, 256, 256]
+per-call frames[:5] = [0, 0, 173, 256, 256]
 stream vs offline: max|diff| = 7.02e-08, SNR = 109.2 dB
-without length_step: ['the model only runs for some sequence lengths; used L+256 for the time-axis analysis (pass length_step=256 to streamize() to skip the search)'] (min_hop 256)
+without length_step: ['the model only runs for some sequence lengths; used L+256 for the time-axis analysis (pass length_step=256 to streamize() to skip the search)'] | min_hop 256
 official DemucsStreamer: frame_length=597, total_length=661, resample_lookahead=64, stride=256
 official vs offline SNR = 7.7 dB
 ```
 
-* The first two 256-sample calls emit nothing (512 < 763.25); the third has seen 768 samples and emits 173 frames — the per-node FIFO simulation of ch11, not the closed form of ch15 (that only holds for integer-stride chains). From then on it is 256 per call.
+`y_ref` is the original `Demucs.forward` (normalisation included); what is streamed is the adapter, fed the normalised `xn`, with the output multiplied back by `std`.
+
+* The first two 256-sample calls emit nothing (512 < 763.25); the third has seen 768 samples and emits 173 frames — the per-node FIFO simulation of ch11, not the closed form of ch06 §1.2 (that only holds for a plain window chain). From then on it is 256 per call.
 * `7.02e-08` / `109.2 dB` reproduces the saved report exactly (report lines 77-79).
 * Without `length_step`, the smooth-number search lands on `256` and warns (`axis.py:145`) — same result, one warning and a few extra `ShapeProp` runs.
 * The official streamer works on 597-sample frames (37.3 ms) with a 64-sample resample lookahead (41.3 ms total), i.e. it *approximates* the sinc and normalises with a running std; measured against the same offline output it reaches only 7.7 dB. Our stream is exact because the normalisation is applied outside the graph on the same `std` the offline model used — which is the honest caveat: a deployment must choose a *causal* normalisation, and the adapter shows exactly where that choice lives (`normalise`, one line).
@@ -283,7 +334,25 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>Answer</summary>
 
-`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry.py:648-649`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter.
+`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry.py:648-649`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
+
+```python
+class Norm(nn.Module):
+    def forward(self, x):
+        return x / (1e-3 + x.mean(1, keepdim=True).std(-1, keepdim=True))
+
+from streamization.errors import UnsupportedOpError
+try:
+    streamize(Norm(), torch.randn(1, 1, 853))
+except UnsupportedOpError as e:
+    print("UnsupportedOpError:", e)
+```
+
+```
+UnsupportedOpError: node 'std': operates along the time axis (not streamable)
+```
+
+`x.mean(1, …)` averages over the channels and is fine; what is rejected is the `std` along time that follows.
 </details>
 
 **E3.** The example streams at `hop = 256`. What would `hop = 512` change in the report, and what does `hop = 300` do?

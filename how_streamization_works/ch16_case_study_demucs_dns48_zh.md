@@ -9,7 +9,7 @@
 * 知道 `length_step` 對「只接受 `L0 + k·P` 長度」的模型做了什麼。
 * 讀懂報表數字（min hop 16 ms、lookahead 47.7 ms、keeping 187 KiB、working 701 KiB、SNR 109 dB），並理解為什麼作者手寫的 streamer 對同一個 offline 模型只有 7.7 dB。
 
-先備知識：第 5 章（分數 rate、`min_hop`）、第 8 章（`length_step`）、第 10–11 章（CONVT / WINDOW 規則、delay line）、第 15 章。
+先備知識：[第 5 章](ch05_fractional_rates_and_min_hop_zh.md)（分數 rate、`min_hop`）、[第 8 章](ch08_axis_tracking_zh.md)（`length_step`）、[第 10](ch10_analysis_rf_pass_zh.md)–[11 章](ch11_analysis_counts_and_states_zh.md)（CONVT / WINDOW 規則、delay line）、[第 15 章](ch15_model_zoo_and_tests_zh.md)（zoo entry 與測試）。
 
 ## 1. 觀念
 
@@ -60,10 +60,10 @@ Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：�
 | 正規化 helper | `model_zoo/pretrained_demucs.py:117-119` `normalise` | `x / (floor + std)`，回傳 `std` |
 | 載入 + 保護 | `model_zoo/pretrained_demucs.py:122-131` `load_dns48` | 缺 `denoiser` / 權重時丟 `ZooUnavailable` |
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`、`length_step=256` |
-| 第二長度搜尋 | `streamization/axis.py:127-147` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
+| 第二長度搜尋 | `streamization/axis.py:127-157` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
 | 範例 | `examples/demucs_dns48.py:63-156` `main` | 音檔 → pad → normalise → streamize → 16 ms chunk → SNR → `DemucsStreamer` |
 | 測試 | `tests/test_pretrained_demucs_dns48.py:12`、`:28`、`:40` | 重取樣相等、adapter == 原版、串流精確 |
-| README 的 adapter 食譜 | `README.md:135-148` "Streamizing your own backbone" | 四種黏合碼 |
+| README 的 adapter 食譜 | `README.md:140-153` "Streamizing your own backbone" | 四種黏合碼 |
 
 Docstring 說明了計畫：
 
@@ -74,7 +74,7 @@ The original `Demucs.forward` has three pieces that cannot be streamed as writte
   * `F.pad(x, (0, valid_length(L) - L))` + `x[..., :L]`             -> the model is used at valid lengths only
     (L = 85 + 256 k for dns48), so both are identities and are dropped;
   * sinc resampling `upsample2` / `downsample2` written with `stack` / strided views -> rewritten as an exactly
-    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained.py).
+    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained_demucs_dns48.py).
 Everything else (encoder convs + GLU, unidirectional LSTM, decoder transposed convs, skip connections) is reused
 from the pre-trained module unchanged, so `DemucsStreamable` == the original model on valid-length inputs.
 ```
@@ -157,27 +157,35 @@ if length_step is None and d != L:
 
 ### 3.1 單獨檢查重取樣器
 
-這個 `.venv` 裝了 `denoiser`，權重與音檔也已快取，所以各個零件可以直接跑（scratchpad 腳本；範例腳本本身**沒有**重跑，以免動到 `examples/output/demucs_dns48/report.txt`）：
+這個 `.venv` 裝了 `denoiser`，權重也已快取（第一次執行會下載 71 MB），所以各個零件可以直接跑。以下程式碼依序在同一個 Python session 裡執行（從 repo 根目錄）；這裡不重跑範例腳本本身，以免覆寫 `examples/output/demucs_dns48/report.txt`：
 
 ```python
+import torch, torch.nn as nn
 from model_zoo.pretrained_demucs import valid_length, _sinc_kernel, SincUpsample2, SincDownsample2
 from denoiser.resample import upsample2, downsample2
 from streamization import streamize
-print([(n, valid_length(n)) for n in (1, 85, 86, 800, 80000)])
+print("valid_length:", [(n, valid_length(n)) for n in (1, 85, 86, 800, 80000)])
 w = _sinc_kernel(); up, down = SincUpsample2(), SincDownsample2()
+print("sinc kernel taps:", len(w), "| K =", up.conv.kernel_size[0])
 wt = up.conv.weight.view(-1); odd = wt[1::2].clone(); odd[55] = 0.0
-print("centre tap wt[111] =", wt[111].item(), "| other odd taps zero:", bool((odd == 0).all()),
-      "| even taps == reversed sinc:", bool(torch.equal(wt[0::2], w.flip(0))))
-x = torch.randn(2, 1, 1000)
-print("up   vs denoiser:", f"{(up(x) - upsample2(x)).abs().max().item():.2e}")
-print("down vs denoiser:", f"{(down(x) - downsample2(x)).abs().max().item():.2e}")
-i = streamize(nn.Sequential(up).eval(), torch.randn(1, 1, 64)).analysis.analysis.output_infos[0]
-print("SincUpsample2 alone: S =", i.S, "a =", i.a, "b =", i.b, "rf =", i.rf)
+print("up kernel: centre tap wt[111] =", wt[111].item(), "| other odd taps all zero:", bool((odd == 0).all()),
+      "| even taps == time-reversed sinc:", bool(torch.equal(wt[0::2], w.flip(0))))
+wc = down.conv.weight.view(-1)
+print("down kernel: wc[111] =", wc[111].item(), "| even taps == 0.5*sinc:", bool(torch.equal(wc[0::2], 0.5 * w)))
+torch.manual_seed(0); x = torch.randn(2, 1, 1000)
+print("SincUpsample2 vs denoiser.upsample2 max|diff| =", f"{(up(x) - upsample2(x)).abs().max().item():.2e}")
+print("SincDownsample2 vs denoiser.downsample2 max|diff| =", f"{(down(x) - downsample2(x)).abs().max().item():.2e}")
+for name, mod in (("SincUpsample2", up), ("SincDownsample2", down)):
+    r = streamize(nn.Sequential(mod).eval(), torch.randn(1, 1, 64))
+    i = r.analysis.analysis.output_infos[0]
+    print(f"{name} alone: S = {i.S} a = {i.a} b = {i.b} rf = {i.rf} min_hop = {r.min_hop}")
 ```
+
+`odd[55]` 是 `wt[111]`（奇數 tap 的第 55 個），先把中心 tap 設成 0，才能檢查「其他」奇數 tap 都是 0。
 
 ```
 valid_length: [(1, 85), (85, 85), (86, 341), (800, 853), (80000, 80213)]
-sinc kernel taps: 112 | K = 4*56-1 = 223
+sinc kernel taps: 112 | K = 223
 up kernel: centre tap wt[111] = 1.0 | other odd taps all zero: True | even taps == time-reversed sinc: True
 down kernel: wc[111] = 0.5 | even taps == 0.5*sinc: True
 SincUpsample2 vs denoiser.upsample2 max|diff| = 1.67e-06
@@ -190,7 +198,7 @@ SincDownsample2 alone: S = 2 a = -111 b = 111 rf = 223.0 min_hop = 2
 
 ### 3.2 讀存檔的報表
 
-`examples/output/demucs_dns48/report.txt`（第 6-9、30、56-58 行）—— 每個 node 一列的表格頭尾：
+`examples/output/demucs_dns48/report.txt`（第 6-9、30、56-58 行）—— 每個 node 一列的表格頭尾（省略分隔線與最後的 `live_bytes` 欄）：
 
 ```
 node         kind      k   s pl  pr  S   rate  a      b      rf     lookahead in/call out/call state_frames keeping_bytes
@@ -243,21 +251,64 @@ Keeping buffer 主要來自 U-Net 的 skip connection（報表第 64-69 行）�
 
 ### 3.3 串流音檔，以及官方 streamer
 
-在 scratch 腳本裡重做範例的計算（同一段音檔、同一組權重、不寫任何檔案）得到：
+用同一段音檔、同一組權重重做 `examples/demucs_dns48.py` 的計算，但不寫任何檔案（音檔在第一次跑範例時下載到 `examples/data/`；這段要跑十幾秒）：
+
+```python
+import math, warnings, numpy as np, soundfile as sf, torch.fx as fx
+from model_zoo.pretrained_demucs import DNS48_PERIOD, load_dns48
+from denoiser import pretrained
+from denoiser.demucs import DemucsStreamer
+
+def snr_db(ref, y):
+    return 10 * math.log10(float((ref ** 2).sum()) / max(float(((ref - y) ** 2).sum()), 1e-20))
+
+audio, sr = sf.read("examples/data/Lab41-SRI-VOiCES-rm1-babb-mc01-stu-clo.wav", dtype="float32")
+L = valid_length(len(audio)); x = torch.from_numpy(np.pad(audio, (0, L - len(audio)))).view(1, 1, -1)
+print("noisy clip:", len(audio), "samples at", sr, "Hz, padded to valid length", L)
+orig = pretrained.dns48().eval()
+with torch.no_grad():
+    y_ref = orig(x)
+model = load_dns48(); xn, std = model.normalise(x)
+res = streamize(fx.symbolic_trace(model), xn, time_dim=-1, length_step=DNS48_PERIOD); rep = res.analysis
+print("min hop =", res.min_hop, "| lookahead =", rep.lookahead, "| rf =", rep.receptive_field)
+print(f"keeping = {rep.keeping_bytes} B steady ({rep.keeping_bytes / 1024:.1f} KiB), {rep.keeping_bytes_max} B max ({rep.keeping_bytes_max / 1024:.1f} KiB), {len(res.state_specs)} states")
+print(f"working = {rep.working_bytes} B ({rep.working_bytes / 1024:.1f} KiB) at '{rep.working_peak_node}'")
+run = res.runner(); outs = []
+with torch.no_grad():
+    for i in range(0, L, res.min_hop):
+        outs.append(run.feed(xn[..., i:i + res.min_hop]))
+    outs.append(run.flush())
+y_stream = std * torch.cat(outs, -1)
+print("per-call frames[:5] =", [o.shape[-1] for o in outs[:5]])
+print(f"stream vs offline: max|diff| = {(y_stream - y_ref).abs().max().item():.2e}, SNR = {snr_db(y_ref, y_stream):.1f} dB")
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    r2 = streamize(fx.symbolic_trace(model), xn, time_dim=-1)
+print("without length_step:", [str(m.message) for m in caught if "length" in str(m.message)], "| min_hop", r2.min_hop)
+streamer = DemucsStreamer(orig, dry=0, num_frames=1)
+print(f"official DemucsStreamer: frame_length={streamer.frame_length}, total_length={streamer.total_length}, resample_lookahead={streamer.resample_lookahead}, stride={streamer.stride}")
+with torch.no_grad():
+    pieces = [streamer.feed(x[0, :, i:i + streamer.frame_length]) for i in range(0, L, streamer.frame_length)]
+    pieces.append(streamer.flush())
+y_off = torch.cat(pieces, -1)[None]; n = min(y_off.shape[-1], y_ref.shape[-1])
+print(f"official vs offline SNR = {snr_db(y_ref[..., :n], y_off[..., :n]):.1f} dB")
+```
 
 ```
-noisy clip: 80000 samples, padded to valid length 80213
-min hop = 256; lookahead = 763.25; rf = inf
+noisy clip: 80000 samples at 16000 Hz, padded to valid length 80213
+min hop = 256 | lookahead = 763.25 | rf = inf
 keeping = 191360 B steady (186.9 KiB), 256094 B max (250.1 KiB), 32 states
 working = 717760 B (700.9 KiB) at 'cat_23'
-first output after 768 samples, 173 frames; then 256 per chunk; per-call frames[:5] = [0, 0, 173, 256, 256]
+per-call frames[:5] = [0, 0, 173, 256, 256]
 stream vs offline: max|diff| = 7.02e-08, SNR = 109.2 dB
-without length_step: ['the model only runs for some sequence lengths; used L+256 for the time-axis analysis (pass length_step=256 to streamize() to skip the search)'] (min_hop 256)
+without length_step: ['the model only runs for some sequence lengths; used L+256 for the time-axis analysis (pass length_step=256 to streamize() to skip the search)'] | min_hop 256
 official DemucsStreamer: frame_length=597, total_length=661, resample_lookahead=64, stride=256
 official vs offline SNR = 7.7 dB
 ```
 
-* 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node FIFO 模擬，不是第 15 章的閉式解（閉式解只對整數 stride 的鏈成立）。之後每次 256 幀。
+`y_ref` 是原始的 `Demucs.forward`（正規化包含在內）；串流的是 adapter，輸入是正規化後的 `xn`，輸出再乘回 `std`。
+
+* 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node FIFO 模擬，不是第 6 章 §1.2 的閉式解（閉式解只對單純的 window 鏈成立）。之後每次 256 幀。
 * `7.02e-08` / `109.2 dB` 與存檔報表完全一致（報表第 77-79 行）。
 * 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:145`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
 * 官方 streamer 以 597 樣本的 frame（37.3 ms）工作，resample lookahead 64 樣本（總計 41.3 ms），也就是它*近似*了 sinc，並用 running std 做正規化；對同一個 offline 輸出量測只有 7.7 dB。我們的串流之所以精確，是因為正規化在 graph 外面、用的是 offline 模型同一個 `std` —— 這也是誠實的但書：實際部署必須選一個*因果的*正規化，而 adapter 正好指出這個選擇住在哪裡（`normalise`，一行）。
@@ -283,7 +334,25 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>參考解答</summary>
 
-`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry.py:648-649`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。
+`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry.py:648-649`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。不必載入 dns48，用一個只做這個正規化的小 module 就能看到同樣的錯誤：
+
+```python
+class Norm(nn.Module):
+    def forward(self, x):
+        return x / (1e-3 + x.mean(1, keepdim=True).std(-1, keepdim=True))
+
+from streamization.errors import UnsupportedOpError
+try:
+    streamize(Norm(), torch.randn(1, 1, 853))
+except UnsupportedOpError as e:
+    print("UnsupportedOpError:", e)
+```
+
+```
+UnsupportedOpError: node 'std': operates along the time axis (not streamable)
+```
+
+`x.mean(1, …)` 對 channel 取平均，沒有問題；被拒絕的是接下來沿時間的 `std`。
 </details>
 
 **E3.** 範例以 `hop = 256` 串流。`hop = 512` 會改變報表的什麼？`hop = 300` 又會怎樣？
