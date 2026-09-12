@@ -9,7 +9,7 @@
 * Read the *instructive* tests — the ones that check a formula rather than "it streams": closed form vs simulated counts, autograd receptive fields, sync surplus, the transposed-conv grid, the random-DAG fuzzer, the external receptive-field reference.
 * Add a new model to the zoo and see it picked up by the suite.
 
-Prerequisites: ch06 (counts `N(T)`, lookahead, flush), ch10–ch11 (`S, a, b`, state roles), ch14 (`verify_equivalence`).
+Prerequisites: [ch06](ch06_exact_fifo_semantics.md) (counts `N(T)`, lookahead, flush), [ch10](ch10_analysis_rf_pass.md)–[ch11](ch11_analysis_counts_and_states.md) (`S, a, b`, state roles), [ch14](ch14_runner_and_report.md) (`verify_equivalence`).
 
 ## 1. Concept
 
@@ -51,7 +51,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | `test_window.py:30` | left padding must stay zero in deep layers even with bias + ReLU | ch06 |
 | `test_window.py:53` | MaxPool FIFO is initialised with `−inf`, not 0 | ch06, ch11 |
 | `test_window.py:85` | `min_hop = 6` for stride 2 then 3, and constant shapes after warm-up | ch05, ch06 |
-| `test_convtranspose.py:10-24` | the full `(k, s, p, op, d)` grid (invalid offline configs skipped) | ch11, ch13 |
+| `test_convtranspose.py:10-23` | the full `(k, s, p, op, d)` grid (invalid offline configs skipped) | ch11, ch13 |
 | `test_rnn.py:35` | four 1-frame calls into a `k=5` valid conv feed the GRU **0** frames; the hidden state stays zero | ch13 |
 | `test_sync.py` | delay lines for different lookahead, elided when aligned, three-way `cat`, crop + pad mixes, rank mismatch | ch04, ch12 |
 | `test_report.py` | keeping bytes == measured state bytes; working buffer bounds; `MISALIGNED` section | ch14 |
@@ -63,7 +63,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 
 | concept | code | note |
 |---|---|---|
-| zoo entry | `model_zoo/__init__.py:12-21` `ZooEntry` | `expect_error`, `batch_dim`, `hops`, `length_step` |
+| zoo entry | `model_zoo/__init__.py:11-21` `ZooEntry` | `expect_error`, `batch_dim`, `hops`, `length_step` |
 | unavailable guard | `model_zoo/__init__.py:24` `ZooUnavailable` | raised by `build()`, becomes `pytest.skip` |
 | registration | `model_zoo/__init__.py:34-41` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:44` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
@@ -80,7 +80,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 The entry and its registration:
 
 ```python
-# model_zoo/__init__.py:12-21
+# model_zoo/__init__.py:11-21
 @dataclass
 class ZooEntry:
     name: str
@@ -112,6 +112,7 @@ The oracle, in full:
 # tests/conftest.py:11-30
 def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
                          n_random=2):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
     model = model.eval()
     gm = fx.symbolic_trace(model)
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
@@ -202,7 +203,21 @@ def random_model(rng: random.Random, c: int = 3, depth: int = 6):
 
 ### 3.1 The corpus by file
 
-Counted with `len(ZOO)` grouped by the module that defined each `build` (script in the scratchpad; the numbers are what the current tree registers):
+Count with `len(ZOO)` and group the models by the file that defines each `build`. What `register` stores in `ZOO` is the wrapper `seeded_build`; its closure holds the original `build` function, whose `__module__` is the file it lives in:
+
+```python
+import collections
+from model_zoo import ZOO
+print("len(ZOO) =", len(ZOO))
+per = collections.OrderedDict()
+for e in ZOO:
+    build = e.build.__closure__[0].cell_contents      # the original build, before register() wrapped it
+    mod = build.__module__.split(".")[-1]
+    ok, err = per.get(mod, (0, 0))
+    per[mod] = (ok + (e.expect_error is None), err + (e.expect_error is not None))
+for mod, (ok, err) in per.items():
+    print(f"{mod:18s} {ok + err:3d}  ok={ok} err={err}")
+```
 
 ```
 len(ZOO) = 93
@@ -231,20 +246,19 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
 
-73 models are streamed, 20 must fail. `test_model_zoo.py` therefore yields 93 tests; with the 161 transposed-conv grid cases and everything else the suite has 381 tests:
+73 models are streamed, 20 must fail. `test_model_zoo.py` therefore yields 93 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests) and the other files the suite has 384 tests:
 
 ```
-$ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
-........................................................................ [ 94%]
-.....................                                                    [100%]
-381 passed in 14.21s
+$ .venv/bin/python -m pytest -p no:warnings
+...
+384 passed in 15.05s
 ```
 
-Per file (`pytest --collect-only -q`): analysis 15, axis 9, convtranspose 161, fuzz 24, model_zoo 93, pretrained 3, receptive_field_reference 18, registry 10, report 4, rnn 15, smoke 2, sync 5, upsample 8, window 14.
+The `addopts` of `pyproject.toml` already contain `-q`; adding another `-q` on the command line drops even this final summary line. The seconds depend on the machine. Tests per file (`pytest --collect-only -q`): analysis 15, axis 10, convtranspose 161, fuzz 24, model_zoo 93, pretrained 3, receptive_field_reference 18, registry 10, report 4, rnn 17, smoke 2, sync 5, upsample 8, window 14. The 3 tests of `test_pretrained_demucs_dns48.py` need the `denoiser` package; without it the whole file is skipped.
 
 ### 3.2 The instructive tests, replayed by hand
 
-The following script (scratchpad) re-does four of the tests on tiny models and prints what they compare:
+The following re-does four of the tests on tiny models and prints what they compare. First the closed form and autograd:
 
 ```python
 import sys, math, random; sys.path.insert(0, "tests")
@@ -269,33 +283,51 @@ torch.manual_seed(0)
 m = Seq(nn.Conv1d(2, 3, 5, stride=2, padding=2), nn.Conv1d(3, 2, 3, padding=1)).eval()
 x = torch.randn(1, 2, 48)
 gm, infos = classify(m, x); an = analyze(gm, infos); out = an.output_infos[0]
+print("a, b, S =", out.a, out.b, out.S)
 deps = empirical_dependencies(m, x, 2, out.spec.out_time_dim)
 for j in (0, 1, 5):
     lo, hi = math.ceil(j * out.S + out.a), math.floor(j * out.S + out.b)
     print(f"j={j}: autograd deps {sorted(deps[j])}  analysis [{max(lo, 0)}, {min(hi, 47)}]")
 ```
 
-Output:
-
 ```
 S, b, T_max = 2 4 64
-counts[0:12]   = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4]
-closed[0:12]   = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4] | equal everywhere: True
+counts[0:12] = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4]
+closed[0:12] = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4] | equal everywhere: True
 a, b, S = -4 4 2
 j=0: autograd deps [0, 1, 2, 3, 4]  analysis [0, 4]
 j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). The same script also shows the sync surplus of `c(x) + x` (`test_analysis.py:49`) and the oracle's chunking for `L = 70, H = 2`:
+Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). Now replay the other two: the sync surplus of `c(x) + x` (`test_analysis.py:49`), and the hops and one random chunking the oracle uses for `L = 70, H = 2` (`conftest.py:20`, `:23-29`):
+
+```python
+class Res(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.c = nn.Conv1d(2, 2, 3, padding=1)
+    def forward(self, x):
+        return self.c(x) + x
+
+gm, infos = classify(Res(), torch.randn(1, 2, 30)); an = analyze(gm, infos)
+print({k: v[:9].tolist() for k, v in an.infos["add"].sync_surplus.items()}, [(s.name, s.steady_frames) for s in an.state_specs if s.role == "sync"])
+
+H, L = 2, 70
+print(sorted({1, H, 2 * H, H + 1, max(1, L // 3), L}))
+rng = random.Random(0); sizes, rem = [], L
+while rem > 0:
+    c = rng.randint(0, min(rem, 3 * H + 2)); sizes.append(c); rem -= c
+print(sizes, sum(sizes), sizes.count(0))
+```
 
 ```
-sync_surplus c[:9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]  x[:9] = [0, 1, 1, 1, 1, 1, 1, 1, 1]
-hops = [1, 2, 3, 4, 23, 70]
-random chunking (seed 0): [6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] sum = 70 | empty chunks: 2
+{'c': [0, 0, 0, 0, 0, 0, 0, 0, 0], 'x': [0, 1, 1, 1, 1, 1, 1, 1, 1]} [('s1_add_sync_x', 1)]
+[1, 2, 3, 4, 23, 70]
+[6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] 70 2
 ```
 
-The identity branch `x` is one frame ahead of the conv branch as soon as one frame has arrived (`surplus = 1` from `T = 1` on), so the `add` gets a 1-frame delay line (`steady_frames == 1`, as the test asserts). And the seed-0 random chunking really contains two empty chunks.
+The identity branch `x` is one frame ahead of the conv branch as soon as one frame has arrived (`surplus = 1` from `T = 1` on), so the `add` gets a 1-frame delay line `s1_add_sync_x` (`steady_frames == 1`, as the test asserts). And the seed-0 random chunking sums to 70 and really contains two empty chunks.
 
 ### 3.3 How to add a model
 
@@ -330,6 +362,8 @@ m = GatedCausalPoolGRU().eval()
 x = torch.randn(2, 3, 60)
 res, err = assert_streams_equal(m, x, time_dim=-1, batch_dim=0)
 print("min_hop =", res.min_hop, "| lookahead =", res.analysis.lookahead, "| rf =", res.analysis.receptive_field)
+H, L = res.min_hop, x.shape[-1]
+print("hops tried:", sorted({1, H, 2 * H, H + 1, max(1, L // 3), L}))
 print("worst |stream - offline| =", f"{err:.2e}")
 print("states:", [(s.owner, s.role, s.steady_frames) for s in res.state_specs])
 ```
@@ -351,7 +385,7 @@ Sanity-check the numbers with ch10/ch11 before trusting them: the pool has `k = 
 
 <details><summary>Answer</summary>
 
-`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:19-20`), so `resnet_v1_200` is streamed at its minimal hop, at twice it, and once with random chunk sizes in `[0, 3·32 + 2]`.
+`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:19-20`), so `resnet_v1_200` is streamed at hop 32, at hop 64, and once with random chunk sizes in `[0, 3·32 + 2]`.
 </details>
 
 **E2.** In `test_convtranspose.py:10-11` the grid filter is `op < s and op < d·(k−1)+1 or op == 0`. Which PyTorch rule does it encode, and why does the test still wrap the offline call in `try / except RuntimeError`?

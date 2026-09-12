@@ -9,7 +9,7 @@
 * 讀懂「有教學意義」的測試 —— 驗證公式而不只是驗證「能串流」的那些：閉式解 vs 模擬幀數、autograd 驗 receptive field、sync surplus、transposed-conv 全網格、隨機 DAG fuzzer、外部 receptive-field 參考表。
 * 新增一個模型到 zoo，並看到測試套件自動納入它。
 
-先備知識：第 6 章（幀數 `N(T)`、lookahead、flush）、第 10–11 章（`S, a, b`、state 角色）、第 14 章（`verify_equivalence`）。
+先備知識：[第 6 章](ch06_exact_fifo_semantics_zh.md)（幀數 `N(T)`、lookahead、flush）、[第 10](ch10_analysis_rf_pass_zh.md)–[11 章](ch11_analysis_counts_and_states_zh.md)（`S, a, b`、state 角色）、[第 14 章](ch14_runner_and_report_zh.md)（`verify_equivalence`）。
 
 ## 1. 觀念
 
@@ -51,7 +51,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | `test_window.py:30` | 即使有 bias + ReLU，深層的 left padding 也必須維持為零 | ch06 |
 | `test_window.py:53` | MaxPool 的 FIFO 以 `−inf` 初始化，不是 0 | ch06、ch11 |
 | `test_window.py:85` | stride 2 再 stride 3 → `min_hop = 6`，warm-up 後 shape 固定 | ch05、ch06 |
-| `test_convtranspose.py:10-24` | 完整 `(k, s, p, op, d)` 網格（offline 不合法的組合跳過） | ch11、ch13 |
+| `test_convtranspose.py:10-23` | 完整 `(k, s, p, op, d)` 網格（offline 不合法的組合跳過） | ch11、ch13 |
 | `test_rnn.py:35` | 四次 1 幀的呼叫進入 `k=5` 的 valid conv，GRU 收到 **0** 幀；hidden state 保持為零 | ch13 |
 | `test_sync.py` | lookahead 不同時的 delay line、對齊時省略、三路 `cat`、crop + pad 混用、rank 不同 | ch04、ch12 |
 | `test_report.py` | keeping bytes == 實測 state bytes；working buffer 的界；`MISALIGNED` 區塊 | ch14 |
@@ -63,7 +63,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| zoo entry | `model_zoo/__init__.py:12-21` `ZooEntry` | `expect_error`、`batch_dim`、`hops`、`length_step` |
+| zoo entry | `model_zoo/__init__.py:11-21` `ZooEntry` | `expect_error`、`batch_dim`、`hops`、`length_step` |
 | 不可用時的保護 | `model_zoo/__init__.py:24` `ZooUnavailable` | 由 `build()` 丟出，變成 `pytest.skip` |
 | 註冊 | `model_zoo/__init__.py:34-41` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
 | 查詢 | `model_zoo/__init__.py:44` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
@@ -80,7 +80,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 Entry 與它的註冊：
 
 ```python
-# model_zoo/__init__.py:12-21
+# model_zoo/__init__.py:11-21
 @dataclass
 class ZooEntry:
     name: str
@@ -112,6 +112,7 @@ def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error
 # tests/conftest.py:11-30
 def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
                          n_random=2):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
     model = model.eval()
     gm = fx.symbolic_trace(model)
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
@@ -202,7 +203,21 @@ def random_model(rng: random.Random, c: int = 3, depth: int = 6):
 
 ### 3.1 依檔案統計的語料庫
 
-用 `len(ZOO)` 並依定義各 `build` 的模組分組（scratchpad 裡的腳本；數字是目前 tree 實際註冊的）：
+用 `len(ZOO)`，並依每個模型的 `build` 定義在哪個檔案分組。`register` 存進 `ZOO` 的是包過一層的 `seeded_build`，它的 closure 裡就是原本的 `build` 函式，而函式的 `__module__` 就是它所在的檔案：
+
+```python
+import collections
+from model_zoo import ZOO
+print("len(ZOO) =", len(ZOO))
+per = collections.OrderedDict()
+for e in ZOO:
+    build = e.build.__closure__[0].cell_contents      # register() 包起來之前的原始 build
+    mod = build.__module__.split(".")[-1]
+    ok, err = per.get(mod, (0, 0))
+    per[mod] = (ok + (e.expect_error is None), err + (e.expect_error is not None))
+for mod, (ok, err) in per.items():
+    print(f"{mod:18s} {ok + err:3d}  ok={ok} err={err}")
+```
 
 ```
 len(ZOO) = 93
@@ -231,20 +246,19 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained`（`hops`、`length_step`、`ZooUnavailable`）—— 第 16 章 |
 | `rf_backbones.py` | 8 | `alexnet_v2`、`vgg_16`、`mobilenet_v1`、`mobilenet_v1_075`、`resnet_v1_50/101/152/200`（`time_dim=2`、`hops=[32, 64]`）—— 第 17 章 |
 
-73 個模型要串流、20 個必須失敗，所以 `test_model_zoo.py` 產生 93 個測試；加上 161 個 transposed-conv 網格案例與其他，全套件共 381 個測試：
+73 個模型要串流、20 個必須失敗，所以 `test_model_zoo.py` 產生 93 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）與其他檔案，全套件共 384 個測試：
 
 ```
-$ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
-........................................................................ [ 94%]
-.....................                                                    [100%]
-381 passed in 14.21s
+$ .venv/bin/python -m pytest -p no:warnings
+...
+384 passed in 15.05s
 ```
 
-各檔案（`pytest --collect-only -q`）：analysis 15、axis 9、convtranspose 161、fuzz 24、model_zoo 93、pretrained 3、receptive_field_reference 18、registry 10、report 4、rnn 15、smoke 2、sync 5、upsample 8、window 14。
+`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、axis 10、convtranspose 161、fuzz 24、model_zoo 93、pretrained 3、receptive_field_reference 18、registry 10、report 4、rnn 17、smoke 2、sync 5、upsample 8、window 14。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
 
 ### 3.2 親手重播有教學意義的測試
 
-下面的腳本（scratchpad）在小模型上重做其中四個測試，並印出它們比較的東西：
+下面在小模型上重做其中四個測試，並印出它們比較的東西。先是閉式解與 autograd：
 
 ```python
 import sys, math, random; sys.path.insert(0, "tests")
@@ -269,33 +283,51 @@ torch.manual_seed(0)
 m = Seq(nn.Conv1d(2, 3, 5, stride=2, padding=2), nn.Conv1d(3, 2, 3, padding=1)).eval()
 x = torch.randn(1, 2, 48)
 gm, infos = classify(m, x); an = analyze(gm, infos); out = an.output_infos[0]
+print("a, b, S =", out.a, out.b, out.S)
 deps = empirical_dependencies(m, x, 2, out.spec.out_time_dim)
 for j in (0, 1, 5):
     lo, hi = math.ceil(j * out.S + out.a), math.floor(j * out.S + out.b)
     print(f"j={j}: autograd deps {sorted(deps[j])}  analysis [{max(lo, 0)}, {min(hi, 47)}]")
 ```
 
-輸出：
-
 ```
 S, b, T_max = 2 4 64
-counts[0:12]   = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4]
-closed[0:12]   = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4] | equal everywhere: True
+counts[0:12] = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4]
+closed[0:12] = [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4] | equal everywhere: True
 a, b, S = -4 4 2
 j=0: autograd deps [0, 1, 2, 3, 4]  analysis [0, 4]
 j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。同一個腳本也印出 `c(x) + x` 的 sync surplus（`test_analysis.py:49`）以及 oracle 在 `L = 70, H = 2` 時的切塊：
+對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。再重播另外兩個：`c(x) + x` 的 sync surplus（`test_analysis.py:49`），以及 oracle 在 `L = 70, H = 2` 時會用的 hop 與一組隨機切塊（`conftest.py:20`、`:23-29`）：
+
+```python
+class Res(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.c = nn.Conv1d(2, 2, 3, padding=1)
+    def forward(self, x):
+        return self.c(x) + x
+
+gm, infos = classify(Res(), torch.randn(1, 2, 30)); an = analyze(gm, infos)
+print({k: v[:9].tolist() for k, v in an.infos["add"].sync_surplus.items()}, [(s.name, s.steady_frames) for s in an.state_specs if s.role == "sync"])
+
+H, L = 2, 70
+print(sorted({1, H, 2 * H, H + 1, max(1, L // 3), L}))
+rng = random.Random(0); sizes, rem = [], L
+while rem > 0:
+    c = rng.randint(0, min(rem, 3 * H + 2)); sizes.append(c); rem -= c
+print(sizes, sum(sizes), sizes.count(0))
+```
 
 ```
-sync_surplus c[:9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]  x[:9] = [0, 1, 1, 1, 1, 1, 1, 1, 1]
-hops = [1, 2, 3, 4, 23, 70]
-random chunking (seed 0): [6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] sum = 70 | empty chunks: 2
+{'c': [0, 0, 0, 0, 0, 0, 0, 0, 0], 'x': [0, 1, 1, 1, 1, 1, 1, 1, 1]} [('s1_add_sync_x', 1)]
+[1, 2, 3, 4, 23, 70]
+[6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] 70 2
 ```
 
-只要有一幀到達，identity 分支 `x` 就比 conv 分支超前一幀（從 `T = 1` 起 `surplus = 1`），所以 `add` 得到一條 1 幀的 delay line（`steady_frames == 1`，與測試的 assertion 一致）。而 seed 0 的隨機切塊確實含有兩個空 chunk。
+只要有一幀到達，identity 分支 `x` 就比 conv 分支超前一幀（從 `T = 1` 起 `surplus = 1`），所以 `add` 得到一條 1 幀的 delay line `s1_add_sync_x`（`steady_frames == 1`，與測試的 assertion 一致）。而 seed 0 的隨機切塊總和是 70，確實含有兩個空 chunk。
 
 ### 3.3 如何新增模型
 
@@ -330,6 +362,8 @@ m = GatedCausalPoolGRU().eval()
 x = torch.randn(2, 3, 60)
 res, err = assert_streams_equal(m, x, time_dim=-1, batch_dim=0)
 print("min_hop =", res.min_hop, "| lookahead =", res.analysis.lookahead, "| rf =", res.analysis.receptive_field)
+H, L = res.min_hop, x.shape[-1]
+print("hops tried:", sorted({1, H, 2 * H, H + 1, max(1, L // 3), L}))
 print("worst |stream - offline| =", f"{err:.2e}")
 print("states:", [(s.owner, s.role, s.steady_frames) for s in res.state_specs])
 ```
@@ -351,7 +385,7 @@ states: [('pad', 'fifo', 0), ('f', 'fifo', 6), ('g', 'fifo', 6), ('pool', 'fifo'
 
 <details><summary>參考解答</summary>
 
-`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:19-20`），所以 `resnet_v1_200` 在最小 hop、兩倍 hop 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
+`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:19-20`），所以 `resnet_v1_200` 在 hop 32 與 64 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
 </details>
 
 **E2.** `test_convtranspose.py:10-11` 的網格過濾條件是 `op < s and op < d·(k−1)+1 or op == 0`。它編碼的是哪條 PyTorch 規則？為什麼測試還要把 offline 呼叫包在 `try / except RuntimeError` 裡？
