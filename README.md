@@ -117,8 +117,8 @@ The Distill article points out two ways the branches of a multi-path network can
    centre inconsistency is usually something the model author wants to know about.
 
 A steady state always exists for any graph that passes analysis: at multiples of the minimal hop every node's
-emitted-frame count is an affine function of the call index with the same slope, so every state size is
-constant after warm-up (and periodic with period `min_hop` otherwise).
+emitted-frame count is an affine function of the call index with the same slope, so every state size is constant
+after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lcm(hop, min_hop) / hop` calls).
 
 ## Supported ops (v1)
 
