@@ -5,7 +5,7 @@ The original `Demucs.forward` has three pieces that cannot be streamed as writte
   * `F.pad(x, (0, valid_length(L) - L))` + `x[..., :L]`             -> the model is used at valid lengths only
     (L = 85 + 256 k for dns48), so both are identities and are dropped;
   * sinc resampling `upsample2` / `downsample2` written with `stack` / strided views -> rewritten as an exactly
-    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained.py).
+    equivalent ConvTranspose1d / Conv1d with a fixed kernel (verified to ~1e-6 in tests/test_pretrained_demucs_dns48.py).
 Everything else (encoder convs + GLU, unidirectional LSTM, decoder transposed convs, skip connections) is reused
 from the pre-trained module unchanged, so `DemucsStreamable` == the original model on valid-length inputs.
 
