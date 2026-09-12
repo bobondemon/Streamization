@@ -9,7 +9,7 @@
 * 對每一項 roadmap，知道要改 *本 repo* 的哪些函式。
 * 自己擴充 library：`register_pointwise`、一個真正能跑的 `register_handler`（重用 builder 既有的 `compute` recipe），以及新增一種全新 `Kind` 的檢查清單。
 
-先備知識：第 7 章（三種例外）、第 8 章（長度探測與 `_check`）、第 9 章（`NodeCtx`、handler 表）、第 11–13 章（一種 `Kind` 在 analysis 與 builder 各需要什麼）。
+先備知識：[第 7 章](ch07_pipeline_and_data_structures_zh.md)（三種例外）、[第 8 章](ch08_axis_tracking_zh.md)（長度探測與 `_check`）、[第 9 章](ch09_registry_op_handlers_zh.md)（`NodeCtx`、handler 表）、[第 11](ch11_analysis_counts_and_states_zh.md)–[13 章](ch13_builder_rnn_convt_upsample_crop_zh.md)（一種 `Kind` 在 analysis 與 builder 各需要什麼）。
 
 ## 1. 觀念
 
@@ -29,7 +29,7 @@
 
 **(b) op 破壞被追蹤的時間軸。** Library 需要每個 tensor 都有一個「是時間」的維度（第 8 章）。這些 op 打破這個不變量，`S / a / b` 根本無法定義：
 
-* *把時間 flatten 併掉*（`(B, C, T)` 上的 `nn.Flatten(1)`）：變動的維度大小變成 `C·T`；LAYOUT 規則期望 `L → L`，`_check` 失敗（`time length 20 -> 80`）。
+* *把時間 flatten 併掉*（`(B, C, T)` 上的 `nn.Flatten(1)`）：變動的維度大小變成 `C·T`；LAYOUT 規則期望 `L → L`，`_check` 失敗（`(1, 2, 20)` 的輸入得到 `time length 20 -> 40`，§3.1）。
 * *沿時間的 Linear*（`nn.Linear(T, ·)`）：權重把序列長度寫死；2L 探測直接讓它崩潰。
 * *沿時間的 `cat` / `stack`*：同一個幀索引得同時出現在兩個位置。
 * *strided time slice* `x[..., ::2]`：純 decimation 原則上可串流，但 stride 相對 chunk 邊界的相位沒有被追蹤 —— 改用 `MaxPool1d(1, stride)`（第 17 章 §1.4）。
@@ -46,14 +46,14 @@
 
 `GroupNorm` / `InstanceNorm` 在禁止表裡與 (c) 的項目排在一起，但其實屬於 (a)：它們沿 `(C, T)` / `T` 做 normalise。
 
-### 1.2 「Notes / limitations」解讀（`README.md:223-228`）
+### 1.2 「Notes / limitations」解讀（`README.md:228-233`）
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`_StreamConv`、`_StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
 3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:138`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:292`）。
 4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
-### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:230-238`）
+### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:235-243`）
 
 * **靜態 shape 的 steady-state graph。** 在 `min_hop` 倍數的 hop 下 warm-up 之後，builder 發出的每個 `size` / `sub` / `floordiv` / `max` 節點（`builder.py:156-198`）每次呼叫都算出同一個整數。可以用 `fx.Interpreter` 在 steady state 跑一次 forward graph、記錄每個整數節點的值、換成常數（`narrow` 用固定 `start/length`，`pad` 用固定數量），產生第三個 `GraphModule`。`StateSpec.steady_frames` 已經給出固定的 buffer 大小。Warm-up 仍用動態 graph。
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `_upsample_spec`（`registry.py:426-427`）的 mode 檢查。
@@ -68,8 +68,8 @@
 
 | 階段 | 程式碼 | 拒絕什麼 |
 |---|---|---|
-| shape 探測 | `axis.py:36-40` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
-| 時間軸推斷 | `axis.py:91-97` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
+| shape 探測 | `axis.py:33-40` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
+| 時間軸推斷 | `axis.py:88-97` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
 | 動態整數 | `axis.py:258-259`、`:274-284` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
 | RNN 最終 state | `axis.py:285-288` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
 | 長度檢查 | `axis.py:210-222` `_expected_out_len`、`:225-255` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
@@ -86,7 +86,7 @@
 | 未知 op | `registry.py:947-964` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
 | rate / builder | `analysis.py:123-126`；`builder.py:279`、`:284`、`:397`、`:423` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `compute["type"]` |
 
-拒絕語料庫 `model_zoo/unsupported.py`（20 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；錯誤欄是 §3.1 腳本印出來的：
+拒絕語料庫 `model_zoo/unsupported.py`（20 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
 | 模型 | 行 | 錯誤 | 在哪個節點 / 為什麼 |
 |---|---|---|---|
@@ -166,9 +166,17 @@ def register_handler(target, handler) -> None:
 
 ## 3. 手算範例
 
-所有腳本在 repo 根目錄用 `.venv/bin/python` 執行（`warnings.simplefilter("ignore")`；import `model_zoo` 會註冊所有模型）。用自訂的 `fx.Tracer` 把我們自己的 module type 保留為 leaf —— 一般的 `symbolic_trace` 會 *穿透* 它們，而它們的內容（`sigmoid`、`F.pad`、`F.avg_pool1d`）本來就能串流：
+以下程式碼依序在同一個 Python session 裡執行（從 repo 根目錄）。`warnings.simplefilter("ignore")` 只是讓輸出乾淨；import `model_zoo` 會註冊所有模型。`trace_with_leaves` 用自訂的 `fx.Tracer` 把我們自己的 module type 保留為 leaf —— 一般的 `symbolic_trace` 會 *穿透* 它們，而它們的內容（`sigmoid`、`F.pad`、`F.avg_pool1d`）本來就能串流。§3.2、§3.3 的 `register_*` 會修改全域的表，只影響這個 session：
 
 ```python
+import warnings; warnings.simplefilter("ignore")
+import torch, torch.nn as nn, torch.nn.functional as F, torch.fx as fx
+from streamization import streamize, UnsupportedOpError, AxisTrackingError
+from streamization.registry import register_pointwise, register_handler, _single_time_input, _const
+from streamization.temporal import TemporalSpec, Kind
+from streamization.runner import verify_equivalence
+from model_zoo import by_name
+
 def trace_with_leaves(model, *leaf_types):
     class T(fx.Tracer):
         def is_leaf_module(self, m, qualname):
@@ -194,7 +202,49 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry.py:649`）、`2L` shape 探測（`axis.py:40` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:288`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下：`AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`。
+三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry.py:649`）、`2L` shape 探測（`axis.py:40` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:288`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下 —— 下面第一行驗證這點；接著對 zoo 裡全部 20 個拒絕模型印出例外型別與出錯的節點（§2 的表）：
+
+```python
+from model_zoo import Seq, ZOO
+try:
+    streamize(Seq(nn.Flatten(1)), torch.randn(1, 2, 20))
+except AxisTrackingError as err:
+    print(type(err).__name__, err)
+for e in ZOO:
+    if e.expect_error is None:
+        continue
+    try:
+        streamize(e.build(), e.example_input(), time_dim=e.time_dim, batch_dim=e.batch_dim)
+        print(e.name, "streamed?!")
+    except (UnsupportedOpError, AxisTrackingError) as err:
+        print(f"{e.name:30s} {type(err).__name__:18s} {err.node}")
+```
+
+```
+AxisTrackingError node 'body_0': time length 20 -> 40 does not match the layout rule (expected 20)
+bad_softmax_over_time          UnsupportedOpError softmax
+bad_mean_over_time             UnsupportedOpError mean
+bad_global_reduction           UnsupportedOpError max_1
+bad_bidirectional_gru          UnsupportedOpError g
+bad_maxpool_ceil_mode          UnsupportedOpError body_0
+bad_avgpool_count_include_pad  UnsupportedOpError body_0
+bad_linear_interpolation       UnsupportedOpError body_0
+bad_attention                  UnsupportedOpError att
+bad_flatten_time               AxisTrackingError  body_1
+bad_positional_arange          UnsupportedOpError arange
+bad_linear_over_time           AxisTrackingError  body_0
+bad_groupnorm                  UnsupportedOpError body_1
+bad_adaptive_pool              UnsupportedOpError body_0
+bad_strided_time_slice         UnsupportedOpError getitem
+bad_time_prefix_slice          UnsupportedOpError getitem
+bad_batchnorm_training         UnsupportedOpError bn
+bad_cat_along_time             UnsupportedOpError cat
+bad_unknown_op                 UnsupportedOpError cummax
+bad_final_hidden_reuse         UnsupportedOpError transpose
+bad_lstm_cell                  UnsupportedOpError getitem
+```
+
+`Flatten(1)` 把 `(1, 2, 20)` 變成 `(1, 40)`：shape run 看到的變動維度長度是 40，而 LAYOUT 規則預期輸出長度等於輸入的 20。
 
 ### 3.2 `register_pointwise`：自訂 activation
 
@@ -207,7 +257,15 @@ class Swish(nn.Module):
     def forward(self, x):
         return x * torch.sigmoid(self.beta * x)
 
-m = Net().eval()                      # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+class Net(nn.Module):                 # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(2, 4, 5, padding=2); self.act = Swish(); self.pool = nn.MaxPool1d(2)
+    def forward(self, x):
+        return self.pool(self.act(self.conv(x)))
+
+torch.manual_seed(0)
+m = Net().eval(); x = torch.randn(1, 2, 32)
 gm = trace_with_leaves(m, Swish)
 try:
     streamize(gm, x)
@@ -255,6 +313,36 @@ def causal_avg_handler(pl_override=None):
 
 先不註冊、再用故意寫錯的 handler（`pl = 0`）、最後用正確的，模型是 `Conv1d(2, 4, 3, padding=1) → CausalAvgPool1d(4) → relu`，`x = randn(1, 2, 32)`：
 
+```python
+class Model(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(2, 4, 3, padding=1); self.avg = CausalAvgPool1d(4)
+    def forward(self, x):
+        return torch.relu(self.avg(self.conv(x)))
+
+torch.manual_seed(0)
+m = Model().eval(); x = torch.randn(1, 2, 32)
+gm = trace_with_leaves(m, CausalAvgPool1d)
+try:
+    streamize(gm, x)
+except UnsupportedOpError as e:
+    print("unregistered      :", e)
+register_handler(CausalAvgPool1d, causal_avg_handler(pl_override=0))
+try:
+    streamize(gm, x)
+except AxisTrackingError as e:
+    print("wrong handler     :", type(e).__name__, e)
+register_handler(CausalAvgPool1d, causal_avg_handler())
+res = streamize(gm, x); i = res.analysis.analysis.infos["avg"]; s = i.spec
+print(f"correct handler   : kind = {s.kind.value}  k = {s.k_eff}  s = {s.s}  pl = {s.pl}  pr = {s.pr}  S = {i.S}  a = {i.a}  b = {i.b}")
+print("states            :", [(st.name, st.role, st.init_frames, st.steady_frames) for st in res.state_specs])
+print(f"output rf / lookahead: {res.analysis.receptive_field} / {res.analysis.lookahead}  min_hop = {res.min_hop}")
+print("max abs err over hops (1, 3, 8, 32) =", verify_equivalence(gm, res, x, hops=(1, 3, 8, 32)))
+```
+
+第二次註冊的 handler 插在 `MODULE_TABLE` 最前面，蓋過第一次的（§2）：
+
 ```
 unregistered      : node 'avg': unknown module type CausalAvgPool1d; use register_pointwise() if it is pointwise along time
 wrong handler     : AxisTrackingError node 'avg': time length 32 -> 32 does not match the window rule (expected 29)
@@ -292,6 +380,19 @@ Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cac
 
 在 `(1, 2, 20)` 上執行：
 
+```python
+for label, f in [("x[..., -3:]", lambda x: x[..., -3:]), ("x[..., :-3]", lambda x: x[..., :-3]), ("x[..., 3:]", lambda x: x[..., 3:])]:
+    class M(nn.Module):
+        def forward(self, x):
+            return f(x)
+    try:
+        r = streamize(M(), torch.randn(1, 2, 20))
+        i = r.analysis.analysis.infos["getitem"]
+        print(f"{label:12s} OK   kind={i.spec.kind.value} crop={i.spec.crop} S={i.S} a={i.a} b={i.b} states={[(s.role, s.init_frames) for s in r.state_specs]}")
+    except UnsupportedOpError as e:
+        print(f"{label:12s} UnsupportedOpError: {e}")
+```
+
 ```
 x[..., -3:]  UnsupportedOpError: node 'getitem': x[..., -c:] (suffix of the time axis) is not streamable
 x[..., :-3]  OK   kind=crop_tail crop=3 S=1 a=0 b=0 states=[('hold', 0)]
@@ -314,6 +415,21 @@ class AvgNoPadCount(nn.Module):
         num = F.avg_pool1d(F.pad(x, (1, 1)), 3, 1) * 3    # windowed sum of x (zeros in the padding)
         cnt = F.avg_pool1d(F.pad(ones, (1, 1)), 3, 1) * 3 # number of real frames in each window
         return num / cnt
+
+e = by_name("bad_avgpool_count_include_pad")
+try:
+    streamize(e.build(), e.example_input())
+except UnsupportedOpError as err:
+    print("original:", err)
+torch.manual_seed(0)
+x = torch.randn(1, 2, 20)
+m = AvgNoPadCount()
+ref = nn.AvgPool1d(3, stride=1, padding=1, count_include_pad=False)(x)
+print("offline equal   :", torch.allclose(m(x), ref, atol=1e-6))
+r = streamize(m, x)
+print(f"min_hop = {r.min_hop}  rf = {r.analysis.receptive_field}  lookahead = {r.analysis.lookahead}")
+print("kinds  :", [(n, i.spec.kind.value) for n, i in r.analysis.analysis.infos.items() if i.S is not None and not i.spec.extra.get("placeholder")])
+print("stream max abs err (hops 1, 4, 7) =", verify_equivalence(m, r, x, hops=(1, 4, 7)))
 ```
 
 ```
@@ -332,6 +448,17 @@ stream max abs err (hops 1, 4, 7) = 0.0
 <details><summary>參考解答</summary>
 
 `torch.cumsum` 在 `_REDUCE_FNS` 裡、dim 位置為 1（`registry.py:789`），所以 `_dim_op(1)` 會正規化 `dim` 並與時間軸比較（`:648-649`）：
+
+```python
+for label, f in [("torch.cumsum(x, dim=-1)", lambda x: torch.cumsum(x, dim=-1)), ("torch.cumsum(x, dim=1)", lambda x: torch.cumsum(x, dim=1))]:
+    class M(nn.Module):
+        def forward(self, x):
+            return f(x)
+    try:
+        streamize(M(), torch.randn(1, 2, 20)); print(f"{label:26s} OK")
+    except UnsupportedOpError as e:
+        print(f"{label:26s} UnsupportedOpError: {e}")
+```
 
 ```
 torch.cumsum(x, dim=-1)    UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)

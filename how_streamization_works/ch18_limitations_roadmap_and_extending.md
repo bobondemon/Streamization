@@ -9,7 +9,7 @@
 * For every roadmap item, know which functions of *this* code base would have to change.
 * Extend the library yourself: `register_pointwise`, a `register_handler` reusing the builder's `compute` recipes, a new `Kind`.
 
-Prerequisites: ch07 (the three error types), ch08 (the length probes and `_check`), ch09 (`NodeCtx`, handler tables), ch11–ch13 (what a `Kind` needs from analysis and builder).
+Prerequisites: [ch07](ch07_pipeline_and_data_structures.md) (the three error types), [ch08](ch08_axis_tracking.md) (the length probes and `_check`), [ch09](ch09_registry_op_handlers.md) (`NodeCtx`, handler tables), [ch11](ch11_analysis_counts_and_states.md)–[ch13](ch13_builder_rnn_convt_upsample_crop.md) (what a `Kind` needs from analysis and builder).
 
 ## 1. Concept
 
@@ -29,7 +29,7 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 **(b) The op breaks the tracked time axis.** The library needs one dimension that "is time" in every tensor (ch08). These ops destroy that invariant, so `S / a / b` cannot even be defined:
 
-* *flatten merging time* (`nn.Flatten(1)` on `(B, C, T)`): the varying dim now has size `C·T`; the LAYOUT rule expects `L → L` and `_check` fails (`time length 20 -> 80`).
+* *flatten merging time* (`nn.Flatten(1)` on `(B, C, T)`): the varying dim now has size `C·T`; the LAYOUT rule expects `L → L` and `_check` fails (`time length 20 -> 40` for a `(1, 2, 20)` input, §3.1).
 * *Linear over time* (`nn.Linear(T, ·)`): its weight has the sequence length baked in; the 2L probe crashes it.
 * *`cat` / `stack` along time*: two copies of the same frame index would have to exist at two positions.
 * *strided time slice* `x[..., ::2]`: pure decimation is streamable in principle, but the phase of the stride relative to a chunk boundary is not tracked — use `MaxPool1d(1, stride)` (ch17 §1.4).
@@ -46,14 +46,14 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 `GroupNorm` / `InstanceNorm` sit in the forbidden tables next to (c) items but belong to (a): they normalise over `(C, T)` / `T`.
 
-### 1.2 The "Notes / limitations" explained (`README.md:223-228`)
+### 1.2 The "Notes / limitations" explained (`README.md:228-233`)
 
 1. **"Exact" is `allclose`, not bit-exact.** The streaming graph calls the *same* kernels (`_StreamConv`, `_StreamPool`, ch12) but on different tensor lengths per chunk, and PyTorch may pick a different algorithm (blocking / vectorisation) per length, so results can differ at the 1e-7 level. §3.3 shows `5.96e-08`.
 2. **Shapes vary during warm-up.** The FIFO starts with `pl` frames (ch06); until `N(T)` becomes affine the per-call output lengths change. After warm-up *and* with hops that are multiples of `min_hop`, every tensor length is constant — that is what the roadmap's static graph exploits.
 3. **One time-bearing input.** `run_shape_props` extends only `args[0]` along time (`axis.py:138`), and `analyze` takes `input_name` as the single placeholder with `extra["placeholder"]` (`analysis.py:292`).
 4. **Interval bounds are a superset on fractional paths.** `_pass_rf` propagates `[a, b]` as an interval (`analysis.py:132-149`). Along integer strides every frame in the interval is really used (ch17's autograd test), but after a `ConvTranspose` or `Upsample` different output phases use different subsets of the interval, and the union is reported.
 
-### 1.3 Roadmap: what each item would take in this code base (`README.md:230-238`)
+### 1.3 Roadmap: what each item would take in this code base (`README.md:235-243`)
 
 * **Static-shape steady-state graph.** After warm-up at a multiple of `min_hop`, every `size` / `sub` / `floordiv` / `max` node the builder emits (`builder.py:156-198`) evaluates to the same integer on every call. A third `GraphModule` could be produced by running the forward graph once in steady state with an `fx.Interpreter`, recording the value of every int node, and replacing it by a constant (`narrow` with fixed `start/length`, `pad` with fixed amounts). `StateSpec.steady_frames` already gives the fixed buffer sizes. Warm-up would still use the dynamic graph.
 * **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b` unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame). `_upsample_spec` (`registry.py:426-427`) is where the mode check would be relaxed.
@@ -68,8 +68,8 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 
 | stage | code | rejects |
 |---|---|---|
-| shape probe | `axis.py:36-40` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
-| time-axis inference | `axis.py:91-97` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
+| shape probe | `axis.py:33-40` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
+| time-axis inference | `axis.py:88-97` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
 | dynamic ints | `axis.py:258-259`, `:274-284` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
 | final RNN state | `axis.py:285-288` | any consumer of `h_n` / `c_n` except `output` |
 | length check | `axis.py:210-222` `_expected_out_len`, `:225-255` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
@@ -86,7 +86,7 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | unknown ops | `registry.py:947-964` `extract` | unknown module / function / method → "use `register_pointwise()`" |
 | rates / builder | `analysis.py:123-126`; `builder.py:279`, `:284`, `:397`, `:423` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `compute["type"]` |
 
-The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column is what §3.1's script printed:
+The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
 
 | model | line | error | raised at / why |
 |---|---|---|---|
@@ -166,9 +166,17 @@ def register_handler(target, handler) -> None:
 
 ## 3. Worked example
 
-All scripts run from the repo root with `.venv/bin/python` (`warnings.simplefilter("ignore")`; the `model_zoo` import registers every entry). A custom `fx.Tracer` keeps our own module types as leaves — plain `symbolic_trace` would trace *through* them, and their bodies (`sigmoid`, `F.pad`, `F.avg_pool1d`) already stream:
+The snippets below run in order in one Python session (from the repo root). `warnings.simplefilter("ignore")` only keeps the output clean; importing `model_zoo` registers every entry. `trace_with_leaves` uses a custom `fx.Tracer` to keep our own module types as leaves — plain `symbolic_trace` would trace *through* them, and their bodies (`sigmoid`, `F.pad`, `F.avg_pool1d`) already stream. The `register_*` calls of §3.2 and §3.3 change the global tables, for this session only:
 
 ```python
+import warnings; warnings.simplefilter("ignore")
+import torch, torch.nn as nn, torch.nn.functional as F, torch.fx as fx
+from streamization import streamize, UnsupportedOpError, AxisTrackingError
+from streamization.registry import register_pointwise, register_handler, _single_time_input, _const
+from streamization.temporal import TemporalSpec, Kind
+from streamization.runner import verify_equivalence
+from model_zoo import by_name
+
 def trace_with_leaves(model, *leaf_types):
     class T(fx.Tracer):
         def is_leaf_module(self, m, qualname):
@@ -194,7 +202,49 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-Three different detectors fired: a registry handler (`_dim_op`, `registry.py:649`), the `2L` shape probe (`axis.py:40` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:288`). Without the `Linear`, the `Flatten` alone is caught by the length check instead: `AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`.
+Three different detectors fired: a registry handler (`_dim_op`, `registry.py:649`), the `2L` shape probe (`axis.py:40` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:288`). Without the `Linear`, the `Flatten` alone is caught by the length check instead — the first line below checks that; then every one of the zoo's 20 rejected models is streamized and its exception type and failing node printed (the table of §2):
+
+```python
+from model_zoo import Seq, ZOO
+try:
+    streamize(Seq(nn.Flatten(1)), torch.randn(1, 2, 20))
+except AxisTrackingError as err:
+    print(type(err).__name__, err)
+for e in ZOO:
+    if e.expect_error is None:
+        continue
+    try:
+        streamize(e.build(), e.example_input(), time_dim=e.time_dim, batch_dim=e.batch_dim)
+        print(e.name, "streamed?!")
+    except (UnsupportedOpError, AxisTrackingError) as err:
+        print(f"{e.name:30s} {type(err).__name__:18s} {err.node}")
+```
+
+```
+AxisTrackingError node 'body_0': time length 20 -> 40 does not match the layout rule (expected 20)
+bad_softmax_over_time          UnsupportedOpError softmax
+bad_mean_over_time             UnsupportedOpError mean
+bad_global_reduction           UnsupportedOpError max_1
+bad_bidirectional_gru          UnsupportedOpError g
+bad_maxpool_ceil_mode          UnsupportedOpError body_0
+bad_avgpool_count_include_pad  UnsupportedOpError body_0
+bad_linear_interpolation       UnsupportedOpError body_0
+bad_attention                  UnsupportedOpError att
+bad_flatten_time               AxisTrackingError  body_1
+bad_positional_arange          UnsupportedOpError arange
+bad_linear_over_time           AxisTrackingError  body_0
+bad_groupnorm                  UnsupportedOpError body_1
+bad_adaptive_pool              UnsupportedOpError body_0
+bad_strided_time_slice         UnsupportedOpError getitem
+bad_time_prefix_slice          UnsupportedOpError getitem
+bad_batchnorm_training         UnsupportedOpError bn
+bad_cat_along_time             UnsupportedOpError cat
+bad_unknown_op                 UnsupportedOpError cummax
+bad_final_hidden_reuse         UnsupportedOpError transpose
+bad_lstm_cell                  UnsupportedOpError getitem
+```
+
+`Flatten(1)` turns `(1, 2, 20)` into `(1, 40)`: the varying dim the shape runs see has length 40, while the LAYOUT rule expects the output length to equal the input's 20.
 
 ### 3.2 `register_pointwise`: a custom activation
 
@@ -207,7 +257,15 @@ class Swish(nn.Module):
     def forward(self, x):
         return x * torch.sigmoid(self.beta * x)
 
-m = Net().eval()                      # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+class Net(nn.Module):                 # Conv1d(2, 4, 5, padding=2) -> Swish -> MaxPool1d(2)
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(2, 4, 5, padding=2); self.act = Swish(); self.pool = nn.MaxPool1d(2)
+    def forward(self, x):
+        return self.pool(self.act(self.conv(x)))
+
+torch.manual_seed(0)
+m = Net().eval(); x = torch.randn(1, 2, 32)
 gm = trace_with_leaves(m, Swish)
 try:
     streamize(gm, x)
@@ -255,6 +313,36 @@ def causal_avg_handler(pl_override=None):
 
 First unregistered, then with a deliberately wrong handler (`pl = 0`), then the right one, on `Conv1d(2, 4, 3, padding=1) → CausalAvgPool1d(4) → relu`, `x = randn(1, 2, 32)`:
 
+```python
+class Model(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(2, 4, 3, padding=1); self.avg = CausalAvgPool1d(4)
+    def forward(self, x):
+        return torch.relu(self.avg(self.conv(x)))
+
+torch.manual_seed(0)
+m = Model().eval(); x = torch.randn(1, 2, 32)
+gm = trace_with_leaves(m, CausalAvgPool1d)
+try:
+    streamize(gm, x)
+except UnsupportedOpError as e:
+    print("unregistered      :", e)
+register_handler(CausalAvgPool1d, causal_avg_handler(pl_override=0))
+try:
+    streamize(gm, x)
+except AxisTrackingError as e:
+    print("wrong handler     :", type(e).__name__, e)
+register_handler(CausalAvgPool1d, causal_avg_handler())
+res = streamize(gm, x); i = res.analysis.analysis.infos["avg"]; s = i.spec
+print(f"correct handler   : kind = {s.kind.value}  k = {s.k_eff}  s = {s.s}  pl = {s.pl}  pr = {s.pr}  S = {i.S}  a = {i.a}  b = {i.b}")
+print("states            :", [(st.name, st.role, st.init_frames, st.steady_frames) for st in res.state_specs])
+print(f"output rf / lookahead: {res.analysis.receptive_field} / {res.analysis.lookahead}  min_hop = {res.min_hop}")
+print("max abs err over hops (1, 3, 8, 32) =", verify_equivalence(gm, res, x, hops=(1, 3, 8, 32)))
+```
+
+The handler registered second is inserted at the front of `MODULE_TABLE` and overrides the first one (§2):
+
 ```
 unregistered      : node 'avg': unknown module type CausalAvgPool1d; use register_pointwise() if it is pointwise along time
 wrong handler     : AxisTrackingError node 'avg': time length 32 -> 32 does not match the window rule (expected 29)
@@ -292,6 +380,19 @@ A handler can only express the existing kinds. A new temporal behaviour (e.g. `A
 
 Run on `(1, 2, 20)`:
 
+```python
+for label, f in [("x[..., -3:]", lambda x: x[..., -3:]), ("x[..., :-3]", lambda x: x[..., :-3]), ("x[..., 3:]", lambda x: x[..., 3:])]:
+    class M(nn.Module):
+        def forward(self, x):
+            return f(x)
+    try:
+        r = streamize(M(), torch.randn(1, 2, 20))
+        i = r.analysis.analysis.infos["getitem"]
+        print(f"{label:12s} OK   kind={i.spec.kind.value} crop={i.spec.crop} S={i.S} a={i.a} b={i.b} states={[(s.role, s.init_frames) for s in r.state_specs]}")
+    except UnsupportedOpError as e:
+        print(f"{label:12s} UnsupportedOpError: {e}")
+```
+
 ```
 x[..., -3:]  UnsupportedOpError: node 'getitem': x[..., -c:] (suffix of the time axis) is not streamable
 x[..., :-3]  OK   kind=crop_tail crop=3 S=1 a=0 b=0 states=[('hold', 0)]
@@ -314,6 +415,21 @@ class AvgNoPadCount(nn.Module):
         num = F.avg_pool1d(F.pad(x, (1, 1)), 3, 1) * 3    # windowed sum of x (zeros in the padding)
         cnt = F.avg_pool1d(F.pad(ones, (1, 1)), 3, 1) * 3 # number of real frames in each window
         return num / cnt
+
+e = by_name("bad_avgpool_count_include_pad")
+try:
+    streamize(e.build(), e.example_input())
+except UnsupportedOpError as err:
+    print("original:", err)
+torch.manual_seed(0)
+x = torch.randn(1, 2, 20)
+m = AvgNoPadCount()
+ref = nn.AvgPool1d(3, stride=1, padding=1, count_include_pad=False)(x)
+print("offline equal   :", torch.allclose(m(x), ref, atol=1e-6))
+r = streamize(m, x)
+print(f"min_hop = {r.min_hop}  rf = {r.analysis.receptive_field}  lookahead = {r.analysis.lookahead}")
+print("kinds  :", [(n, i.spec.kind.value) for n, i in r.analysis.analysis.infos.items() if i.S is not None and not i.spec.extra.get("placeholder")])
+print("stream max abs err (hops 1, 4, 7) =", verify_equivalence(m, r, x, hops=(1, 4, 7)))
 ```
 
 ```
@@ -332,6 +448,17 @@ The `ones` path is pointwise, so the two branches have identical `S, a, b` and t
 <details><summary>Answer</summary>
 
 `torch.cumsum` is in `_REDUCE_FNS` with dim position 1 (`registry.py:789`), so `_dim_op(1)` normalises the `dim` and compares it with the time axis (`:648-649`):
+
+```python
+for label, f in [("torch.cumsum(x, dim=-1)", lambda x: torch.cumsum(x, dim=-1)), ("torch.cumsum(x, dim=1)", lambda x: torch.cumsum(x, dim=1))]:
+    class M(nn.Module):
+        def forward(self, x):
+            return f(x)
+    try:
+        streamize(M(), torch.randn(1, 2, 20)); print(f"{label:26s} OK")
+    except UnsupportedOpError as e:
+        print(f"{label:26s} UnsupportedOpError: {e}")
+```
 
 ```
 torch.cumsum(x, dim=-1)    UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)
