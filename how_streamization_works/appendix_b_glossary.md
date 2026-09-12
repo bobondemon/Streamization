@@ -36,7 +36,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | `a`, `b` (receptive-field offsets) | Two `Fraction`s per node such that output frame `j` reads net-input frames `[j·S + a, j·S + b]`. `a ≤ 0 ≤ b` for a plain conv stack; `a = −inf` after an RNN. `−a` is Distill's effective padding, `b` is the lookahead. `temporal.py:120-121`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch10 §1.1](ch10_analysis_rf_pass.md) |
 | adapter | A thin `nn.Module` that keeps a pre-trained model's streamable core untouched and moves the utterance-level glue (whole-signal normalisation, `valid_length` padding / trimming, strided resampling, dynamic slices) outside or rewrites it as convolutions. `model_zoo/pretrained_demucs.py`. | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |
 | `AlignmentError` | Raised in `_pass_rf` when the time-bearing inputs of a `SYNC` node have different `S` (Distill Eq. 11 fails). Almost unreachable in practice, because unequal `S` implies unequal lengths and the offline model already fails in `ShapeProp`. `errors.py:27-33`, `analysis.py:123-126`. | [ch04 §1.2](ch04_multipath_alignment.md), [ch07 §2.6](ch07_pipeline_and_data_structures.md) |
-| allclose tolerance | "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 between `torch.cat(outs + [flush])` and the offline output, for any chunking; lengths must match exactly. `runner.py:79-95`, `README.md:225`. | [ch14 §1.3](ch14_runner_and_report.md) |
+| allclose tolerance | "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 between `torch.cat(outs + [flush])` and the offline output, for any chunking; lengths must match exactly. `runner.py:79-95`, `README.md:230`. | [ch14 §1.3](ch14_runner_and_report.md) |
 | anchor `j·S` | The net-input position that output frame `j` of a node corresponds to; the receptive field `[j·S + a, j·S + b]` is expressed relative to it. Consecutive anchors are `S` apart (Distill Eq. 10). | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | `AxisTrackingError` | Raised in stage 1 when the position of the time axis cannot be followed through a node: the model fails at the second length or at batch `B+1`, a dim change is ambiguous, or a per-`Kind` length check (`_expected_out_len`) fails. `errors.py:18-24`, `axis.py`. | [ch08 §1.3](ch08_axis_tracking.md), [ch07 §2.6](ch07_pipeline_and_data_structures.md) |
 
@@ -67,7 +67,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | term | definition | see |
 |---|---|---|
 | effective padding | Distill's `P_0`: how far before the anchor the receptive field starts. In this repo `−a` of the output (`Report.effective_padding`, `None` after an RNN). `report.py:128-134`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
-| effective stride | Distill's `S_0 = Π s_i`; identical to this repo's `S` (`Report.effective_stride`). `report.py:123-127`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
+| effective stride | Distill's `S_0 = Π s_i`; identical to this repo's `S` (`Report.effective_stride`). `report.py:123-126`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
 
 ### F
 
@@ -97,7 +97,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| left / right padding (`pl`, `pr`) | Time-axis padding of a `WINDOW` op. `pl` becomes the FIFO's initial content and shifts `a` by `−pl·S`; `pr` is only ever injected by `flush`. `padding="same"` is split PyTorch's way. `temporal.py:35-36`, `registry.py:222-250`. | [ch06 §1.1](ch06_exact_fifo_semantics.md), [ch09 §2.5](ch09_registry_op_handlers.md) |
+| left / right padding (`pl`, `pr`) | Time-axis padding of a `WINDOW` op. `pl` becomes the FIFO's initial content and shifts `a` by `−pl·S`; `pr` is only ever injected by `flush`. `padding="same"` is split PyTorch's way. `temporal.py:35-36`, `registry.py:235-242` (`_conv_module`). | [ch06 §1.1](ch06_exact_fifo_semantics.md), [ch09 §2.5](ch09_registry_op_handlers.md) |
 | `length_step` | The second sequence length used by axis tracking is `L + length_step` (default `2L`). Models valid only at `L0 + k·P` must pass `length_step=P`; otherwise `axis.py:134-146` searches smooth numbers and warns. | [ch08 §1.2](ch08_axis_tracking.md), [ch16 §1.3](ch16_case_study_demucs_dns48.md) |
 | lookahead | `max(b, 0)`: how many net-input frames *after* the anchor an output frame needs. The first `b` input frames of a stream produce nothing; an exact streamer's latency is `lookahead + hop`. `temporal.py:147-149`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md), [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 
@@ -139,7 +139,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | `S` (cumulative / effective stride) | Net-input frames per output frame, a `Fraction` (`2` after a stride-2 conv, `2/3` after a stride-3 transposed conv). Distill's effective stride. `temporal.py:119`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
 | `ShapeProp` | The `fx.Interpreter` subclass that records every node's output shape and dtype. Stage 1 runs it three times (length `L`, second length, batch `B+1`) through `_Prop`, which names the failing node. `axis.py:26-54`. | [ch02 §1.4](ch02_torch_fx_primer.md), [ch08 §2.1](ch08_axis_tracking.md) |
 | `StateSpec` | One carried state: `name`, `owner`, `role` (`fifo`, `sync`, `tail`, `drop`, `hold`, `h`, `c`), symbolic `shape` with `'B'` / `'T'`, `dtype`, `init_frames` / `init_value` / `init_tensor`, `steady_frames`, `max_frames`, `frame_numel`, and `bytes_steady` / `bytes_max`. `temporal.py:54-104`. | [ch07 §2.3](ch07_pipeline_and_data_structures.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
-| steady state | The regime after warm-up in which, at multiples of `min_hop`, every `N_n(T)` is affine in the call index with slope `hop / S_n`, so every state size and per-call shape is constant. Read off at `T_steady = T_max`. `README.md:114-116`. | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
+| steady state | The regime after warm-up in which, at multiples of `min_hop`, every `N_n(T)` is affine in the call index with slope `hop / S_n`, so every state size and per-call shape is constant. Read off at `T_steady = T_max`. `README.md:119-121`. | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | `StreamizeResult` | What `streamize()` returns: `forward_gm`, `flush_gm`, `state_specs`, `hop`, `min_hop`, `analysis` (the `Report`), `example_batch`, `time_dim`, plus `init_state()` and `runner()`. `temporal.py:152-181`. | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
 | `SYNC` node | A node with two or more *distinct* time-bearing inputs (residual `add`, channel `cat`). Analysis requires equal `S`, takes the union interval `[min a_i, max b_i]`, emits `min_i N_i` frames and inserts delay lines where the counts differ. `registry.py:142-170` `_elementwise`. | [ch04 §1.2](ch04_multipath_alignment.md), [ch12 §1.8](ch12_builder_window_and_sync.md) |
 
@@ -176,7 +176,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| `ZooEntry` | One model-zoo record: `name`, seeded `build()`, `example_input()`, `time_dim`, `tags`, and the knobs `expect_error`, `batch_dim`, `hops`, `length_step`. Created by the `register(...)` decorator. `model_zoo/__init__.py:12-41`. | [ch15 §1.2](ch15_model_zoo_and_tests.md) |
+| `ZooEntry` | One model-zoo record: `name`, seeded `build()`, `example_input()`, `time_dim`, `tags`, and the knobs `expect_error`, `batch_dim`, `hops`, `length_step`. Created by the `register(...)` decorator. `model_zoo/__init__.py:11-21` (`ZooEntry`), `:34-41` (`register`). | [ch15 §1.2](ch15_model_zoo_and_tests.md) |
 
 ## Next
 

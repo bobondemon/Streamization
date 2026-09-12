@@ -36,7 +36,7 @@
 | `a`、`b`（receptive-field offsets，感受野偏移量） | 每個 node 的兩個 `Fraction`，使輸出幀 `j` 讀取網路輸入幀 `[j·S + a, j·S + b]`。純 conv 疊層時 `a ≤ 0 ≤ b`；RNN 之後 `a = −inf`。`−a` 是 Distill 的 effective padding，`b` 是 lookahead。`temporal.py:120-121`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch10 §1.1](ch10_analysis_rf_pass_zh.md) |
 | adapter（轉接模組） | 一層薄薄的 `nn.Module`：保留 pre-trained 模型可串流的核心不動，把 utterance-level 的黏合碼（整段訊號的 normalisation、`valid_length` 的 padding / 裁切、strided 重取樣、動態 slice）移到外面或改寫成 convolution。`model_zoo/pretrained_demucs.py`。 | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
 | `AlignmentError` | `_pass_rf` 發現 `SYNC` node 的帶時間軸輸入有不同的 `S`（Distill 式 11 不成立）時拋出。實務上幾乎碰不到：`S` 不同就代表長度不同，offline 模型早在 `ShapeProp` 就失敗了。`errors.py:27-33`、`analysis.py:123-126`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch07 §2.6](ch07_pipeline_and_data_structures_zh.md) |
-| allclose tolerance（容差） | 「exact」的定義：`torch.cat(outs + [flush])` 與 offline 輸出在 fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對任何切塊方式都成立；長度必須完全相等。`runner.py:79-95`、`README.md:225`。 | [ch14 §1.3](ch14_runner_and_report_zh.md) |
+| allclose tolerance（容差） | 「exact」的定義：`torch.cat(outs + [flush])` 與 offline 輸出在 fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對任何切塊方式都成立；長度必須完全相等。`runner.py:79-95`、`README.md:230`。 | [ch14 §1.3](ch14_runner_and_report_zh.md) |
 | anchor（錨點）`j·S` | node 的輸出幀 `j` 所對應的網路輸入位置；receptive field `[j·S + a, j·S + b]` 就是相對於它表示的。相鄰錨點相距 `S`（Distill 式 10）。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | `AxisTrackingError` | 階段 1 無法追蹤時間軸穿過某個 node 時拋出：模型在第二個長度或 batch `B+1` 下跑不動、變動的維度不唯一、或各 `Kind` 的長度檢查（`_expected_out_len`）失敗。`errors.py:18-24`、`axis.py`。 | [ch08 §1.3](ch08_axis_tracking_zh.md)、[ch07 §2.6](ch07_pipeline_and_data_structures_zh.md) |
 
@@ -67,7 +67,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | effective padding（有效填補） | Distill 的 `P_0`：receptive field 從錨點往前多遠開始。本 repo 中是輸出的 `−a`（`Report.effective_padding`；RNN 之後為 `None`）。`report.py:128-134`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
-| effective stride（有效步幅） | Distill 的 `S_0 = Π s_i`；與本 repo 的 `S` 完全相同（`Report.effective_stride`）。`report.py:123-127`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
+| effective stride（有效步幅） | Distill 的 `S_0 = Π s_i`；與本 repo 的 `S` 完全相同（`Report.effective_stride`）。`report.py:123-126`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
 
 ### F
 
@@ -97,7 +97,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry.py:222-250`。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
+| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry.py:235-242`（`_conv_module`）。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
 | `length_step` | 軸追蹤用的第二個序列長度是 `L + length_step`（預設 `2L`）。只在 `L0 + k·P` 才合法的模型必須傳 `length_step=P`；否則 `axis.py:134-146` 會搜尋 smooth number 並警告。 | [ch08 §1.2](ch08_axis_tracking_zh.md)、[ch16 §1.3](ch16_case_study_demucs_dns48_zh.md) |
 | lookahead（前瞻） | `max(b, 0)`：一個輸出幀需要錨點 *之後* 多少個網路輸入幀。串流的前 `b` 個輸入幀什麼都不吐；exact streamer 的延遲是 `lookahead + hop`。`temporal.py:147-149`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md)、[ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 
@@ -139,7 +139,7 @@
 | `S`（cumulative / effective stride，累積 / 有效步幅） | 每個輸出幀對應的網路輸入幀數，是 `Fraction`（stride-2 conv 之後為 `2`，stride-3 transposed conv 之後為 `2/3`）。即 Distill 的 effective stride。`temporal.py:119`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | `ShapeProp` | 記錄每個 node 輸出 shape 與 dtype 的 `fx.Interpreter` 子類別。階段 1 透過 `_Prop` 跑三次（長度 `L`、第二個長度、batch `B+1`），`_Prop` 會指名失敗的 node。`axis.py:26-54`。 | [ch02 §1.4](ch02_torch_fx_primer_zh.md)、[ch08 §2.1](ch08_axis_tracking_zh.md) |
 | `StateSpec` | 一個攜帶的 state：`name`、`owner`、`role`（`fifo`、`sync`、`tail`、`drop`、`hold`、`h`、`c`）、含 `'B'` / `'T'` 的符號 `shape`、`dtype`、`init_frames` / `init_value` / `init_tensor`、`steady_frames`、`max_frames`、`frame_numel`，以及 `bytes_steady` / `bytes_max`。`temporal.py:54-104`。 | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
-| steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:114-116`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
+| steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:119-121`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | `StreamizeResult` | `streamize()` 的回傳值：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、`analysis`（即 `Report`）、`example_batch`、`time_dim`，加上 `init_state()` 與 `runner()`。`temporal.py:152-181`。 | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
 | `SYNC` node（同步節點） | 有兩個以上 *相異* 帶時間軸輸入的 node（residual `add`、channel 方向的 `cat`）。分析要求 `S` 相等，取聯集區間 `[min a_i, max b_i]`，吐出 `min_i N_i` 幀，並在幀數不同處插入 delay line。`registry.py:142-170` `_elementwise`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
 
@@ -176,7 +176,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| `ZooEntry` | model zoo 的一筆紀錄：`name`、固定 seed 的 `build()`、`example_input()`、`time_dim`、`tags`，以及選項 `expect_error`、`batch_dim`、`hops`、`length_step`。由 `register(...)` 裝飾器建立。`model_zoo/__init__.py:12-41`。 | [ch15 §1.2](ch15_model_zoo_and_tests_zh.md) |
+| `ZooEntry` | model zoo 的一筆紀錄：`name`、固定 seed 的 `build()`、`example_input()`、`time_dim`、`tags`，以及選項 `expect_error`、`batch_dim`、`hops`、`length_step`。由 `register(...)` 裝飾器建立。`model_zoo/__init__.py:11-21`（`ZooEntry`）、`:34-41`（`register`）。 | [ch15 §1.2](ch15_model_zoo_and_tests_zh.md) |
 
 ## 下一頁
 
