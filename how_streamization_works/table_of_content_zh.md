@@ -16,8 +16,8 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 | # | 章節 | 你會學到 | 主要來源 |
 |---|---|---|---|
 | 1 | [總覽：offline 與 streaming](ch01_overview_zh.md) | 什麼是 streamization、10 行 API、六階段 pipeline、如何跑 examples 與 tests | `README.md`、`streamization/__init__.py`、`examples/crnn.py` |
-| 2 | [`torch.fx` 入門（只講本 repo 用到的）](ch02_torch_fx_primer_zh.md) | `symbolic_trace` 與它的限制、`Graph`/`Node`/`GraphModule`、`Interpreter`/`ShapeProp`、原地改圖與建新圖（`node_copy`、`map_arg`、`lint`）、graph 裡的 Python int | `torch.fx`（本 repo 的用法留到第 8、12、14 章） |
-| 3 | [單路徑網路的 receptive field](ch03_receptive_field_single_path_zh.md) | Distill 式 (1)–(10)：kernel/stride/padding、遞迴式與閉式解、區間 `[u0, v0]`、effective stride/padding、中心、dilation；它們如何對應到本 repo 的 `S, a, b` | `analysis.py:_pass_rf`、`report.py` |
+| 2 | [`torch.fx` 入門](ch02_torch_fx_primer_zh.md) | 只講本 repo 用到的部分：`symbolic_trace` 與它的限制、`Graph`/`Node`/`GraphModule`、`Interpreter`/`ShapeProp`、原地改圖與建新圖（`node_copy`、`map_arg`、`lint`）、graph 裡的 Python int | `torch.fx`（本 repo 的用法留到第 8、12–13、14 章） |
+| 3 | [單一路徑網路的 receptive field](ch03_receptive_field_single_path_zh.md) | Distill 式 (1)–(10)：kernel/stride/padding、遞迴式與閉式解、區間 `[u0, v0]`、effective stride/padding、中心、dilation；它們如何對應到本 repo 的 `S, a, b` | `analysis.py:_pass_rf`、`report.py` |
 | 4 | [多路徑網路與分支對齊](ch04_multipath_alignment_zh.md) | Distill 式 (11)–(12)（stride 相等、中心相等）、`rf = 各路徑取最大`；`SYNC` node、`AlignmentError`、delay line、`MISALIGNED` 標記 | `analysis.py`、`registry.py:_elementwise` |
 | 5 | [分數幀率與最小 hop](ch05_fractional_rates_and_min_hop_zh.md) | Distill 沒講的部分：transposed conv、nearest upsample、crop、RNN；`S` 是 `Fraction`；`min_hop = lcm(分子)` | `analysis.py`、`temporal.py` |
 | 6 | [Exact FIFO 語意：lookahead、warm-up、flush、steady state](ch06_exact_fifo_semantics_zh.md) | 以 left padding 當 FIFO 初始內容、吐出幀數 `N(T)`、為何 `flush()` 要逐層注入 right padding、與切塊方式無關、steady state 定理、keeping 與 working buffer | `README.md` "Semantics"、`analysis.py:_pass_counts` |
@@ -29,8 +29,8 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 | 7 | [Pipeline 與資料結構](ch07_pipeline_and_data_structures_zh.md) | `streamize()` 逐步拆解；`Kind`、`TemporalSpec`、`StateSpec`、`NodeInfo`、`StreamizeResult`；三種例外 | `__init__.py`、`temporal.py`、`errors.py` |
 | 8 | [時間軸追蹤](ch08_axis_tracking_zh.md) | 三次 `ShapeProp`（L、2L、B+1）、「唯一隨 L 變的維度」、延後報錯、`length_step` 與 smooth-number 搜尋、各 Kind 的長度檢查、動態長度規則 | `axis.py` |
 | 9 | [Op registry：每個 op 的 handler](ch09_registry_op_handlers_zh.md) | `NodeCtx`；elementwise / layout / window / convT / upsample / RNN / getitem 的 handler；禁止表；`register_pointwise` | `registry.py` |
-| 10 | [分析 pass 1：`S`、`a`、`b` 與最小 hop](ch10_analysis_rf_pass_zh.md) | 每種 `Kind` 的 receptive-field 規則（由第 3–5 章推導）；`T_max` | `analysis.py:_pass_rf`、`analyze` |
-| 11 | [分析 pass 2：幀數模擬與 state 大小](ch11_analysis_counts_and_states_zh.md) | 每種 `Kind` 的 `N(T)` 模擬；state 角色 `fifo / sync / tail / drop / hold / h / c`；init / steady / max 幀數；`_convt_consts` | `analysis.py:_pass_counts` |
+| 10 | [分析 pass 1：`S`、`a`、`b` 與最小 hop](ch10_analysis_rf_pass_zh.md) | `analyze()` 的整體流程（RNN 的 `h0`、pass 1、最小 hop、`T_max`、每次呼叫的幀數）；`_pass_rf` 各 `Kind` 規則的總整理（由第 3–5 章推導） | `analysis.py:_pass_rf`、`analyze` |
+| 11 | [分析 pass 2：幀數模擬與 state 大小](ch11_analysis_counts_and_states_zh.md) | 每種 `Kind` 的 `N(T)` 模擬；state 角色 `fifo / sync / tail / drop / hold / h / c`；init / steady / max 幀數；`_convt_consts`；`StateSpec` 每個欄位的來源（名稱、shape 符號、bytes） | `analysis.py:_pass_counts` |
 | 12 | [Builder I：基礎機制、window 與 sync](ch12_builder_window_and_sync_zh.md) | `_Builder`、`env`、state placeholder、整數節點算術、wrapper module；`emit_window`（forward 與 flush 的差別）、`emit_sync`、`emit_copy`；逐行讀 CRNN 產生的程式碼 | `builder.py` |
 | 13 | [Builder II：RNN、transposed conv、upsample、crop](ch13_builder_rnn_convt_upsample_crop_zh.md) | `emit_rnn`（空 chunk 的 gate 技巧）、`emit_convt`（overlap-add 的 tail / drop / hold、flush）、`emit_upsample`、`emit_crop_*` | `builder.py` |
 | 14 | [Runner 與 report](ch14_runner_and_report_zh.md) | `StreamRunner.feed/flush/run`、`concat_outputs`、`verify_equivalence`；報表欄位、`to_dict`、`effective_*`、用 `fx.Interpreter` 量 working buffer | `runner.py`、`report.py` |

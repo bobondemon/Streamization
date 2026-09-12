@@ -815,4 +815,4 @@ crop_head time_dim=2 out_time_dim=3 crop=5 extra={'rest_index': (slice(None, Non
 
 ## Next
 
-[Chapter 10 — Analysis pass 1: `S`, `a`, `b` and the minimum hop](ch10_analysis_rf_pass.md): the specs of this chapter are consumed next by `_pass_rf`, with one receptive-field rule per `Kind`.
+[Chapter 10 — Analysis pass 1: `S`, `a`, `b` and the minimal hop](ch10_analysis_rf_pass.md): the specs of this chapter are consumed next by `_pass_rf`, with one receptive-field rule per `Kind`.

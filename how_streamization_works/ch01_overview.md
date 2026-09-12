@@ -1,6 +1,6 @@
 # Chapter 1 — Overview: offline vs streaming
 
-[← Table of contents](table_of_content.md) · 中文版：[ch01_overview_zh.md](ch01_overview_zh.md) · Next: [Chapter 2 — `torch.fx` primer](ch02_torch_fx_primer.md)
+[← Table of contents](table_of_content.md) · 中文版：[ch01_overview_zh.md](ch01_overview_zh.md) · Next: [Chapter 2 — A `torch.fx` primer](ch02_torch_fx_primer.md)
 
 ## Goal
 
