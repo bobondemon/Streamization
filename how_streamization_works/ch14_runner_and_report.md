@@ -9,7 +9,7 @@
 * Understand `measure_working_buffer`: an `fx.Interpreter` that records tensor storages and computes peak liveness.
 * Recompute the CRNN keeping buffer (176 / 208 bytes) by hand and decompose the 576-byte working-buffer peak.
 
-Prerequisites: [ch01](ch01_overview.md) (the API), [ch11](ch11_analysis_counts_and_states.md) (`StateSpec`), [ch12](ch12_builder_window_and_sync.md) (`meta["orig"]`, the output tuple).
+Prerequisites: [ch01](ch01_overview.md) (the API), [ch06](ch06_exact_fifo_semantics.md) §1.7 (what the keeping and working buffers are), [ch11](ch11_analysis_counts_and_states.md) (`StateSpec`), [ch12](ch12_builder_window_and_sync.md) (`meta["orig"]`, the output tuple).
 
 ## 1. Concept
 
@@ -105,7 +105,7 @@ def flush(self, last: Optional[torch.Tensor] = None):
 The storage recorder and the liveness loop:
 
 ```python
-# streamization/report.py:25-33
+# streamization/report.py:25-34
 def run_node(self, n):
     out = super().run_node(n)
     leaves, _ = tree_flatten(out)
@@ -186,31 +186,50 @@ s4_gru_h          (1·1·16)          × 4 B =  64
 max: pool FIFO 1 frame → +32           max = 208 B
 ```
 
-`tests/test_report.py:15-25` checks the steady number against reality: after feeding the whole input in hops of 4, `sum(s.numel() * s.element_size() for s in runner.states)` is `176` and the state shapes are `[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]`.
+Measure it with a runner: feed the whole input in hops of 4, then add up the states' bytes.
+
+```python
+run = r.runner()
+for k in range(0, 256, 4):
+    run.feed(x[..., k:k + 4])
+print([tuple(s.shape) for s in run.states], sum(s.numel() * s.element_size() for s in run.states))
+```
+
+```
+[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)] 176
+```
+
+`tests/test_report.py:15-25` does the same check on the zoo's `crnn` model: the actual state bytes must equal `keeping_bytes`.
 
 ### 3.3 The 576-byte working-buffer peak
 
-Reproduce the liveness loop and look at the peak node `c2__stream`:
+Reproduce the steps of `measure_working_buffer` (4 warm-up feeds, the same `n_warmup` that `:50` computes) and list every storage alive at the step of the peak node `c2__stream`, together with the nodes that recorded it:
 
 ```python
 from streamization.report import _LiveTracker
 xs = torch.randn(1, 1, 4); run = r.runner()
 for _ in range(4): run.feed(xs)
 tr = _LiveTracker(r.forward_gm); tr.run(xs, *run.states)
-store = {n.name: st for n, st in tr.records}
-for name in ("c2__stream", "cat_1", "narrow_1", "pad_1", "relu", "s2_add_sync_relu", "s4_gru_h"):
-    print(f"{name:18s} {sorted(nb for _, nb in store[name])}")
+nodes = [n for n, _ in tr.records]; index = {n: i for i, n in enumerate(nodes)}
+last_use = {n: max([index[u] for u in n.users if u in index] + [index[n]]) for n in nodes}
+store = dict(tr.records)
+i = next(k for k, n in enumerate(nodes) if n.name == "c2__stream")
+live = {}
+for m in nodes[: i + 1]:
+    if last_use[m] >= i or m.op == "output":
+        for s in store[m]:
+            live.setdefault(s, []).append(m.name)
+print(sum(nb for _, nb in live), sorted((nb, names) for (_, nb), names in live.items()))
+byname = {n.name: s for n, s in tr.records}
+print([nb for _, nb in byname["s0_c1_fifo"]], byname["pad_1"] == byname["cat_1"], r.analysis.working_bytes, r.analysis.working_peak_node)
 ```
 
 ```
-c2__stream         [64]
-cat_1              [128]
-narrow_1           [32]
-pad_1              [128]
-relu               [64]
-s2_add_sync_relu   [96]
-s4_gru_h           [64]
+576 [(32, ['narrow_1']), (64, ['c2__stream']), (64, ['relu']), (64, ['s4_gru_h']), (96, ['s2_add_sync_relu']), (128, ['cat_1']), (128, ['pad_1'])]
+[32] False 576 c2__stream
 ```
+
+The second line confirms the claims of §1.5: the storage of the placeholder `s0_c1_fifo` is 32 bytes; `pad_1` and `cat_1` are two different storages; and the report's `working_bytes` and peak node match this one.
 
 At `c2__stream` these seven storages are live: the conv output (2 frames × 8 ch × 4 B), `cat_1` (the 4-frame `c2` buffer, still needed for the new state), `narrow_1` (the new `c1` state — a view that keeps the 8-frame `cat` storage of 32 B alive), `pad_1` (a fresh 128 B copy: `F.pad` with `[0, 0]` still allocates), `relu` (needed later by the sync block), the incoming sync state (96 B — a view of last call's 3-frame `cat_2`), and `s4_gru_h`: `64 + 128 + 32 + 128 + 64 + 96 + 64 = 576`. `per_orig` attributes this maximum to `c2` (`live_bytes = 576` in the table), and `tests/test_report.py:28-40` bounds the peak from below by `chunk + keeping + widest intermediate`.
 
@@ -243,6 +262,17 @@ An empty chunk (`0`) and a 143-frame chunk in the same run give the offline resu
 <details><summary>Answer</summary>
 
 The measured total is `352 = 2 × 176`. Every state has a `'B'` entry, and `bytes_steady` substitutes `example_batch = 1` (`temporal.py:76-91`, `analysis.py:345-348`); the report is per example batch, the runner allocates the real batch through `concrete_shape(frames, batch_size)`.
+
+```python
+x2 = torch.randn(2, 1, 256); run = r.runner(batch_size=2)
+for k in range(0, 256, 4):
+    run.feed(x2[..., k:k + 4])
+print(sum(s.numel() * s.element_size() for s in run.states), r.analysis.keeping_bytes)
+```
+
+```
+352 176
+```
 </details>
 
 **E2.** Stream `lstm_returns_state_tuple` (`model_zoo/rnn.py:42-52`, returns `y * 2, (h, c)`) in chunks of 5 and `concat_outputs` the results. What is `result.output_time_dims`, which chunk supplies `h` and `c`, and do they match offline?
@@ -250,6 +280,22 @@ The measured total is `352 = 2 × 176`. Every state has a `'B'` entry, and `byte
 <details><summary>Answer</summary>
 
 `output_time_dims == (1, (None, None))`: `y` is concatenated along dim 1, `h` and `c` are taken from the **last** element of `outs` — the `flush()` output, whose gated states equal those after the last real chunk (`runner.py:73`). `y (1, 30, 4)`, `h (1, 1, 4)`, and `allclose` is `True` for all three; `outs[0][1][0]` (the `h` after chunk 0) is different from the final `h`.
+
+```python
+from model_zoo import by_name
+from streamization.runner import concat_outputs
+e = by_name("lstm_returns_state_tuple"); ml, xl = e.build(), e.example_input()
+rl = streamize(ml, xl, time_dim=e.time_dim)
+print(rl.output_time_dims)
+run = rl.runner(); outs = [run.feed(xl[:, k:k + 5]) for k in range(0, 30, 5)]; outs.append(run.flush())
+y, (h, c) = concat_outputs(rl, outs); yo, (ho, co) = ml(xl)
+print(tuple(y.shape), tuple(h.shape), torch.allclose(y, yo, atol=1e-6), torch.allclose(h, ho, atol=1e-6), torch.allclose(c, co, atol=1e-6), torch.equal(outs[0][1][0], h))
+```
+
+```
+(1, (None, None))
+(1, 30, 4) (1, 1, 4) True True True False
+```
 </details>
 
 **E3.** For the two-conv toy of ch01 (`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`), read `receptive_field`, `effective_stride`, `effective_padding` and `lookahead` from the report and write the input interval of output frame `j` in the google-research form.
@@ -257,6 +303,18 @@ The measured total is `352 = 2 × 176`. Every state has a `'B'` entry, and `byte
 <details><summary>Answer</summary>
 
 `rf = 5`, `S = 1`, `effective_padding = 2`, `lookahead = 2` (`a = −2`, `b = 2`). Output `j` reads `[j·S − padding, j·S − padding + rf − 1] = [j − 2, j + 2]`, the same interval as `[j·S + a, j·S + b]`. The table also shows `working buffer = 124 bytes (peak at node 'cat_1')` and `keeping buffer = 40 bytes`.
+
+```python
+import torch.nn as nn
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(1, 4, 3, padding=1), nn.ReLU(), nn.Conv1d(4, 1, 3, padding=1)).eval()
+rep = streamize(m, torch.randn(1, 1, 12)).analysis
+print(rep.receptive_field, rep.effective_stride, rep.effective_padding, rep.lookahead, rep.keeping_bytes, rep.working_bytes, rep.working_peak_node)
+```
+
+```
+5.0 1 2 2.0 40 124 cat_1
+```
 </details>
 
 **E4.** `_LiveTracker` records 32 bytes for the placeholder `s0_c1_fifo` although the state holds 4 frames of one float (16 bytes). Where do the other 16 bytes come from, and is the peak still a fair measure?

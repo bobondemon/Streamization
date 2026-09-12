@@ -9,7 +9,7 @@
 * 讀懂 `measure_working_buffer`：一個記錄 tensor storage、計算峰值 liveness（存活量）的 `fx.Interpreter`。
 * 手算重現 CRNN 的 keeping buffer（176 / 208 bytes），並拆解 576 bytes 的 working-buffer 峰值。
 
-先備知識：[第 1 章](ch01_overview_zh.md)（API）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（`StateSpec`）、[第 12 章](ch12_builder_window_and_sync_zh.md)（`meta["orig"]`、輸出 tuple）。
+先備知識：[第 1 章](ch01_overview_zh.md)（API）、[第 6 章](ch06_exact_fifo_semantics_zh.md) §1.7（keeping 與 working buffer 的定義）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（`StateSpec`）、[第 12 章](ch12_builder_window_and_sync_zh.md)（`meta["orig"]`、輸出 tuple）。
 
 ## 1. 觀念
 
@@ -105,7 +105,7 @@ def flush(self, last: Optional[torch.Tensor] = None):
 Storage 記錄器與 liveness 迴圈：
 
 ```python
-# streamization/report.py:25-33
+# streamization/report.py:25-34
 def run_node(self, n):
     out = super().run_node(n)
     leaves, _ = tree_flatten(out)
@@ -186,31 +186,50 @@ s4_gru_h          (1·1·16)      × 4 B =  64
 max：pool FIFO 1 幀 → +32           max = 208 B
 ```
 
-`tests/test_report.py:15-25` 用實際狀況檢查 steady 的數字：以 hop 4 餵完整個輸入後，`sum(s.numel() * s.element_size() for s in runner.states)` 是 `176`，state 的 shape 是 `[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]`。
+用 runner 實際量：以 hop 4 餵完整個輸入，再把 state 的 bytes 加總。
+
+```python
+run = r.runner()
+for k in range(0, 256, 4):
+    run.feed(x[..., k:k + 4])
+print([tuple(s.shape) for s in run.states], sum(s.numel() * s.element_size() for s in run.states))
+```
+
+```
+[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)] 176
+```
+
+`tests/test_report.py:15-25` 對 zoo 的 `crnn` 模型做同樣的檢查：實際 state 的 bytes 必須等於 `keeping_bytes`。
 
 ### 3.3 576 bytes 的 working-buffer 峰值
 
-重現 liveness 迴圈，看峰值 node `c2__stream`：
+重現 `measure_working_buffer` 的步驟（暖機 4 次，和 `:50` 算出的 `n_warmup` 相同），列出峰值 node `c2__stream` 那一步存活的每一塊 storage，以及記錄到它的 node：
 
 ```python
 from streamization.report import _LiveTracker
 xs = torch.randn(1, 1, 4); run = r.runner()
 for _ in range(4): run.feed(xs)
 tr = _LiveTracker(r.forward_gm); tr.run(xs, *run.states)
-store = {n.name: st for n, st in tr.records}
-for name in ("c2__stream", "cat_1", "narrow_1", "pad_1", "relu", "s2_add_sync_relu", "s4_gru_h"):
-    print(f"{name:18s} {sorted(nb for _, nb in store[name])}")
+nodes = [n for n, _ in tr.records]; index = {n: i for i, n in enumerate(nodes)}
+last_use = {n: max([index[u] for u in n.users if u in index] + [index[n]]) for n in nodes}
+store = dict(tr.records)
+i = next(k for k, n in enumerate(nodes) if n.name == "c2__stream")
+live = {}
+for m in nodes[: i + 1]:
+    if last_use[m] >= i or m.op == "output":
+        for s in store[m]:
+            live.setdefault(s, []).append(m.name)
+print(sum(nb for _, nb in live), sorted((nb, names) for (_, nb), names in live.items()))
+byname = {n.name: s for n, s in tr.records}
+print([nb for _, nb in byname["s0_c1_fifo"]], byname["pad_1"] == byname["cat_1"], r.analysis.working_bytes, r.analysis.working_peak_node)
 ```
 
 ```
-c2__stream         [64]
-cat_1              [128]
-narrow_1           [32]
-pad_1              [128]
-relu               [64]
-s2_add_sync_relu   [96]
-s4_gru_h           [64]
+576 [(32, ['narrow_1']), (64, ['c2__stream']), (64, ['relu']), (64, ['s4_gru_h']), (96, ['s2_add_sync_relu']), (128, ['cat_1']), (128, ['pad_1'])]
+[32] False 576 c2__stream
 ```
+
+第二行確認 §1.5 的說法：placeholder `s0_c1_fifo` 的 storage 是 32 bytes；`pad_1` 和 `cat_1` 是兩塊不同的 storage；報表的 `working_bytes` 與峰值 node 也和這裡相同。
 
 在 `c2__stream` 這七個 storage 同時存活：conv 輸出（2 幀 × 8 ch × 4 B）、`cat_1`（4 幀的 `c2` buffer，新 state 還需要它）、`narrow_1`（新的 `c1` state — 一個 view，讓 8 幀、32 B 的 `cat` storage 存活）、`pad_1`（一份全新的 128 B 複本：`F.pad` 即使是 `[0, 0]` 也會配置）、`relu`（sync 區塊稍後要用）、進來的 sync state（96 B — 上次呼叫 3 幀 `cat_2` 的 view）、以及 `s4_gru_h`：`64 + 128 + 32 + 128 + 64 + 96 + 64 = 576`。`per_orig` 把這個最大值歸給 `c2`（表格中 `live_bytes = 576`），而 `tests/test_report.py:28-40` 用 `chunk + keeping + 最寬的中間值` 給峰值一個下界。
 
@@ -243,6 +262,17 @@ AssertionError: chunk_sizes must sum to the sequence length
 <details><summary>參考解答</summary>
 
 實測總量是 `352 = 2 × 176`。每個 state 都有 `'B'` 項，而 `bytes_steady` 代入的是 `example_batch = 1`（`temporal.py:76-91`、`analysis.py:345-348`）；報表是以範例 batch 計，runner 則透過 `concrete_shape(frames, batch_size)` 配置真實的 batch。
+
+```python
+x2 = torch.randn(2, 1, 256); run = r.runner(batch_size=2)
+for k in range(0, 256, 4):
+    run.feed(x2[..., k:k + 4])
+print(sum(s.numel() * s.element_size() for s in run.states), r.analysis.keeping_bytes)
+```
+
+```
+352 176
+```
 </details>
 
 **E2.** 以每 5 幀串流 `lstm_returns_state_tuple`（`model_zoo/rnn.py:42-52`，回傳 `y * 2, (h, c)`）並 `concat_outputs`。`result.output_time_dims` 是什麼？`h`、`c` 來自哪個 chunk？和 offline 一致嗎？
@@ -250,6 +280,22 @@ AssertionError: chunk_sizes must sum to the sequence length
 <details><summary>參考解答</summary>
 
 `output_time_dims == (1, (None, None))`：`y` 沿 dim 1 串接，`h` 與 `c` 取 `outs` 的**最後一個**元素 — `flush()` 的輸出，其 gate 過的 state 等於最後一個真實 chunk 之後的值（`runner.py:73`）。`y (1, 30, 4)`、`h (1, 1, 4)`，三者的 `allclose` 都是 `True`；`outs[0][1][0]`（chunk 0 之後的 `h`）與最終 `h` 不同。
+
+```python
+from model_zoo import by_name
+from streamization.runner import concat_outputs
+e = by_name("lstm_returns_state_tuple"); ml, xl = e.build(), e.example_input()
+rl = streamize(ml, xl, time_dim=e.time_dim)
+print(rl.output_time_dims)
+run = rl.runner(); outs = [run.feed(xl[:, k:k + 5]) for k in range(0, 30, 5)]; outs.append(run.flush())
+y, (h, c) = concat_outputs(rl, outs); yo, (ho, co) = ml(xl)
+print(tuple(y.shape), tuple(h.shape), torch.allclose(y, yo, atol=1e-6), torch.allclose(h, ho, atol=1e-6), torch.allclose(c, co, atol=1e-6), torch.equal(outs[0][1][0], h))
+```
+
+```
+(1, (None, None))
+(1, 30, 4) (1, 1, 4) True True True False
+```
 </details>
 
 **E3.** 對第 1 章的兩層 conv 小模型（`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`），從報表讀出 `receptive_field`、`effective_stride`、`effective_padding`、`lookahead`，並用 google-research 的形式寫出輸出幀 `j` 的輸入區間。
@@ -257,6 +303,18 @@ AssertionError: chunk_sizes must sum to the sequence length
 <details><summary>參考解答</summary>
 
 `rf = 5`、`S = 1`、`effective_padding = 2`、`lookahead = 2`（`a = −2`、`b = 2`）。輸出 `j` 讀 `[j·S − padding, j·S − padding + rf − 1] = [j − 2, j + 2]`，與 `[j·S + a, j·S + b]` 是同一個區間。表格另外顯示 `working buffer = 124 bytes (peak at node 'cat_1')` 與 `keeping buffer = 40 bytes`。
+
+```python
+import torch.nn as nn
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(1, 4, 3, padding=1), nn.ReLU(), nn.Conv1d(4, 1, 3, padding=1)).eval()
+rep = streamize(m, torch.randn(1, 1, 12)).analysis
+print(rep.receptive_field, rep.effective_stride, rep.effective_padding, rep.lookahead, rep.keeping_bytes, rep.working_bytes, rep.working_peak_node)
+```
+
+```
+5.0 1 2 2.0 40 124 cat_1
+```
 </details>
 
 **E4.** `_LiveTracker` 對 placeholder `s0_c1_fifo` 記到 32 bytes，但這個 state 只有 4 幀、每幀一個 float（16 bytes）。另外 16 bytes 從哪來？峰值仍然是公平的量測嗎？
