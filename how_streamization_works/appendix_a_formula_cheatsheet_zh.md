@@ -66,17 +66,17 @@
 
 每過一層 window 的結果：`rf' = rf + (k_eff − 1)·S`（式 2 一次加一項）、`−a' = −a + pl·S`（式 9 正向讀）。
 
-## A.4 Offline 輸出長度規則（`_expected_out_len`，`streamization/axis.py:212-224`）
+## A.4 Offline 輸出長度規則（`_expected_out_len`，`streamization/axis.py:210-222`）
 
 階段 1 用它在兩個序列長度下，核對每個 handler 的 `TemporalSpec` 與追蹤到的 shape 是否一致。
 
 | `Kind` | 輸入 `L` 幀時的 `L_out` | 程式碼 | 章節 |
 |---|---|---|---|
-| `POINTWISE`、`LAYOUT`、`RNN`、`SYNC` | `L` | `axis.py:214-215` | [ch08 §1.3](ch08_axis_tracking_zh.md) |
-| `WINDOW` | `(L + pl + pr − k_eff) // s + 1` | `axis.py:216-217` | [ch08 §1.3](ch08_axis_tracking_zh.md) |
-| `CONVT` | `(L − 1)·s − 2p + k_eff + op` | `axis.py:218-219` | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md) |
-| `UPSAMPLE` | `L·f` | `axis.py:220-221` | [ch05 §1.3](ch05_fractional_rates_and_min_hop_zh.md) |
-| `CROP_HEAD`、`CROP_TAIL` | `L − c` | `axis.py:222-223` | [ch05 §1.4](ch05_fractional_rates_and_min_hop_zh.md) |
+| `POINTWISE`、`LAYOUT`、`RNN`、`SYNC` | `L` | `axis.py:212-213` | [ch08 §1.3](ch08_axis_tracking_zh.md) |
+| `WINDOW` | `(L + pl + pr − k_eff) // s + 1` | `axis.py:214-215` | [ch08 §1.3](ch08_axis_tracking_zh.md) |
+| `CONVT` | `(L − 1)·s − 2p + k_eff + op` | `axis.py:216-217` | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md) |
+| `UPSAMPLE` | `L·f` | `axis.py:218-219` | [ch05 §1.3](ch05_fractional_rates_and_min_hop_zh.md) |
+| `CROP_HEAD`、`CROP_TAIL` | `L − c` | `axis.py:220-221` | [ch05 §1.4](ch05_fractional_rates_and_min_hop_zh.md) |
 
 ## A.5 吐出幀數 `N(T)` 與 state 大小（`_pass_counts`，`streamization/analysis.py:189-271`）
 

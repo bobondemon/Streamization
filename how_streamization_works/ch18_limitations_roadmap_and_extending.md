@@ -50,7 +50,7 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 1. **"Exact" is `allclose`, not bit-exact.** The streaming graph calls the *same* kernels (`_StreamConv`, `_StreamPool`, ch12) but on different tensor lengths per chunk, and PyTorch may pick a different algorithm (blocking / vectorisation) per length, so results can differ at the 1e-7 level. §3.3 shows `5.96e-08`.
 2. **Shapes vary during warm-up.** The FIFO starts with `pl` frames (ch06); until `N(T)` becomes affine the per-call output lengths change. After warm-up *and* with hops that are multiples of `min_hop`, every tensor length is constant — that is what the roadmap's static graph exploits.
-3. **One time-bearing input.** `run_shape_props` extends only `args[0]` along time (`axis.py:140`), and `analyze` takes `input_name` as the single placeholder with `extra["placeholder"]` (`analysis.py:292`).
+3. **One time-bearing input.** `run_shape_props` extends only `args[0]` along time (`axis.py:138`), and `analyze` takes `input_name` as the single placeholder with `extra["placeholder"]` (`analysis.py:292`).
 4. **Interval bounds are a superset on fractional paths.** `_pass_rf` propagates `[a, b]` as an interval (`analysis.py:132-149`). Along integer strides every frame in the interval is really used (ch17's autograd test), but after a `ConvTranspose` or `Upsample` different output phases use different subsets of the interval, and the union is reported.
 
 ### 1.3 Roadmap: what each item would take in this code base (`README.md:230-238`)
@@ -68,11 +68,11 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 
 | stage | code | rejects |
 |---|---|---|
-| shape probe | `axis.py:38-42` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
-| time-axis inference | `axis.py:93-99` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
-| dynamic ints | `axis.py:260-261`, `:276-286` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
-| final RNN state | `axis.py:287-290` | any consumer of `h_n` / `c_n` except `output` |
-| length check | `axis.py:212-224` `_expected_out_len`, `:227-257` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
+| shape probe | `axis.py:36-40` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
+| time-axis inference | `axis.py:91-97` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
+| dynamic ints | `axis.py:258-259`, `:274-284` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
+| final RNN state | `axis.py:285-288` | any consumer of `h_n` / `c_n` except `output` |
+| length check | `axis.py:210-222` `_expected_out_len`, `:225-255` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
 | forbidden tables | `registry.py:799-813` `_FORBIDDEN_FNS`, `:814-819` `_FORBIDDEN_METHODS`, `:820-835` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad, Embedding … |
 | ops with `dim` | `registry.py:787-798` tables → `_dim_op` `:627-651` | reductions / softmax / flip / roll / cumsum / cat / stack along time; `dim=None` reductions |
 | conv | `registry.py:230-231`, `:239-240`, `:260`, `:265`, `:274-275` | `padding_mode != 'zeros'`, `'same'` with stride, weight on the time axis |
@@ -139,7 +139,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:276-286`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry.py:510`, `:514`) may only be consumed by `output` (`axis.py:287-290`).
+The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry.py:510`, `:514`) may only be consumed by `output` (`axis.py:285-288`).
 
 The two extension points. Both insert module types at the *front* of `MODULE_TABLE`, so a registered subclass beats the built-in (or forbidden) entry for its parent class:
 
@@ -194,7 +194,7 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-Three different detectors fired: a registry handler (`_dim_op`, `registry.py:649`), the `2L` shape probe (`axis.py:42` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:290`). Without the `Linear`, the `Flatten` alone is caught by the length check instead: `AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`.
+Three different detectors fired: a registry handler (`_dim_op`, `registry.py:649`), the `2L` shape probe (`axis.py:40` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:288`). Without the `Linear`, the `Flatten` alone is caught by the length check instead: `AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`.
 
 ### 3.2 `register_pointwise`: a custom activation
 
@@ -264,7 +264,7 @@ output rf / lookahead: 6.0 / 1.0  min_hop = 1
 max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 ```
 
-* The wrong handler is caught by `_check` (`axis.py:252-257`): with `pl = 0` the WINDOW rule predicts `(32 − 4)//1 + 1 = 29` output frames, but the module produced 32. The length probes are your safety net when writing handlers.
+* The wrong handler is caught by `_check` (`axis.py:250-255`): with `pl = 0` the WINDOW rule predicts `(32 − 4)//1 + 1 = 29` output frames, but the module produced 32. The length probes are your safety net when writing handlers.
 * With `pl = 3`: `S = 1`, `a = −1 − 3 = −4`, `b = 1 + (4 − 1 − 3) = 1` (ch10's WINDOW rule applied to the conv's `a = −1, b = 1`); `rf = 6`, lookahead stays 1 — a causal op adds context, not latency.
 * The FIFO of `avg` is initialised with `pl = 3` zero frames (ch06) and holds 3 in steady state — exactly the `F.pad(x, (3, 0))` of the offline module, now spread across calls.
 * The error is `5.96e-08`, not 0: `avg_pool1d` on chunk lengths 1/3/8/32 picks different kernels (§1.2, note 1).
@@ -277,7 +277,7 @@ A handler can only express the existing kinds. A new temporal behaviour (e.g. `A
 
 1. `temporal.py:14-24` — add the `Kind` member; add any new fields to `TemporalSpec` (`:27-46`).
 2. `registry.py` — a handler returning the spec; register it in `MODULE_TABLE` / `FUNCTION_TABLE` (`:893-907`) or via `register_handler`.
-3. `axis.py:212-224` `_expected_out_len` — the `L → L'` rule, so `_check` validates your handler.
+3. `axis.py:210-222` `_expected_out_len` — the `L → L'` rule, so `_check` validates your handler.
 4. `analysis.py:108-153` `_pass_rf` — the `S, a, b` update (`a = −inf` for recurrent kinds).
 5. `analysis.py:189-271` `_pass_counts` — `N(T)` and every carried state as a `StateSpec` (role name, initial frames, `frames` array for steady / max sizes).
 6. `builder.py:249-279` `_emit` dispatch + an `emit_*` method for forward *and* flush (`self.final`), writing `self.state_out[...]` for every state you declared.

@@ -58,7 +58,7 @@ State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels
 | per-node time behaviour | `temporal.py:27-51` `TemporalSpec` | filled by the handlers in `registry.py` (chapter 9) |
 | `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`; used by `analysis.py:218` and `builder.py:367` |
 | carried tensors | `temporal.py:54-104` `StateSpec` | built by `analysis.py:181-186` `_mk_state` |
-| per-node record | `temporal.py:107-149` `NodeInfo` | created at `axis.py:302-304` |
+| per-node record | `temporal.py:107-149` `NodeInfo` | created at `axis.py:300-302` |
 | result | `temporal.py:152-181` `StreamizeResult` | `init_state`, `runner` |
 | extra attributes of the result | `__init__.py:37-40` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
 | exceptions | `streamization/errors.py:5-33` | base + 3 subclasses, all carry `(node, reason)` |
@@ -141,15 +141,15 @@ Field by field:
 
 | key | set at | read at | meaning |
 |---|---|---|---|
-| `placeholder` | `registry.py:942` | `axis.py:238`, `analysis.py:113, 194, 292` | this is the graph input; `S = 1, a = b = 0` |
-| `output` | `registry.py:743` | `axis.py:232`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
-| `outputs` | `registry.py:485` (RNN) | `registry.py:59, 503`, `axis.py:234, 288`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
-| `final_state_outputs`, `final_state` | `registry.py:486, 510, 514` | `axis.py:289` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
-| `dyn_time` | `registry.py:521, 523, 605, 613, 884` | `axis.py:279`, `registry.py:522, 612` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
+| `placeholder` | `registry.py:942` | `axis.py:236`, `analysis.py:113, 194, 292` | this is the graph input; `S = 1, a = b = 0` |
+| `output` | `registry.py:743` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
+| `outputs` | `registry.py:485` (RNN) | `registry.py:59, 503`, `axis.py:232, 286`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
+| `final_state_outputs`, `final_state` | `registry.py:486, 510, 514` | `axis.py:287` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
+| `dyn_time` | `registry.py:521, 523, 605, 613, 884` | `axis.py:277`, `registry.py:522, 612` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
 | `shape_of`, `rank` | `registry.py:590, 604` | `registry.py:518-520` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
 | `rewrite_time_size` | `registry.py:618` (`view` / `reshape`) | `builder.py:308` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
 | `rest_index` | `registry.py:575, 579` | `builder.py:571` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
-| `runs` | `axis.py:299` | `registry.py:67`, `analysis.py:253` | the shapes this node had in chapter 8's three `ShapeProp` runs |
+| `runs` | `axis.py:297` | `registry.py:67`, `analysis.py:253` | the shapes this node had in chapter 8's three `ShapeProp` runs |
 | `time_inputs` | `registry.py:169, 684` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
 | `k`, `d` | `registry.py:217-218, 384-385` | (report / debugging) | the raw kernel size and dilation |
 | `h0`, `h0_value` | `registry.py:487`, `analysis.py:300` | `analysis.py:275-281, 298` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
@@ -285,8 +285,8 @@ The three subclasses of `StreamizationError` all carry `(node, reason)`, formatt
 
 | exception | meaning | raised at |
 |---|---|---|
-| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:286, 290` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:279, 284, 397, 423, 430` (mostly defensive) |
-| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:42` (the model fails at the second length or at batch + 1), `:94, 99` (rank changes / several dims vary at once), `:230, 237, 257` (the `_check` consistency checks), `registry.py:150, 155, 179, 570, 680` (time axis lost); `axis.py:182` re-raises it |
+| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:279, 284, 397, 423, 430` (mostly defensive) |
+| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:40` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry.py:150, 155, 179, 570, 680` (time axis lost); `axis.py:180` re-raises it |
 | `AlignmentError` | the inputs of a multi-input node have different `S` (chapter 4) | only `analysis.py:126` |
 
 ## 3. Worked example: the CRNN's data structures
@@ -435,7 +435,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>Answer</summary>
 
-Stage 1, `axis.py`'s `_check`, line 257. `x.flatten(1)` maps `(1, 2, 20)` to `(1, 40)` and `(1, 2, 40)` to `(1, 80)`: only one dim changes with the length, so the step that finds the time axis happily takes dim 1 as "time" and no several-dims-vary error occurs. The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:214-215`) is output length = input length; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers these checks in detail.
+Stage 1, `axis.py`'s `_check`, line 255. `x.flatten(1)` maps `(1, 2, 20)` to `(1, 40)` and `(1, 2, 40)` to `(1, 80)`: only one dim changes with the length, so the step that finds the time axis happily takes dim 1 as "time" and no several-dims-vary error occurs. The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:212-213`) is output length = input length; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers these checks in detail.
 </details>
 
 ## Next

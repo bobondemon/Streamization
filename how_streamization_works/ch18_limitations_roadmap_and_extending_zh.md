@@ -50,7 +50,7 @@
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`_StreamConv`、`_StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
-3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:140`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:292`）。
+3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:138`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:292`）。
 4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
 ### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:230-238`）
@@ -68,11 +68,11 @@
 
 | 階段 | 程式碼 | 拒絕什麼 |
 |---|---|---|
-| shape 探測 | `axis.py:38-42` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
-| 時間軸推斷 | `axis.py:93-99` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
-| 動態整數 | `axis.py:260-261`、`:276-286` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
-| RNN 最終 state | `axis.py:287-290` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
-| 長度檢查 | `axis.py:212-224` `_expected_out_len`、`:227-257` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
+| shape 探測 | `axis.py:36-40` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
+| 時間軸推斷 | `axis.py:91-97` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
+| 動態整數 | `axis.py:258-259`、`:274-284` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
+| RNN 最終 state | `axis.py:285-288` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
+| 長度檢查 | `axis.py:210-222` `_expected_out_len`、`:225-255` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
 | 禁止表 | `registry.py:799-813` `_FORBIDDEN_FNS`、`:814-819` `_FORBIDDEN_METHODS`、`:820-835` `_FORBIDDEN_MODULES` | attention、adaptive pool、fft/stft、sort/topk、split/chunk、`*Cell`、reflect/replicate/circular pad、Embedding … |
 | 帶 `dim` 的 op | `registry.py:787-798` 表 → `_dim_op` `:627-651` | 沿時間的 reduction / softmax / flip / roll / cumsum / cat / stack；`dim=None` 的 reduction |
 | conv | `registry.py:230-231`、`:239-240`、`:260`、`:265`、`:274-275` | `padding_mode != 'zeros'`、帶 stride 的 `'same'`、時間軸在 weight 上 |
@@ -139,7 +139,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:276-286`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry.py:510`、`:514`）只能被 `output` 消費（`axis.py:287-290`）。
+`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:274-284`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry.py:510`、`:514`）只能被 `output` 消費（`axis.py:285-288`）。
 
 兩個擴充點。兩者都把 module type 插在 `MODULE_TABLE` 的 *最前面*，所以註冊的子類別會贏過其父類別的內建（或禁止）項目：
 
@@ -194,7 +194,7 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry.py:649`）、`2L` shape 探測（`axis.py:42` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:290`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下：`AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`。
+三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry.py:649`）、`2L` shape 探測（`axis.py:40` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:288`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下：`AxisTrackingError node 'body_0': time length 20 -> 80 does not match the layout rule (expected 20)`。
 
 ### 3.2 `register_pointwise`：自訂 activation
 
@@ -264,7 +264,7 @@ output rf / lookahead: 6.0 / 1.0  min_hop = 1
 max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 ```
 
-* 寫錯的 handler 被 `_check`（`axis.py:252-257`）攔下：`pl = 0` 時 WINDOW 規則預測 `(32 − 4)//1 + 1 = 29` 個輸出幀，module 卻產生 32 個。長度探測是你寫 handler 時的安全網。
+* 寫錯的 handler 被 `_check`（`axis.py:250-255`）攔下：`pl = 0` 時 WINDOW 規則預測 `(32 − 4)//1 + 1 = 29` 個輸出幀，module 卻產生 32 個。長度探測是你寫 handler 時的安全網。
 * `pl = 3` 時：`S = 1`、`a = −1 − 3 = −4`、`b = 1 + (4 − 1 − 3) = 1`（第 10 章的 WINDOW 規則套在 conv 的 `a = −1, b = 1` 上）；`rf = 6`，lookahead 維持 1 —— 因果 op 增加 context，不增加延遲。
 * `avg` 的 FIFO 以 `pl = 3` 個零幀初始化（第 6 章），steady state 保留 3 幀 —— 正是 offline module 的 `F.pad(x, (3, 0))`，只是分散到各次呼叫。
 * 誤差是 `5.96e-08` 而非 0：`avg_pool1d` 在 chunk 長度 1/3/8/32 上挑到不同 kernel（§1.2 第 1 點）。
@@ -277,7 +277,7 @@ Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cac
 
 1. `temporal.py:14-24` —— 新增 `Kind` 成員；在 `TemporalSpec`（`:27-46`）加上需要的新欄位。
 2. `registry.py` —— 回傳該 spec 的 handler；註冊到 `MODULE_TABLE` / `FUNCTION_TABLE`（`:893-907`）或用 `register_handler`。
-3. `axis.py:212-224` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
+3. `axis.py:210-222` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
 4. `analysis.py:108-153` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
 5. `analysis.py:189-271` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算 steady / max 大小的 `frames` 陣列）。
 6. `builder.py:249-279` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。

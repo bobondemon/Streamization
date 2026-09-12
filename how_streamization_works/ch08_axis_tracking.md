@@ -65,7 +65,7 @@ In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *
 ### 2.1 `_Prop`: a `ShapeProp` that blames the right node
 
 ```python
-# streamization/axis.py:35-42
+# streamization/axis.py:33-40
 def run_node(self, n):
     try:
         result = fx.Interpreter.run_node(self, n)
@@ -81,7 +81,7 @@ Chapter 2's exercise E4 explains why `run_node` is rewritten: the stock `ShapePr
 ### 2.2 The rule itself
 
 ```python
-# streamization/axis.py:90-100
+# streamization/axis.py:88-98
 def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
     if not (_is_shape(s0) and _is_shape(s1)):
         return None
@@ -100,7 +100,7 @@ def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
 ### 2.3 The three runs
 
 ```python
-# streamization/axis.py:131-148
+# streamization/axis.py:129-146
 _Prop(gm, "example input is run").propagate(*args)
 r0 = collect()
 L = x.shape[t]
@@ -128,7 +128,7 @@ The batch run (`:150-157`) is optional: if it fails, a warning says "batch axis 
 ### 2.4 The consistency check
 
 ```python
-# streamization/axis.py:212-224
+# streamization/axis.py:210-222
 def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     k = spec.kind
     if k in (Kind.POINTWISE, Kind.LAYOUT, Kind.RNN, Kind.SYNC):
@@ -147,7 +147,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
 These are the offline output-length formulas of chapter 3 (conv) and chapter 5 (transposed conv, upsample, crop). `_check` first handles a few special cases: a `CONST` whose output nevertheless varies with the length (`:229-230`, e.g. an `arange` over a dynamic length), a non-`CONST` whose time axis became `None` (`:236-237`, "time axis lost"), and placeholders, `output` nodes and tuple outputs (skipped). It then picks a reference input (`:241-249`: the first input node whose time dim equals `spec.time_dim`) and compares once for each of the base and longer runs:
 
 ```python
-# streamization/axis.py:252-257
+# streamization/axis.py:250-255
 for run in ("base", "longer"):
     Lin = ctx.in_shape(ref, run)[spec.time_dim]
     Lout = getattr(ctx.runs, run)[spec.out_time_dim]
@@ -163,7 +163,7 @@ for run in ("base", "longer"):
 `classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`:277-290`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
 
 ```python
-# streamization/axis.py:291-300
+# streamization/axis.py:289-298
 try:
     spec = registry.extract(ctx)
 except AxisTrackingError:
@@ -351,7 +351,7 @@ The test file `tests/test_axis.py` covers every rule of this chapter: layout cha
 
 ## 4. Exercises
 
-**E1.** Input `(2, 3, 20)`, `forward = x.transpose(0, 2)`. Predict `infos["transpose"].out_time_dim` and `.batch_dim`, then check (`tests/test_axis.py:126-132`).
+**E1.** Input `(2, 3, 20)`, `forward = x.transpose(0, 2)`. Predict `infos["transpose"].out_time_dim` and `.batch_dim`, then check (`tests/test_axis.py:124-130`).
 
 <details><summary>Answer</summary>
 

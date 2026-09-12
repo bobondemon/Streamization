@@ -65,7 +65,7 @@
 ### 2.1 `_Prop`：會怪對 node 的 `ShapeProp`
 
 ```python
-# streamization/axis.py:35-42
+# streamization/axis.py:33-40
 def run_node(self, n):
     try:
         result = fx.Interpreter.run_node(self, n)
@@ -81,7 +81,7 @@ def run_node(self, n):
 ### 2.2 規則本身
 
 ```python
-# streamization/axis.py:90-100
+# streamization/axis.py:88-98
 def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
     if not (_is_shape(s0) and _is_shape(s1)):
         return None
@@ -100,7 +100,7 @@ def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
 ### 2.3 三次 run
 
 ```python
-# streamization/axis.py:131-148
+# streamization/axis.py:129-146
 _Prop(gm, "example input is run").propagate(*args)
 r0 = collect()
 L = x.shape[t]
@@ -128,7 +128,7 @@ batch run（`:150-157`）是可選的：若失敗，警告會說「batch axis tr
 ### 2.4 一致性檢查
 
 ```python
-# streamization/axis.py:212-224
+# streamization/axis.py:210-222
 def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     k = spec.kind
     if k in (Kind.POINTWISE, Kind.LAYOUT, Kind.RNN, Kind.SYNC):
@@ -147,7 +147,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
 這些就是第 3 章（conv）、第 5 章（transposed conv、upsample、crop）的 offline 輸出長度公式。`_check` 先處理幾種特例：輸出竟然隨長度改變的 `CONST`（`:229-230`，例如對動態長度做 `arange`）、時間軸變成 `None` 的非 `CONST`（`:236-237`，「time axis lost」），以及 placeholder、`output` node、tuple 輸出（直接略過）。然後找參考輸入（`:241-249`：第一個時間維等於 `spec.time_dim` 的輸入 node），對 base 與 longer 兩次 run 各比對一次：
 
 ```python
-# streamization/axis.py:252-257
+# streamization/axis.py:250-255
 for run in ("base", "longer"):
     Lin = ctx.in_shape(ref, run)[spec.time_dim]
     Lout = getattr(ctx.runs, run)[spec.out_time_dim]
@@ -163,7 +163,7 @@ for run in ("base", "longer"):
 `classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`:277-290`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
 
 ```python
-# streamization/axis.py:291-300
+# streamization/axis.py:289-298
 try:
     spec = registry.extract(ctx)
 except AxisTrackingError:
@@ -351,7 +351,7 @@ UnsupportedOpError node 'mul': uses the dynamic time length from 'size' (only vi
 
 ## 4. 練習
 
-**E1.** 輸入 `(2, 3, 20)`，`forward = x.transpose(0, 2)`。預測 `infos["transpose"].out_time_dim` 與 `.batch_dim`，再驗證（`tests/test_axis.py:126-132`）。
+**E1.** 輸入 `(2, 3, 20)`，`forward = x.transpose(0, 2)`。預測 `infos["transpose"].out_time_dim` 與 `.batch_dim`，再驗證（`tests/test_axis.py:124-130`）。
 
 <details><summary>參考解答</summary>
 
