@@ -117,7 +117,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 |---|---|---|
 | `N(T)` | Frames a node has emitted after the network has seen `T` net-input frames; simulated by `_pass_counts` as a NumPy vector over `T = 0 .. T_max`. For a chain of windows `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`. `analysis.py:189-271`. | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.1](ch11_analysis_counts_and_states.md) |
 | net-input frames | Frames of the network input (the placeholder). All of `S`, `a`, `b`, `hop`, `T`, `rf` and `lookahead` are measured in this unit. | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:256, 288`. | [ch02 §1.3](ch02_torch_fx_primer.md), [ch12 §1.4](ch12_builder_window_and_sync.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:256, 288`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.4](ch12_builder_window_and_sync.md) |
 | `NodeInfo` | Per-node analysis record: `time_dim`, `shape`, `dtype`, `spec`, `batch_dim`, `S`, `a`, `b`, `counts` (`N(T)`), per-call frames, `needs_sync`, `sync_surplus`, `states`, plus the properties `rate`, `rf`, `lookahead`. `temporal.py:107-149`. | [ch07 §2.4](ch07_pipeline_and_data_structures.md) |
 
 ### P
@@ -125,7 +125,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | term | definition | see |
 |---|---|---|
 | pad value (`−inf`) | The value of the FIFO's initial left-padding frames: `0` for convs / average pools / `F.pad`, `−inf` for max-pooling (a zero would be a wrong maximum for negative inputs). `temporal.py:37`. | [ch06 §1.1](ch06_exact_fifo_semantics.md) |
-| placeholder | The `fx` node of the network input (`op == "placeholder"`); the root of the analysis with `S = 1`, `a = b = 0`, `N(T) = T`. The streaming graphs add one placeholder per state after it. `analysis.py:113-115, 194-196`. | [ch02 §1.1](ch02_torch_fx_primer.md), [ch10 §1.2](ch10_analysis_rf_pass.md) |
+| placeholder | The `fx` node of the network input (`op == "placeholder"`); the root of the analysis with `S = 1`, `a = b = 0`, `N(T) = T`. The streaming graphs add one placeholder per state after it. `analysis.py:113-115, 194-196`. | [ch02 §1.2](ch02_torch_fx_primer.md), [ch10 §1.2](ch10_analysis_rf_pass.md) |
 
 ### R
 
@@ -140,7 +140,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | term | definition | see |
 |---|---|---|
 | `S` (cumulative / effective stride) | Net-input frames per output frame, a `Fraction` (`2` after a stride-2 conv, `2/3` after a stride-3 transposed conv). Distill's effective stride. `temporal.py:119`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
-| `ShapeProp` | The `fx.Interpreter` subclass that records every node's output shape and dtype. Stage 1 runs it three times (length `L`, second length, batch `B+1`) through `_Prop`, which names the failing node. `axis.py:28-56`. | [ch02 §1.2](ch02_torch_fx_primer.md), [ch08 §2.1](ch08_axis_tracking.md) |
+| `ShapeProp` | The `fx.Interpreter` subclass that records every node's output shape and dtype. Stage 1 runs it three times (length `L`, second length, batch `B+1`) through `_Prop`, which names the failing node. `axis.py:28-56`. | [ch02 §1.4](ch02_torch_fx_primer.md), [ch08 §2.1](ch08_axis_tracking.md) |
 | `StateSpec` | One carried state: `name`, `owner`, `role` (`fifo`, `sync`, `tail`, `drop`, `hold`, `h`, `c`), symbolic `shape` with `'B'` / `'T'`, `dtype`, `init_frames` / `init_value` / `init_tensor`, `steady_frames`, `max_frames`, `frame_numel`, and `bytes_steady` / `bytes_max`. `temporal.py:54-104`. | [ch07 §2.3](ch07_pipeline_and_data_structures.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | steady state | The regime after warm-up in which, at multiples of `min_hop`, every `N_n(T)` is affine in the call index with slope `hop / S_n`, so every state size and per-call shape is constant. Read off at `T_steady = T_max`. `README.md:114-116`. | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | `StreamizeResult` | What `streamize()` returns: `forward_gm`, `flush_gm`, `state_specs`, `hop`, `min_hop`, `analysis` (the `Report`), `example_batch`, `time_dim`, plus `init_state()` and `runner()`. `temporal.py:152-181`. | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |

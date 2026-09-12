@@ -116,7 +116,7 @@
 |---|---|---|
 | `N(T)` | 網路看過 `T` 個網路輸入幀後，某個 node 已吐出的幀數；由 `_pass_counts` 以 NumPy 向量在 `T = 0 .. T_max` 上模擬。window 鏈的封閉式為 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`。`analysis.py:189-271`。 | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.1](ch11_analysis_counts_and_states_zh.md) |
 | net-input frames（網路輸入幀） | 網路輸入（placeholder）的幀。`S`、`a`、`b`、`hop`、`T`、`rf`、`lookahead` 全都以這個單位計量。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:256, 288`。 | [ch02 §1.3](ch02_torch_fx_primer_zh.md)、[ch12 §1.4](ch12_builder_window_and_sync_zh.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:256, 288`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.4](ch12_builder_window_and_sync_zh.md) |
 | `NodeInfo` | 逐 node 的分析紀錄：`time_dim`、`shape`、`dtype`、`spec`、`batch_dim`、`S`、`a`、`b`、`counts`（`N(T)`）、每次呼叫的幀數、`needs_sync`、`sync_surplus`、`states`，以及屬性 `rate`、`rf`、`lookahead`。`temporal.py:107-149`。 | [ch07 §2.4](ch07_pipeline_and_data_structures_zh.md) |
 
 ### P
@@ -124,7 +124,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | pad value（填補值，`−inf`） | FIFO 初始 left-padding 幀的值：conv / average pool / `F.pad` 為 `0`，max-pooling 為 `−inf`（輸入為負時補零會得到錯的最大值）。`temporal.py:37`。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md) |
-| placeholder | 網路輸入的 `fx` node（`op == "placeholder"`）；分析的根，`S = 1`、`a = b = 0`、`N(T) = T`。串流圖在它之後為每個 state 再加一個 placeholder。`analysis.py:113-115, 194-196`。 | [ch02 §1.1](ch02_torch_fx_primer_zh.md)、[ch10 §1.2](ch10_analysis_rf_pass_zh.md) |
+| placeholder | 網路輸入的 `fx` node（`op == "placeholder"`）；分析的根，`S = 1`、`a = b = 0`、`N(T) = T`。串流圖在它之後為每個 state 再加一個 placeholder。`analysis.py:113-115, 194-196`。 | [ch02 §1.2](ch02_torch_fx_primer_zh.md)、[ch10 §1.2](ch10_analysis_rf_pass_zh.md) |
 
 ### R
 
@@ -139,7 +139,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | `S`（cumulative / effective stride，累積 / 有效步幅） | 每個輸出幀對應的網路輸入幀數，是 `Fraction`（stride-2 conv 之後為 `2`，stride-3 transposed conv 之後為 `2/3`）。即 Distill 的 effective stride。`temporal.py:119`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
-| `ShapeProp` | 記錄每個 node 輸出 shape 與 dtype 的 `fx.Interpreter` 子類別。階段 1 透過 `_Prop` 跑三次（長度 `L`、第二個長度、batch `B+1`），`_Prop` 會指名失敗的 node。`axis.py:28-56`。 | [ch02 §1.2](ch02_torch_fx_primer_zh.md)、[ch08 §2.1](ch08_axis_tracking_zh.md) |
+| `ShapeProp` | 記錄每個 node 輸出 shape 與 dtype 的 `fx.Interpreter` 子類別。階段 1 透過 `_Prop` 跑三次（長度 `L`、第二個長度、batch `B+1`），`_Prop` 會指名失敗的 node。`axis.py:28-56`。 | [ch02 §1.4](ch02_torch_fx_primer_zh.md)、[ch08 §2.1](ch08_axis_tracking_zh.md) |
 | `StateSpec` | 一個攜帶的 state：`name`、`owner`、`role`（`fifo`、`sync`、`tail`、`drop`、`hold`、`h`、`c`）、含 `'B'` / `'T'` 的符號 `shape`、`dtype`、`init_frames` / `init_value` / `init_tensor`、`steady_frames`、`max_frames`、`frame_numel`，以及 `bytes_steady` / `bytes_max`。`temporal.py:54-104`。 | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:114-116`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | `StreamizeResult` | `streamize()` 的回傳值：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、`analysis`（即 `Report`）、`example_batch`、`time_dim`，加上 `init_state()` 與 `runner()`。`temporal.py:152-181`。 | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |

@@ -1,172 +1,148 @@
-# 第 2 章 — `torch.fx` 入門（只講這個 repo 用到的部分）
+# 第 2 章 — `torch.fx` 入門
 
 [← 回大綱](table_of_content_zh.md) · English: [ch02_torch_fx_primer.md](ch02_torch_fx_primer.md) · 下一章：[第 3 章 — 單一路徑網路的 receptive field](ch03_receptive_field_single_path_zh.md)
 
 ## 目標
 
-* 看懂 `fx.Graph`：六種 node `op`、`target / args / kwargs / users / meta`，以及拓撲順序。
-* 認識本 repo 依賴的四個 `fx` 機制：`symbolic_trace`、`ShapeProp` / `Interpreter`、逐 node 建新 `Graph`
-  （`node_copy`、`placeholder`、`call_*`、`output`、`lint`），以及 `map_arg`。
-* 理解為什麼 streaming graph 裡可以出現純 Python 整數（`size`、`operator.sub`、`max`）。
+* 知道 `fx.symbolic_trace` 怎麼把 `nn.Module` 變成 `GraphModule`，以及哪些 `forward` trace 不了。
+* 讀懂 `fx.Graph`：六種 node `op`、`target / args / kwargs / users / meta`、拓撲順序、tuple 輸出與 `getitem`。
+* 了解 `GraphModule` = graph + root + 從 graph 產生的 `forward`，以及改完 graph 為什麼要 `recompile()`。
+* 會用 `fx.Interpreter` 逐 node 執行 graph，覆寫 `run_node` / `call_*` 來觀察或替換結果；`ShapeProp` 就是這樣的子類別。
+* 會兩種改 graph 的方式：原地修改，以及用 `placeholder / call_* / create_node / node_copy / map_arg / output / lint`
+  建一張新 graph。
+* 理解為什麼 graph 裡可以有值為 Python `int` 的 node。
+
+本章只講 `torch.fx` 本身。本 repo *怎麼* 用這些工具 — 用 `ShapeProp` 找時間軸（第 8 章）、builder 建出 streaming graph
+（第 12–13 章）、用 `Interpreter` 量 working buffer（第 14 章）— 留到各自的章節，§2 只給一張對照表。
 
 先備知識：[第 1 章](ch01_overview_zh.md)。不需要先懂 `torch.fx`。
 
 ## 1. 觀念
 
-### 1.1 Tracing：從 `nn.Module` 到 `Graph`
+### 1.1 Tracing：從 `nn.Module` 到 `GraphModule`
 
-`fx.symbolic_trace(model)` 用一個 *proxy*（代理物件）代替 tensor 跑一次 `forward`，把每個運算記錄成 `Graph` 裡的
-`Node`。結果是 `GraphModule`：一個真正的 `nn.Module`，它的 `forward` 是從 graph *產生* 出來的（`gm.code`），
-子模組與參數則是原本那些。
+`fx.symbolic_trace(model)` 用 *proxy*（代理物件）代替 tensor 呼叫一次 `forward`。proxy 沒有值；對它做的每個運算 —
+呼叫子模組、呼叫 `torch` 函數、呼叫 tensor 方法、Python 運算子 — 都不會真的計算，而是被記成 `Graph` 裡的一個 `Node`。
+結果是一個 `GraphModule`（§1.3）。
 
-每個 `Node` 有
+**Leaf module。** 預設的 tracer 把 `torch.nn` 內建模組（`Conv1d`、`GRU`、`Linear`…）當成 *leaf*：整個呼叫記成一個
+`call_module` node，不往裡面追。自訂的 `nn.Module` 則會被「攤平」：tracer 追進它的 `forward`，裡面的子模組以帶點的路徑
+（`"b.conv"`）出現（§3.1）。所以一個 conv 在 graph 裡永遠是一個 node，不會拆成 unfold + matmul。
+
+**限制。** proxy 沒有值，所以依賴 tensor *值* 的 Python 控制流（`if x.sum() > 0:`）trace 不了，會丟 `TraceError`。
+但讀 *shape* 可以：`x.shape`、`x.size(2)` 也回傳 proxy，後續的整數運算會變成 node（§1.6、§3.3）。trace 不了的模型可以先改寫
+`forward`，或自己用 `fx.Tracer` 子類別 trace，再把得到的 `GraphModule` 交給 `streamize`。
+
+### 1.2 `Graph` 與 `Node`
+
+`Graph` 是一串 `Node`。每個 `Node` 有
 
 | 屬性 | 意義 |
 |---|---|
-| `op` | 六種之一：`placeholder`（輸入）、`get_attr`（參數 / buffer）、`call_module`（`self.c1(x)`）、`call_function`（`torch.relu`、`operator.add`）、`call_method`（`x.transpose(1, 2)`）、`output` |
+| `op` | 六種之一：`placeholder`（輸入）、`get_attr`（參數 / buffer）、`call_module`（`self.c1(x)`）、`call_function`（`torch.relu`、`operator.add`）、`call_method`（`x.transpose(1, 2)`）、`output`（回傳值） |
 | `target` | 子模組路徑（`"c1"`）、函數物件（`torch.relu`）、方法名（`"transpose"`），或輸入名 |
 | `args`、`kwargs` | 呼叫參數；其他 `Node` 以 *參照* 出現，常數（`1, 2`）是普通 Python 值 |
 | `all_input_nodes` | `args`/`kwargs` 裡出現的所有 `Node`（去重） |
-| `users` | 消費這個 node 的值的 node |
-| `name` | 唯一識別名（`c1`、`relu`、`relu_1`、`getitem`、...） |
-| `meta` | 自由使用的 dict；`ShapeProp` 寫入 `meta["tensor_meta"]`，本 repo 寫入 `meta["orig"]` |
+| `users` | 用到這個 node 的值的 node（`print(graph)` 裡的 `num_users` 就是 `len(users)`） |
+| `name` | 唯一識別名（`c1`、`relu`、`relu_1`、`getitem`、...），也是產生的程式碼裡的變數名 |
+| `meta` | 自由使用的 dict；pass 之間用它傳遞資訊（例如 `ShapeProp` 寫入 `meta["tensor_meta"]`） |
 
-`gm.graph.nodes` 以 **拓撲順序**（每個 node 都排在它所有輸入之後）迭代，所以本 repo 的分析 pass 都只是簡單的
-`for n in gm.graph.nodes` 迴圈，不必自己管理相依性。
+幾個要點：
 
-### 1.2 `ShapeProp` 與 `Interpreter`
+* **邊藏在 `args` 裡。** 沒有獨立的 edge 物件：`add.args = (relu_1, relu)` 就是兩條邊。`users` 是反向索引，由 `fx`
+  自動維護（改 `n.args` 時會更新）。
+* **拓撲順序。** `graph.nodes` 依插入順序迭代（node 之間是雙向鏈結串列，`n.prev` / `n.next`），而合法的 graph
+  保證每個 node 都排在它所有輸入之後（`g.lint()` 會檢查）。所以「對每個 node 做某事、且輸入一定已經處理過」就只是一個
+  `for n in graph.nodes` 迴圈。
+* **Tuple 輸出。** 回傳 tuple 的模組（`GRU`、`LSTM`）是一個 `call_module` node，值是整個 tuple；Python 的解包
+  `y, _ = self.gru(...)` 變成一個個 `operator.getitem` 的 `call_function`。沒被用到的那個（`_`）仍然留在 graph 裡，
+  是 `num_users=0` 的死節點 — `symbolic_trace` 不做 dead-code elimination。
 
-`fx.Interpreter(gm).run(*args)` 用 Python 逐 node 執行一張 graph；覆寫 `run_node` 就能觀察或替換每個 node 的結果。
-`ShapeProp` 是內建的子類別，把每個 node 的輸出 shape / dtype 記到 `n.meta["tensor_meta"]`。本 repo 兩者都用：
+### 1.3 `GraphModule`
 
-* `axis.py` 跑三次 `ShapeProp`（長度 `L`、`2L` / `L+d`、batch `B+1`），把「唯一隨 `L` 變的維度」當作每個 node
-  的時間軸（第 8 章）；
-* `report.py` 用一個 `Interpreter` 子類別跑 *streaming* graph 來量測 working buffer（第 14 章）。
+`fx.GraphModule(root, graph)` 是一個真正的 `nn.Module`：
 
-### 1.3 建一張新 graph
+* **`root`** 提供 `call_module` / `get_attr` 的 target。它可以是一個 `nn.Module`（照 target 路徑把用到的子模組 / 參數拿過來），
+  或一個 dict `{"路徑": module}`（路徑裡的點會自動建出中間層的 `Module`）。**不是 deepcopy**：`symbolic_trace(model).c1 is model.c1`，
+  參數是共用的。
+* **`forward` 是產生出來的。** `GraphModule` 把 graph 轉成 Python 原始碼（`gm.code`）再 `exec` 成 `forward`。這表示
+  **原地修改 `gm.graph` 不會自動生效**，必須呼叫 `gm.recompile()`，否則跑的仍是舊程式碼（§3.5）。拿一張新 graph 建一個新的
+  `GraphModule` 則沒有這個問題。
 
-Builder 從不修改 trace 出來的 graph；它建一張全新的 `fx.Graph` 再填入：
+### 1.4 `Interpreter` 與 `ShapeProp`
 
-* `g.placeholder(name)`、`g.call_function(fn, args)`、`g.call_method("narrow", (x, dim, start, len))`、
-  `g.call_module("c1__stream", (x,))`、`g.output(value)` — 每個都回傳新建的 `Node`；
-* `g.node_copy(old_node, lookup)` 從另一張 graph 複製一個 node，對每個 `Node` 參數呼叫 `lookup(old_arg_node)`
-  轉換成新 graph 裡的 node（builder 為此維護一個 `env: old -> new` dict）；
-* `map_arg(obj, fn)` 對巢狀 `args` 結構（tuple、list、dict）裡的每個 `Node` 套用 `fn`，常數不動；
-* `g.lint()` 檢查 graph 是否合法（所有參數在使用前已定義、拓撲順序正確）；
-* `GraphModule(root, g)` 把 graph 綁到一個 module / 子模組 dict，並產生 `forward`。
+`fx.Interpreter(gm).run(*args)` 不用產生的程式碼，而是在 Python 裡依拓撲順序一個一個執行 node：從 `self.env`（node → 值的 dict）
+取出輸入，呼叫 `run_node(n)`，再把結果存回 `self.env[n]`。`run_node` 依 `n.op` 分派到同名方法：
+`placeholder / get_attr / call_function / call_method / call_module / output`。因此有兩個覆寫點：
 
-### 1.4 為什麼 graph 裡可以有 Python 整數
+* **`run_node(n)`**：每個 node 都會經過，適合 *觀察* — 印 shape、記錄 storage、計數（§3.4、練習 E3）；
+* **`call_function(target, args, kwargs)`** 等：只攔某一種 op，適合 *替換* — 例如在不改 graph 的情況下把 `torch.relu` 換成
+  `F.gelu`（§3.4）。
 
-Streaming `forward` 需要 *動態* 長度：warm-up 期間 FIFO 會長大、chunk 長度可能不同，而吐出的幀數是
-`max(0, (L - k) // s + 1)`，其中 `L = cat.size(2)`。在 `fx` graph 裡這些只是值為 Python `int` 的 node：
-`call_method size`、`call_function operator.sub / floordiv / max`。因為 `GraphModule.forward` 是由 Python
-直譯器 *eager*（即時）執行的，整數值的 node 和 tensor 值的 node 一樣合法。Registry 把這類 node 分類為 `CONST`
-（沒有時間軸），若該整數依賴序列長度則加上 `dyn_time` 標記（`registry.py:596-613`），因此 `T` 取自
-`x.size(1)` 的 `view(B, T, C)` 可以接受，而寫死的 `T` 不行（第 8 章）。
+`ShapeProp`（`torch.fx.passes.shape_prop`）是內建的子類別：`ShapeProp(gm).propagate(*args)` 就是 `run`，而它的 `run_node`
+會把每個輸出的 shape / dtype / stride 存成 `TensorMetadata` 放進 `n.meta["tensor_meta"]`。輸出是 tuple 時用 `map_aggregate`
+逐個 leaf 轉換，所以 GRU node 的 `tensor_meta` 是一個 `TensorMetadata` 的 tuple。它有一個副作用要知道：任何例外都會先
+`traceback.print_exc()` 印出完整 traceback，再包成 `RuntimeError("ShapeProp error for: node=...")` 丟出（練習 E4）。
 
-## 2. 程式碼在哪裡
+### 1.5 改 graph：原地修改 vs. 建一張新的
 
-| 觀念 | 程式碼 | 備註 |
+**原地修改。** node 是可變的：改 `n.target`、`n.args`，`n.replace_all_uses_with(new)`，`g.erase_node(n)`，
+`g.eliminate_dead_code()`；要在某處插入新 node 用 `with g.inserting_after(n): ...`。改完 `gm.recompile()`。適合小改動。
+
+**建新圖。** 從空的 `g = fx.Graph()` 開始依序加 node，每個呼叫都回傳新建的 `Node`；把它放進後面呼叫的 `args` 就是連一條邊：
+
+* `g.placeholder(name)` — 新的輸入；
+* `g.call_function(fn, args, kwargs)`、`g.call_method(name, args)`、`g.call_module(target, args)`、`g.get_attr(target)`，
+  或通用的 `g.create_node(op, target, args, kwargs, name)`；
+* `g.node_copy(old_node, arg_transform)` — 從 *另一張* graph 複製一個 node（`op`、`target`、常數參數、`meta` 照抄），其中每個
+  `Node` 參數都經過 `arg_transform(old_arg)` 換成新 graph 裡的 node；通常 `arg_transform` 就是查一個 `env: 舊 node → 新 node` 的 dict；
+* `map_arg(obj, fn)` — 對巢狀 `args` 結構（tuple、list、dict）裡的每個 `Node` 套用 `fn`，常數不動；
+  `map_aggregate(obj, fn)` 則對每個 leaf 值都套用（不只 `Node`）；
+* `g.output(value)` — 回傳值，可以是 node 的 tuple；
+* `g.lint()` — 檢查 graph 合法（每個參數在使用前已定義、`output` 只有一個 …）；
+* `fx.GraphModule(root, g)` — 包成 module。
+
+建新圖的好處：原圖完全不動（還能拿來比對結果）、可以從同一張原圖建出好幾張不同的新圖、可以自由增加 placeholder 與輸出。
+
+### 1.6 為什麼 graph 裡可以有 Python 整數
+
+`GraphModule.forward` 是普通的 Python 程式、eager（即時）執行，所以 node 的值可以是任何 Python 物件，不一定是 tensor。
+Trace 時 `x.shape` 變成 `getattr` + `getitem` node、`x.size(2)` 變成 `call_method size` node，後面的 `B * T`、`size - 3`
+就是值為 `int` 的 `call_function operator.mul / sub` node；手建 graph 時連 `max(0, n)` 這種 builtin 也能當 `call_function`。
+這些整數在 *每次呼叫* 時依實際輸入重新計算，所以同一張 graph 對長度 10 與 25 的輸入都成立（§3.6）。
+
+這對串流很關鍵：每次呼叫的 chunk 長度、FIFO 長度都可能不同，長度記帳必須是 graph 裡的 node，而不是 trace 時燒死的常數。
+反過來，若 `forward` 寫死了 `view(1, 8, 256)`，那個 `256` 只是常數參數，追不到它和輸入長度的關係 — 第 8 章會看到
+streamization 如何區分這兩種情況。
+
+## 2. 本 repo 在哪裡用到
+
+除了往 `meta` 寫資料之外，本 repo 從不修改使用者的 graph；需要新 graph 時一律建新的。
+
+| `torch.fx` 工具 | 本 repo 用在哪裡 | 詳見 |
 |---|---|---|
-| tracing | `streamization/__init__.py:27` `fx.symbolic_trace(model)` | 只在傳入 `nn.Module` 時 |
-| `ShapeProp` 子類別 | `streamization/axis.py:28-56` `_Prop(ShapeProp)` | 覆寫 `run_node`；報錯時指名 node；記錄 tuple 輸出 |
-| 三次 `ShapeProp` | `streamization/axis.py:129-158` `_propagate_all` | 長度 `L`，再 `2L`（或 `L+d`），再 batch `B+1` |
-| 「隨 L 變的維度」 | `streamization/axis.py:90-100` `_varying_dim` | 讀取記錄下來的 shape |
-| 拓撲走訪 | `streamization/analysis.py:302-303, 335-336` | `for name in order: _pass_rf(...)` / `_pass_counts(...)` |
-| builder | `streamization/builder.py:139-149` `_Builder.__init__` | `self.g = Graph()`、`self.env`、`state_in`、`state_out` |
-| 整數 node 輔助函數 | `streamization/builder.py:156-198` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | 常數就直接折疊，否則發出 `call_function` |
-| 主迴圈 | `streamization/builder.py:226-247` `_Builder.build` | 先 placeholder，再逐 node `_emit`，標上 `meta["orig"]` |
-| 依 `Kind` 分派 | `streamization/builder.py:249-279` `_Builder._emit` | `emit_copy / emit_sync / emit_window / ...` |
-| `node_copy` + lookup | `streamization/builder.py:281-289` `lookup`、`_copy_with` | 把舊參數翻譯成新 node |
-| `map_arg` | `streamization/builder.py:304, 324` | 在 `emit_copy` 與 `emit_output` 裡 |
-| `graph.lint`、`GraphModule` | `streamization/builder.py:596-607` `build_graphs` | forward 與 flush 兩張 graph 共用一個 `root` dict |
-| `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker(fx.Interpreter)` | 記錄每個 node 輸出所擁有的 storage |
-| registry 裡的整數 node | `streamization/registry.py:596-613` `_size`、`_int_arith` | `CONST`、`dyn_time` |
-
-`ShapeProp` 子類別 — 就是 `fx.Interpreter.run_node` 加上 metadata 擷取：
-
-```python
-# streamization/axis.py:35-56
-def run_node(self, n):
-    try:
-        result = fx.Interpreter.run_node(self, n)
-    except (UnsupportedOpError, AxisTrackingError):
-        raise
-    except Exception as e:
-        msg = str(e).split("\n")[0]
-        raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
-    ...
-    meta = map_aggregate(result, extract)      # 每個 tensor leaf 一個 TensorMetadata（tuple 也可以）
-    if found:
-        n.meta["tensor_meta"] = meta
-    n.meta["type"] = type(result)
-    return result
-```
-
-Builder 的主迴圈 — 一張新 graph，先放原本的 placeholder，再每個 state 一個 placeholder，然後依拓撲順序重新發出
-每個 node；每個新 node 都記得它來自哪個原始 node：
-
-```python
-# streamization/builder.py:226-247
-def build(self) -> Graph:
-    g = self.g
-    order = list(self.gm.graph.nodes)
-    for n in order:
-        if n.op == "placeholder":
-            self.env[n] = g.placeholder(n.name)
-            self.env[n].meta = dict(n.meta)
-    for st in self.an.state_specs:
-        self.state_in[st.name] = g.placeholder(st.name)
-    for n in order:
-        ...
-        before = set(g.nodes)
-        self._emit(n)
-        for new in g.nodes:
-            if new not in before:
-                new.meta["orig"] = n.name
-    return g
-```
-
-把一個不需改動的 node 複製到新 graph 只是一次 `node_copy`，lookup 查 `env`；`emit_sync` 會用 `local` 覆寫，
-把輸入換成延遲後的版本：
-
-```python
-# streamization/builder.py:281-289
-def lookup(self, n: Node):
-    v = self.env[n]
-    if isinstance(v, (tuple, list)):
-        raise UnsupportedOpError(n.name, "tuple value used directly")
-    return v
-
-def _copy_with(self, n: Node, local: dict) -> Node:
-    new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
-    return new
-```
-
-最後兩張 graph 都做 lint 並包成 module：
-
-```python
-# streamization/builder.py:596-607
-def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
-    root: dict = {}
-    fwd = _Builder(gm, an, final=False, root=root).build()
-    fls = _Builder(gm, an, final=True, root=root).build()
-    fwd.lint()
-    fls.lint()
-    fgm = GraphModule(root, fwd, class_name="StreamForward")
-    lgm = GraphModule(root, fls, class_name="StreamFlush")
-```
+| `symbolic_trace` | `streamization/__init__.py:27`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
+| 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:302-303, 335-336`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
+| 依 `op` / `target` 分派 | `streamization/registry.py:938-964`：`call_function` 查 `FUNCTION_TABLE[n.target]`、`call_method` 查 `METHOD_TABLE[n.target]` | 第 9 章 |
+| `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:28-56` `_Prop`；`axis.py:129-158` 用它跑三次 | 第 8 章 |
+| `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker`：記錄每個 node 輸出所占用的 storage | 第 14 章 |
+| 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/builder.py:256, 288`（`node_copy`）、`:304, 317`（`create_node`）、`:324`（`map_arg`）、`:596-607`（`lint`、`GraphModule`） | 第 12–13 章 |
+| 值為 `int` 的 node | `streamization/registry.py:596-613` `_size`、`_int_arith`：分類成 `CONST`，依賴序列長度時標上 `dyn_time` | 第 8–9 章 |
 
 ## 3. 手算範例
 
-### 3.1 Trace 出來的 CRNN graph
+以下片段依序在同一個 Python session 裡執行（從 repo 根目錄）。
+
+### 3.1 Trace CRNN
 
 ```python
 import warnings; warnings.simplefilter("ignore")
 import sys; sys.path.insert(0, "examples")
-import torch, torch.fx as fx
+import operator, torch, torch.nn as nn, torch.nn.functional as F, torch.fx as fx
 from crnn import CRNN
-gm = fx.symbolic_trace(CRNN().eval())
+torch.manual_seed(0)
+model = CRNN().eval()
+gm = fx.symbolic_trace(model)
 print(gm.graph)          # gm.graph.print_tabular() 印的是同樣內容的表格，但需要 `pip install tabulate`
 ```
 
@@ -187,12 +163,13 @@ graph():
     return fc
 ```
 
-值得注意：`relu` 有兩個 user（`c2` 和 `add`）— 這個分岔就是第 4 章要對齊的 residual 分支；`y, _ = self.gru(...)`
-變成一個 `call_module` 加兩個 `getitem`（`getitem_1` 是死節點，`num_users=0`）；`transpose(1, 2)` 的整數參數
-直接內嵌。同一張 graph 產生的程式碼：
+對照 `examples/crnn.py` 的 `forward`：`relu` 有兩個 user（`c2` 和 `add`）— 這個分岔就是第 4 章要對齊的 residual 分支；
+`y, _ = self.gru(...)` 變成一個 `call_module` 加兩個 `getitem`（`getitem_1` 是死節點）；`transpose(1, 2)` 的整數參數直接內嵌；
+五個 `torch.nn` 子模組都是 leaf。同一張 graph 產生的程式碼，以及 `root` 共用的證據：
 
 ```python
 print(gm.code)
+print([name for name, _ in gm.named_children()], gm.c1 is model.c1)
 ```
 
 ```python
@@ -211,61 +188,199 @@ def forward(self, x):
     return fc
 ```
 
-### 3.2 Node 屬性與 `ShapeProp`
+```
+['c1', 'c2', 'pool', 'gru', 'fc'] True
+```
+
+（`x = None` 這類賦值是產生器插入的，讓不再需要的 tensor 儘早釋放。）自訂模組則會被攤平：
+
+```python
+class Block(nn.Module):
+    def __init__(self):
+        super().__init__(); self.conv = nn.Conv1d(4, 4, 3, padding=1)
+    def forward(self, x):
+        return torch.relu(self.conv(x)) + x
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__(); self.b = Block()
+    def forward(self, x):
+        return self.b(x)
+print(fx.symbolic_trace(Net()).code)
+```
+
+```python
+def forward(self, x):
+    b_conv = self.b.conv(x)
+    relu = torch.relu(b_conv);  b_conv = None
+    add = relu + x;  relu = x = None
+    return add
+```
+
+`self.b` 不見了，`self.b.conv` 還在：`Block` 被追進去，`Conv1d` 是 leaf。
+
+### 3.2 Node 的屬性
 
 ```python
 for n in gm.graph.nodes:
-    print(f"{n.name:10s} op={n.op:14s} target={str(n.target):20s} args={n.args} users={[u.name for u in n.users]}")
+    if n.name in ("relu", "add", "gru", "getitem_1"):
+        tgt = getattr(n.target, "__name__", n.target)
+        print(f"{n.name:9s} op={n.op:13s} target={tgt:8s} args={n.args} users={list(n.users)} prev={n.prev} next={n.next}")
 ```
 
 ```
-x          op=placeholder    target=x                    args=() users=['c1']
-c1         op=call_module    target=c1                   args=(x,) users=['relu']
-relu       op=call_function  target=<built-in method relu of type object at 0x10d4a4a18> args=(c1,) users=['c2', 'add']
-add        op=call_function  target=<built-in function add>        args=(relu_1, relu) users=['pool']
-transpose  op=call_method    target=transpose            args=(pool, 1, 2) users=['gru']
-gru        op=call_module    target=gru                  args=(transpose,) users=['getitem', 'getitem_1']
-getitem_1  op=call_function  target=<built-in function getitem>    args=(gru, 1) users=[]
-output     op=output         target=output               args=(fc,) users=[]
+relu      op=call_function target=relu     args=(c1,) users=[c2, add] prev=c1 next=c2
+add       op=call_function target=add      args=(relu_1, relu) users=[pool] prev=relu_1 next=pool
+gru       op=call_module   target=gru      args=(transpose,) users=[getitem, getitem_1] prev=transpose next=getitem
+getitem_1 op=call_function target=getitem  args=(gru, 1) users=[] prev=getitem next=fc
 ```
 
-（節錄）。跑一次 `ShapeProp` 之後，每個 node 都知道自己的輸出 shape — 包括 GRU 的 tuple 輸出：
+`call_function` 的 `target` 是函數物件本身（`torch.relu`、`operator.add`），`call_module` 的是字串路徑；`args` 裡的 `c1`、`relu_1`
+是 `Node` 物件，`1` 是普通整數。
+
+### 3.3 Trace 得了的與 trace 不了的
+
+```python
+class Bad(nn.Module):
+    def forward(self, x):
+        return x if x.sum() > 0 else -x
+try:
+    fx.symbolic_trace(Bad())
+except Exception as e:
+    print(type(e).__name__, "-", str(e).split("\n")[0])
+
+class Flatten(nn.Module):
+    def forward(self, x):
+        B, C, T = x.shape
+        return x.view(B, C * T)
+print(fx.symbolic_trace(Flatten()).code)
+```
+
+```
+TraceError - symbolically traced variables cannot be used as inputs to control flow
+```
+
+```python
+def forward(self, x):
+    getattr_1 = x.shape
+    getitem = getattr_1[0]
+    getitem_1 = getattr_1[1]
+    getitem_2 = getattr_1[2];  getattr_1 = None
+    mul = getitem_1 * getitem_2;  getitem_1 = getitem_2 = None
+    view = x.view(getitem, mul);  x = getitem = mul = None
+    return view
+```
+
+`x.sum() > 0` 是 proxy，Python 的 `if` 需要一個真正的 `bool`，所以失敗。`x.shape` 則被記錄下來：`B, C, T` 與 `C * T`
+都是值為 `int` 的 node，`view` 的 shape 在每次呼叫時從實際輸入算出。
+
+### 3.4 `Interpreter` 與 `ShapeProp`
+
+逐 node 執行並印出每個輸出 — 結果和 `gm(x)` 完全相同：
+
+```python
+class Tr(fx.Interpreter):
+    def run_node(self, n):
+        out = super().run_node(n)
+        shape = [tuple(t.shape) for t in out] if isinstance(out, tuple) else tuple(out.shape)
+        print(f"  {n.op:14s} {n.name:10s} {shape}")
+        return out
+x = torch.randn(1, 1, 256)
+print(torch.equal(Tr(gm).run(x), gm(x)))
+```
+
+```
+  placeholder    x          (1, 1, 256)
+  call_module    c1         (1, 8, 128)
+  call_function  relu       (1, 8, 128)
+  call_module    c2         (1, 8, 128)
+  call_function  relu_1     (1, 8, 128)
+  call_function  add        (1, 8, 128)
+  call_module    pool       (1, 8, 64)
+  call_method    transpose  (1, 64, 8)
+  call_module    gru        [(1, 64, 16), (1, 1, 16)]
+  call_function  getitem    (1, 64, 16)
+  call_function  getitem_1  (1, 1, 16)
+  call_module    fc         (1, 64, 4)
+  output         output     (1, 64, 4)
+True
+```
+
+只攔 `call_function`，在執行期把 relu 換成 gelu — graph 本身完全沒動：
+
+```python
+class Swap(fx.Interpreter):
+    def call_function(self, target, args, kwargs):
+        if target is torch.relu:
+            target = F.gelu
+        return super().call_function(target, args, kwargs)
+print(torch.allclose(Swap(gm).run(x), gm(x)))      # False：輸出變了
+```
+
+`ShapeProp` 把同樣的走訪結果留在 `meta` 裡，之後任何 pass 都能讀：
 
 ```python
 from torch.fx.passes.shape_prop import ShapeProp
 ShapeProp(gm).propagate(torch.randn(1, 1, 256))
-for n in gm.graph.nodes:
-    tm = n.meta.get("tensor_meta")
-    print(n.name, tuple(tm.shape) if hasattr(tm, "shape") else [tuple(t.shape) for t in tm])
+nodes = {n.name: n for n in gm.graph.nodes}
+print(nodes["c1"].meta["tensor_meta"])
+print([tuple(t.shape) for t in nodes["gru"].meta["tensor_meta"]])
 ```
 
 ```
-x (1, 1, 256)
-c1 (1, 8, 128)
-...
-pool (1, 8, 64)
-transpose (1, 64, 8)
-gru [(1, 64, 16), (1, 1, 16)]
-getitem (1, 64, 16)
-fc (1, 64, 4)
+TensorMetadata(shape=torch.Size([1, 8, 128]), dtype=torch.float32, requires_grad=True, stride=(1024, 128, 1), memory_format=torch.contiguous_format, is_quantized=False, qparams={})
+[(1, 64, 16), (1, 1, 16)]
 ```
 
-用長度 512 再跑一次，唯一改變的維度是 `x..pool` 的 dim 2、`transpose..fc` 的 dim 1，以及 GRU tuple 的
-`(dim 1, 無)` — 這正是 `axis.py` 追蹤時間軸穿過 `transpose` 所需的全部資訊。這就是第 8 章的核心想法。
+用長度 512 再跑一次，唯一改變的維度是 `x..pool` 的 dim 2、`transpose..fc` 的 dim 1，以及 GRU tuple 的 `(dim 1, 無)` —
+比較兩次的 `tensor_meta` 就能讓時間軸穿過 `transpose`。這就是第 8 章的核心想法。
 
-### 3.3 手動建 graph，以及 `node_copy`
+### 3.5 原地修改與 `recompile`
 
 ```python
-import operator, torch.nn as nn
+gm2 = fx.symbolic_trace(CRNN().eval())
+ref = gm2(x)
+for n in gm2.graph.nodes:
+    if n.op == "call_function" and n.target is torch.relu:
+        n.target = F.gelu
+print(torch.equal(gm2(x), ref))      # True：forward 還是舊的程式碼
+gm2.graph.eliminate_dead_code()       # 順便刪掉死節點 getitem_1
+gm2.recompile()
+print(torch.equal(gm2(x), ref))      # False
+print(gm2.code)
+```
+
+```python
+def forward(self, x):
+    c1 = self.c1(x);  x = None
+    relu = torch._C._nn.gelu(c1);  c1 = None
+    c2 = self.c2(relu)
+    relu_1 = torch._C._nn.gelu(c2);  c2 = None
+    add = relu_1 + relu;  relu_1 = relu = None
+    pool = self.pool(add);  add = None
+    transpose = pool.transpose(1, 2);  pool = None
+    gru = self.gru(transpose);  transpose = None
+    getitem = gru[0];  gru = None
+    fc = self.fc(getitem);  getitem = None
+    return fc
+```
+
+node 名稱沒變（還叫 `relu`），但呼叫的已經是 gelu；`getitem_1` 那一行消失了。
+
+### 3.6 建一張新 graph
+
+手建一張裡面有整數 node 的 graph：
+
+```python
 g = fx.Graph()
 p = g.placeholder("x")
-s = g.call_method("size", (p, 2))               # 一個 Python int node
-sub = g.call_function(operator.sub, (s, 3))       # 另一個 int node
+s = g.call_method("size", (p, 2))                  # 值是 Python int 的 node
+sub = g.call_function(operator.sub, (s, 3))        # 另一個 int node
 y = g.call_method("narrow", (p, 2, 0, sub))
 g.output(y)
 g.lint()
 small = fx.GraphModule(nn.Module(), g)
-print(small.code); print(small(torch.randn(1, 1, 10)).shape)
+print(small.code)
+print(small(torch.randn(1, 1, 10)).shape, small(torch.randn(1, 1, 25)).shape)
 ```
 
 ```python
@@ -274,84 +389,78 @@ def forward(self, x):
     sub = size - 3;  size = None
     narrow = x.narrow(2, 0, sub);  x = sub = None
     return narrow
-torch.Size([1, 1, 7])
+torch.Size([1, 1, 7]) torch.Size([1, 1, 22])
 ```
 
-Builder 發出的每個 window 都是這個形狀：`cat(state, x)` → `size` → 整數算術 → 計算 → `narrow`。
-用 `node_copy` 與一個 `env` dict 複製整張 graph只要五行：
+用 dict 當 `root`、用 `create_node` 指定名稱：
+
+```python
+g = fx.Graph()
+p = g.placeholder("x")
+c = g.call_module("enc.conv", (p,))
+r = g.create_node("call_function", torch.relu, (c,), {}, name="act")
+g.output(r)
+conv = nn.Conv1d(1, 2, 3)
+tiny = fx.GraphModule({"enc.conv": conv}, g, class_name="Tiny")
+print(tiny.code)
+print(tiny.enc.conv is conv, tiny(torch.randn(1, 1, 8)).shape)
+```
+
+```python
+def forward(self, x):
+    enc_conv = self.enc.conv(x);  x = None
+    act = torch.relu(enc_conv);  enc_conv = None
+    return act
+True torch.Size([1, 2, 6])
+```
+
+`lint` 會抓出不合法的 graph，例如把 `relu` 的輸入改成排在它後面的 node：
+
+```python
+g = fx.Graph()
+p = g.placeholder("x")
+a = g.call_function(torch.relu, (p,))
+b = g.call_function(torch.neg, (a,))
+a.args = (b,)
+try:
+    g.lint()
+except RuntimeError as e:
+    print(str(e).split("\n")[0])
+```
+
+```
+Argument 'neg' of Node 'relu' was used before it has been defined! Please check that Nodes in the graph are topologically ordered
+```
+
+最後，用 `node_copy` 與一個 `env` dict 把整張 CRNN graph 複製到新 graph 只要一個短迴圈；`output` 的參數可能是巢狀結構，所以用
+`map_arg`：
 
 ```python
 from torch.fx.node import map_arg
 g2, env = fx.Graph(), {}
 for n in gm.graph.nodes:
     if n.op == "output":
-        g2.output(map_arg(n.args[0], lambda a: env[a])); break
-    env[n] = g2.node_copy(n, lambda a: env[a])
+        g2.output(map_arg(n.args[0], lambda a: env[a]))
+    else:
+        env[n] = g2.node_copy(n, lambda a: env[a])
 g2.lint()
-x = torch.randn(1, 1, 256)
 print(torch.allclose(fx.GraphModule(gm, g2)(x), gm(x)))      # True
 print(map_arg((1, [p, 2], {"k": p}), lambda n: "N"))         # (1, ['N', 2], {'k': 'N'})
 ```
 
-`GraphModule(gm, g2)` 拿 `gm` 當 *root*，所以 `"c1"` 這類 `call_module` target 會解析到原本的子模組；builder
-則把它需要的模組收集到一個全新的 `root` dict（`builder.py:216-223` `new_module`，並用 `_StreamConv` 包住 conv，
-`builder.py:42`）。
-
-### 3.4 產生的 streaming graph
-
-`examples/output/crnn/report.txt:33-99` 就是 `result.forward_gm.code`。它的簽名每個 state 多一個 placeholder，
-而 `c1` 區塊就是上面手建的樣式，加上 padding 與 FIFO 更新：
-
-```python
-# examples/output/crnn/report.txt:33-47
-def forward(self, x, s0_c1_fifo, s1_c2_fifo, s2_add_sync_relu, s3_pool_fifo, s4_gru_h):
-    cat = torch.cat([s0_c1_fifo, x], 2);  s0_c1_fifo = x = None
-    size = cat.size(2)
-    sub = size - 5
-    floordiv = sub // 2;  sub = None
-    add = floordiv + 1;  floordiv = None
-    max_1 = max(0, add);  add = None
-    sub_1 = 5 - size
-    max_2 = max(0, sub_1);  sub_1 = None
-    pad = torch.nn.functional.pad(cat, [0, max_2]);  max_2 = None
-    c1__stream = self.c1__stream(pad);  pad = None
-    narrow = c1__stream.narrow(2, 0, max_1);  c1__stream = None
-    mul = max_1 * 2;  max_1 = None
-    sub_2 = size - mul;  size = None
-    narrow_1 = cat.narrow(2, mul, sub_2);  cat = mul = sub_2 = None
-```
-
-最後一行同時回傳輸出 *與* 所有新 state（`report.txt:99`）：
-
-```python
-    return (fc, narrow_1, narrow_3, narrow_6, narrow_8, add_4)
-```
-
-`max_1 = max(0, (L - 5) // 2 + 1)` 是 `c1` 從 `L` 幀的 buffer 能吐出的幀數；`narrow_1` 是新的 FIFO（消耗掉
-`2·max_1` 幀之後剩下的全部）；`c1__stream` 是把時間軸 padding 設為 0 來跑 conv 的 `_StreamConv` 包裝。
-第 12 章會逐行讀完整個函數。
-
-一個邊跑邊印每個 node shape 的 `Interpreter` 子類別，就是 `_LiveTracker` 的全部 — 只差它記的是 storage
-指標而不是 shape：
-
-```python
-class Tr(fx.Interpreter):
-    def run_node(self, n):
-        out = super().run_node(n)
-        if isinstance(out, torch.Tensor): print(f"  {n.name:10s} {tuple(out.shape)}")
-        return out
-Tr(gm).run(x)      #   x (1, 1, 256) / c1 (1, 8, 128) / ... / fc (1, 64, 4)
-```
+`GraphModule(gm, g2)` 拿 `gm` 當 `root`，所以 `"c1"` 這類 target 會解析到原本的子模組。這個「逐 node 複製、需要時換掉某些 node」
+的迴圈，就是第 12 章 builder 的骨架。
 
 ## 4. 練習
 
-**E1.** Trace 出來的 CRNN graph 裡，哪個 node 的 `num_users=0`？為什麼 `streamize` 不需要把它刪掉？
+**E1.** Trace 出來的 CRNN graph 裡，哪個 node 的 `num_users=0`？它為什麼存在？`streamize` 需要把它刪掉嗎？
 
 <details><summary>參考解答</summary>
 
-`getitem_1`（`gru[1]`，`forward` 用 `_` 丟掉的最終 hidden state）。死節點無害：builder 照樣複製它（`emit_copy`），
-產生的程式碼只是賦值再丟掉（`getitem_1 = gru[1];  gru = getitem_1 = None`）。事實上 builder 反而 *用到*
-`gru[1]`：`report.txt:92-97` 讀 `getitem_1` 來算新的 hidden state `add_4`。
+`getitem_1`（`gru[1]`，`forward` 用 `_` 丟掉的最終 hidden state）。它存在是因為 Python 的解包 `y, _ = ...` 會對兩個元素都呼叫
+`getitem`，而 `symbolic_trace` 不做 dead-code elimination。不需要刪：死節點無害，產生的程式碼只是賦值再丟掉
+（`getitem_1 = gru[1];  gru = getitem_1 = None`），要刪也只是一行 `gm.graph.eliminate_dead_code()` + `recompile()`（§3.5）。
+第 13 章會看到 streaming graph 反而需要 RNN 的最終 hidden state — 它就是下一次呼叫的 state。
 </details>
 
 **E2.** Trace `nn.Sequential(nn.Conv1d(1, 4, 3, padding=1), nn.ReLU(), nn.Conv1d(4, 1, 3, padding=1))` 並印出
@@ -359,42 +468,64 @@ graph。node 名稱與 `target` 是什麼？為什麼 placeholder 的名字和 C
 
 <details><summary>參考解答</summary>
 
-`input_1`（placeholder — `nn.Sequential.forward(self, input)` 的參數叫 `input`，`fx` 加上後綴以避免和內建名
-衝突），接著 `_0`、`_1`、`_2`（`call_module`，target 是 `"0"`、`"1"`、`"2"`，即 `Sequential` 的子模組名），最後
-`output`。這就是為什麼第 6 章的玩具模型的 state 叫 `s0__0_fifo` 與 `s1__2_fifo`。
+`input_1`（placeholder，target `'input'` — `nn.Sequential.forward(self, input)` 的參數叫 `input`，`fx` 加上後綴以避免和內建名
+衝突），接著 `_0`、`_1`、`_2`（`call_module`，target 是 `'0'`、`'1'`、`'2'`，即 `Sequential` 的子模組名；node 名稱是合法的
+Python 識別字，所以前面加底線），最後 `output`。這就是為什麼第 6 章的玩具模型的 state 叫 `s0__0_fifo` 與 `s1__2_fifo`。
 </details>
 
-**E3.** 寫一個 `fx.Interpreter` 子類別，統計 CRNN 的 `result.forward_gm` 在一次呼叫（hop 4）中各種 `op` 執行
-了幾個 node。其中有幾個 `call_function` 是整數算術？
+**E3.** 寫一個 `fx.Interpreter` 子類別，找出 CRNN graph 裡哪些 node 的輸出和它的某個輸入 *共用同一塊 storage*（沒有配置新記憶體）。
+為什麼量測記憶體用量的程式需要知道這件事？
 
 <details><summary>參考解答</summary>
 
 ```python
-import collections
-from streamization import streamize
-res = streamize(gm, torch.randn(1, 1, 256))
-class Count(fx.Interpreter):
-    def __init__(self, gm): super().__init__(gm); self.c = collections.Counter()
+class Share(fx.Interpreter):
     def run_node(self, n):
-        out = super().run_node(n); self.c[(n.op, type(out).__name__)] += 1; return out
-it = Count(res.forward_gm); it.run(torch.randn(1, 1, 4), *res.init_state())
-print(it.c)
+        out = super().run_node(n)
+        def ptrs(v):
+            vs = v if isinstance(v, (tuple, list)) else (v,)
+            return {t.untyped_storage().data_ptr() for t in vs if isinstance(t, torch.Tensor)}
+        ins = set().union(set(), *[ptrs(self.env[a]) for a in n.all_input_nodes])
+        if ptrs(out) & ins:
+            print(n.name, n.op)
+        return out
+Share(gm).run(x)
 ```
 
-執行結果：6 個 placeholder、5 個 `call_module`（4 個 tensor + GRU 的 tuple）、16 個回傳 tensor 的
-`call_function`，以及 **26** 個回傳 `int` 的 `call_function` 加 1 個 `bool`（`gt`）— `sub`、`floordiv`、`add`、
-`max`、`min`、`mul`：這張 72 個 node 的 graph 有超過三分之一在做長度記帳（另外還有 6 個回傳 int 的 `size`
-`call_method`）。
+印出 `transpose`、`getitem`、`getitem_1`、`output`：`transpose` 回傳 view；`getitem` 從 tuple 裡取出同一個 tensor 物件；
+`output` 直接回傳它的輸入。其他 node（conv、relu、add、pool、gru、fc）都配置新的 storage。量測 working buffer 時若按 tensor
+計算，這些 view 會被重複計入；所以第 14 章的 `_LiveTracker` 記的是 `(storage 指標, 大小)` 的集合，而不是 tensor。
+（在 `run_node` 裡讀 `self.env[a]` 是安全的：`Interpreter` 要等到某個值的最後一個 user 執行 *完* 才把它從 `env` 釋放。）
 </details>
 
-**E4.** 為什麼 `_Prop.run_node`（`axis.py:35-56`）不能直接呼叫 `super().run_node(n)`？
+**E4.** 本 repo 的 `_Prop`（`streamization/axis.py:28-56`）繼承 `ShapeProp`，但它的 `run_node` 呼叫的是
+`fx.Interpreter.run_node(self, n)` 而不是 `super().run_node(n)`。為什麼？
+
+```python
+# streamization/axis.py:35-56
+def run_node(self, n):
+    try:
+        result = fx.Interpreter.run_node(self, n)
+    except (UnsupportedOpError, AxisTrackingError):
+        raise
+    except Exception as e:
+        msg = str(e).split("\n")[0]
+        raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
+    ...
+    meta = map_aggregate(result, extract)      # 每個 tensor leaf 一個 TensorMetadata（tuple 也可以）
+    if found:
+        n.meta["tensor_meta"] = meta
+    n.meta["type"] = type(result)
+    return result
+```
 
 <details><summary>參考解答</summary>
 
-`ShapeProp.run_node` 會把例外包成它自己的 `RuntimeError("ShapeProp error for: ...")`，而且只存 tensor 的
-metadata；`_Prop` 需要 *原始* 例外才能轉成指名 node 的 `AxisTrackingError`（且不帶 interpreter 的
-「While executing ...」traceback 雜訊），也需要 `map_aggregate` 讓 tuple 輸出（RNN）的每個 leaf 都有
-`TensorMetadata`。所以它直接呼叫 `fx.Interpreter.run_node`，自己重做 metadata 的部分。
+因為 `ShapeProp.run_node` 的錯誤處理（§1.4）不合用：它對任何例外都先 `traceback.print_exc()` 印出整段 traceback，再改丟
+`RuntimeError("ShapeProp error for: ...")`，原本的例外型別就不見了。`_Prop` 想要的是：streamization 自己的例外原樣通過，其他例外
+轉成一個指名 node、訊息只有一行的 `AxisTrackingError`（例如「sequence length changes 時在某 node 失敗」），而且不印任何東西。
+所以它跳過 `ShapeProp.run_node`，直接呼叫祖父類別 `fx.Interpreter.run_node` 做實際執行，再自己補上 metadata 那一段 —
+和內建版本一樣用 `map_aggregate` + `_extract_tensor_metadata`，另外多記一個 `meta["type"]`。
 </details>
 
 ## 下一章
