@@ -44,7 +44,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| batch axis（批次軸，`batch_dim`） | `ShapeProp` 在 batch `B+1` 下跑時會改變的那個維度；逐 node 記錄，並在符號 state shape 裡寫成 `'B'`，讓一次分析適用任何 batch 大小。可選：`batch_dim=None` 可關閉。`axis.py:162-204`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §1.3](ch07_pipeline_and_data_structures_zh.md) |
+| batch axis（批次軸，`batch_dim`） | `ShapeProp` 在 batch `B+1` 下跑時會改變的那個維度；逐 node 記錄，並在符號 state shape 裡寫成 `'B'`，讓一次分析適用任何 batch 大小。可選：`batch_dim=None` 可關閉。`axis.py:160-202`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §1.3](ch07_pipeline_and_data_structures_zh.md) |
 
 ### C
 
@@ -98,7 +98,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry.py:222-250`。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
-| `length_step` | 軸追蹤用的第二個序列長度是 `L + length_step`（預設 `2L`）。只在 `L0 + k·P` 才合法的模型必須傳 `length_step=P`；否則 `axis.py:136-148` 會搜尋 smooth number 並警告。 | [ch08 §1.2](ch08_axis_tracking_zh.md)、[ch16 §1.3](ch16_case_study_demucs_dns48_zh.md) |
+| `length_step` | 軸追蹤用的第二個序列長度是 `L + length_step`（預設 `2L`）。只在 `L0 + k·P` 才合法的模型必須傳 `length_step=P`；否則 `axis.py:134-146` 會搜尋 smooth number 並警告。 | [ch08 §1.2](ch08_axis_tracking_zh.md)、[ch16 §1.3](ch16_case_study_demucs_dns48_zh.md) |
 | lookahead（前瞻） | `max(b, 0)`：一個輸出幀需要錨點 *之後* 多少個網路輸入幀。串流的前 `b` 個輸入幀什麼都不吐；exact streamer 的延遲是 `lookahead + hop`。`temporal.py:147-149`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md)、[ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 
 ### M
@@ -137,7 +137,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | `S`（cumulative / effective stride，累積 / 有效步幅） | 每個輸出幀對應的網路輸入幀數，是 `Fraction`（stride-2 conv 之後為 `2`，stride-3 transposed conv 之後為 `2/3`）。即 Distill 的 effective stride。`temporal.py:119`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
-| `ShapeProp` | 記錄每個 node 輸出 shape 與 dtype 的 `fx.Interpreter` 子類別。階段 1 透過 `_Prop` 跑三次（長度 `L`、第二個長度、batch `B+1`），`_Prop` 會指名失敗的 node。`axis.py:28-56`。 | [ch02 §1.4](ch02_torch_fx_primer_zh.md)、[ch08 §2.1](ch08_axis_tracking_zh.md) |
+| `ShapeProp` | 記錄每個 node 輸出 shape 與 dtype 的 `fx.Interpreter` 子類別。階段 1 透過 `_Prop` 跑三次（長度 `L`、第二個長度、batch `B+1`），`_Prop` 會指名失敗的 node。`axis.py:26-54`。 | [ch02 §1.4](ch02_torch_fx_primer_zh.md)、[ch08 §2.1](ch08_axis_tracking_zh.md) |
 | `StateSpec` | 一個攜帶的 state：`name`、`owner`、`role`（`fifo`、`sync`、`tail`、`drop`、`hold`、`h`、`c`）、含 `'B'` / `'T'` 的符號 `shape`、`dtype`、`init_frames` / `init_value` / `init_tensor`、`steady_frames`、`max_frames`、`frame_numel`，以及 `bytes_steady` / `bytes_max`。`temporal.py:54-104`。 | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:114-116`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | `StreamizeResult` | `streamize()` 的回傳值：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、`analysis`（即 `Report`）、`example_batch`、`time_dim`，加上 `init_state()` 與 `runner()`。`temporal.py:152-181`。 | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
@@ -150,7 +150,7 @@
 | tail state | transposed conv 的 overlap-add 累加器最後 `tau = max(k_eff − s, 0)` 幀，它們仍在等下一個輸入幀；以固定大小、不含 bias 的形式保存。`analysis.py:231-233`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.3](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | `tau` / `D` / `h`（transposed conv） | `tau = max(k_eff − s, 0)` 重疊尾巴；`D = p + max(0, s − k_eff)` 串流結尾被移除的幀數；`h = max(0, D − tau − op)` forward 路徑必須扣住的幀數。`analysis.py:101-105` `_convt_consts`。 | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md)、[ch11 §1.4](ch11_analysis_counts_and_states_zh.md) |
 | `TemporalSpec` | handler 對一個 node 沿時間行為的描述：`kind`、`time_dim` / `out_time_dim`、`k_eff`、`s`、`pl`、`pr`、`pad_value`、`f`、`p`、`op`、`crop`、`kernel_index`、`batch_first`、`compute`、`extra`，以及 `k_fwd` 屬性。`temporal.py:27-51`。 | [ch07 §2.2](ch07_pipeline_and_data_structures_zh.md)、[ch09 §1.1](ch09_registry_op_handlers_zh.md) |
-| time axis（時間軸，`time_dim`） | 序列被切塊的那個維度。輸入由使用者指定（預設 `time_dim=-1`），其他 node 則以「唯一隨 `L` 改變大小的維度」找出；`LAYOUT` op 可能移動它（`out_time_dim`）。`axis.py:90-100`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §2.2](ch07_pipeline_and_data_structures_zh.md) |
+| time axis（時間軸，`time_dim`） | 序列被切塊的那個維度。輸入由使用者指定（預設 `time_dim=-1`），其他 node 則以「唯一隨 `L` 改變大小的維度」找出；`LAYOUT` op 可能移動它（`out_time_dim`）。`axis.py:88-98`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §2.2](ch07_pipeline_and_data_structures_zh.md) |
 | `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:329-330`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 
 ### U

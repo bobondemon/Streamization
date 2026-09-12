@@ -22,8 +22,6 @@ from . import registry
 from .errors import AxisTrackingError, UnsupportedOpError
 from .temporal import Kind, NodeInfo, TemporalSpec
 
-_EXTRA = 7
-
 
 class _Prop(ShapeProp):
     """ShapeProp that names the failing node in a streamization error (without printing tracebacks)."""
@@ -79,7 +77,7 @@ def _is_shape(s) -> bool:
 @dataclass
 class ShapeRuns:
     base: Any          # shape tree at length L
-    longer: Any        # shape tree at length L + 7
+    longer: Any        # shape tree at the longer length (2L, or L + d from length_step / the search)
     batch: Any         # shape tree at batch B + 1 (None if not run)
     dtype: Any
     time_dim: Any      # inferred (tree for tuple outputs)

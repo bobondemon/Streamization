@@ -37,7 +37,7 @@ The full output has `(L − 1)·s + k_eff` positions. The offline output then cr
 L_out = (L − 1)·s − 2p + k_eff + op
 ```
 
-(streamization uses this formula to check traced lengths, `axis.py:218-219`.) With `p = 1` in the picture, the offline output is positions `1 .. 8`.
+(streamization uses this formula to check traced lengths, `axis.py:216-217`.) With `p = 1` in the picture, the offline output is positions `1 .. 8`.
 
 **The `S, a, b` rule.** Offline output frame `m'` is full-output position `m = m' + p`. Input frame `i` affects it when `i·s ≤ m' + p ≤ i·s + k_eff − 1`, i.e.
 
@@ -110,7 +110,7 @@ Along integer-stride paths, `[j·S + a, j·S + b]` is the exact dependency set (
 | `Fraction` fields | `streamization/temporal.py:119-121`, `analysis.py:14` | `S, a, b` |
 | `rate` | `streamization/temporal.py:135-137` | `1 / S` |
 | convT parameters | `streamization/temporal.py:39-40`, `registry.py:381-386` `_convt_spec` | `p`, `op`, `k_eff` |
-| convT length rule | `streamization/axis.py:218-219` | `(L − 1)·s − 2p + k_eff + op` |
+| convT length rule | `streamization/axis.py:216-217` | `(L − 1)·s − 2p + k_eff + op` |
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:136-151` | |
 | upsample restrictions | `streamization/registry.py:423-435` `_upsample_spec` | integer `f`, nearest only |

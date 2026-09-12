@@ -41,7 +41,7 @@ Demucs dns48 四種都有。`DemucsStreamable` 把 pre-trained 的 encoder、LST
 
 Encoder 的五層無 padding `Conv1d(k=8, s=4)` 只有在（4 倍上取樣後的）長度符合 `85 + 256k` 時才會剛好吃完輸入；原始 `forward` 先 pad 到 `valid_length(L)` 再把輸出 trim 回去。Adapter 把兩者都刪了，所以必須在 valid length `L = 85 + 256·k` 下*呼叫*（`valid_length(80000) = 80213`、`valid_length(800) = 853`）。
 
-這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:136` 會嘗試一串步長：有給 `length_step` 就用它，否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
+這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:134` 會嘗試一串步長：有給 `length_step` 就用它，否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
 
 ### 1.4 Offline 模型的 lookahead 對 latency 的意義
 
@@ -60,7 +60,7 @@ Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：�
 | 正規化 helper | `model_zoo/pretrained_demucs.py:117-119` `normalise` | `x / (floor + std)`，回傳 `std` |
 | 載入 + 保護 | `model_zoo/pretrained_demucs.py:122-131` `load_dns48` | 缺 `denoiser` / 權重時丟 `ZooUnavailable` |
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`、`length_step=256` |
-| 第二長度搜尋 | `streamization/axis.py:129-149` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:147` |
+| 第二長度搜尋 | `streamization/axis.py:127-147` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
 | 範例 | `examples/demucs_dns48.py:63-156` `main` | 音檔 → pad → normalise → streamize → 16 ms chunk → SNR → `DemucsStreamer` |
 | 測試 | `tests/test_pretrained_demucs_dns48.py:12`、`:28`、`:40` | 重取樣相等、adapter == 原版、串流精確 |
 | README 的 adapter 食譜 | `README.md:135-148` "Streamizing your own backbone" | 四種黏合碼 |
@@ -137,7 +137,7 @@ def demucs_dns48_pretrained():
 以及 `length_step` 可以短路掉的第二長度搜尋：
 
 ```python
-# streamization/axis.py:136-148
+# streamization/axis.py:134-146
 steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
 first_err = None
 for d in steps:
@@ -259,7 +259,7 @@ official vs offline SNR = 7.7 dB
 
 * 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node FIFO 模擬，不是第 15 章的閉式解（閉式解只對整數 stride 的鏈成立）。之後每次 256 幀。
 * `7.02e-08` / `109.2 dB` 與存檔報表完全一致（報表第 77-79 行）。
-* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:147`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
+* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:145`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
 * 官方 streamer 以 597 樣本的 frame（37.3 ms）工作，resample lookahead 64 樣本（總計 41.3 ms），也就是它*近似*了 sinc，並用 running std 做正規化；對同一個 offline 輸出量測只有 7.7 dB。我們的串流之所以精確，是因為正規化在 graph 外面、用的是 offline 模型同一個 `std` —— 這也是誠實的但書：實際部署必須選一個*因果的*正規化，而 adapter 正好指出這個選擇住在哪裡（`normalise`，一行）。
 
 ### 3.4 三個測試

@@ -37,7 +37,7 @@
 L_out = (L − 1)·s − 2p + k_eff + op
 ```
 
-（streamization 用這條式子檢查 trace 出來的長度，`axis.py:218-219`。）上圖若 `p = 1`，offline 輸出就是位置 `1 .. 8`。
+（streamization 用這條式子檢查 trace 出來的長度，`axis.py:216-217`。）上圖若 `p = 1`，offline 輸出就是位置 `1 .. 8`。
 
 **`S, a, b` 規則。** offline 輸出的第 `m'` 幀是完整輸出的位置 `m = m' + p`。受輸入幀 `i` 影響的條件是 `i·s ≤ m' + p ≤ i·s + k_eff − 1`，即
 
@@ -110,7 +110,7 @@ min_hop = lcm( numerator(S_n)  for all nodes n )
 | `Fraction` 欄位 | `streamization/temporal.py:119-121`、`analysis.py:14` | `S, a, b` |
 | `rate` | `streamization/temporal.py:135-137` | `1 / S` |
 | convT 參數 | `streamization/temporal.py:39-40`、`registry.py:381-386` `_convt_spec` | `p`、`op`、`k_eff` |
-| convT 長度規則 | `streamization/axis.py:218-219` | `(L − 1)·s − 2p + k_eff + op` |
+| convT 長度規則 | `streamization/axis.py:216-217` | `(L − 1)·s − 2p + k_eff + op` |
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | convT / upsample / crop / RNN 的 `S, a, b` | `streamization/analysis.py:136-151` | |
 | upsample 的限制 | `streamization/registry.py:423-435` `_upsample_spec` | 整數 `f`、僅 nearest |

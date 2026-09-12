@@ -44,7 +44,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| batch axis (`batch_dim`) | The dim that changes when `ShapeProp` runs at batch `B+1`; stored per node and written as `'B'` in symbolic state shapes so one analysis serves any batch size. Optional: `batch_dim=None` disables it. `axis.py:162-204`. | [ch08 §1.1](ch08_axis_tracking.md), [ch07 §1.3](ch07_pipeline_and_data_structures.md) |
+| batch axis (`batch_dim`) | The dim that changes when `ShapeProp` runs at batch `B+1`; stored per node and written as `'B'` in symbolic state shapes so one analysis serves any batch size. Optional: `batch_dim=None` disables it. `axis.py:160-202`. | [ch08 §1.1](ch08_axis_tracking.md), [ch07 §1.3](ch07_pipeline_and_data_structures.md) |
 
 ### C
 
@@ -98,7 +98,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | term | definition | see |
 |---|---|---|
 | left / right padding (`pl`, `pr`) | Time-axis padding of a `WINDOW` op. `pl` becomes the FIFO's initial content and shifts `a` by `−pl·S`; `pr` is only ever injected by `flush`. `padding="same"` is split PyTorch's way. `temporal.py:35-36`, `registry.py:222-250`. | [ch06 §1.1](ch06_exact_fifo_semantics.md), [ch09 §2.5](ch09_registry_op_handlers.md) |
-| `length_step` | The second sequence length used by axis tracking is `L + length_step` (default `2L`). Models valid only at `L0 + k·P` must pass `length_step=P`; otherwise `axis.py:136-148` searches smooth numbers and warns. | [ch08 §1.2](ch08_axis_tracking.md), [ch16 §1.3](ch16_case_study_demucs_dns48.md) |
+| `length_step` | The second sequence length used by axis tracking is `L + length_step` (default `2L`). Models valid only at `L0 + k·P` must pass `length_step=P`; otherwise `axis.py:134-146` searches smooth numbers and warns. | [ch08 §1.2](ch08_axis_tracking.md), [ch16 §1.3](ch16_case_study_demucs_dns48.md) |
 | lookahead | `max(b, 0)`: how many net-input frames *after* the anchor an output frame needs. The first `b` input frames of a stream produce nothing; an exact streamer's latency is `lookahead + hop`. `temporal.py:147-149`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md), [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 
 ### M
@@ -137,7 +137,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | term | definition | see |
 |---|---|---|
 | `S` (cumulative / effective stride) | Net-input frames per output frame, a `Fraction` (`2` after a stride-2 conv, `2/3` after a stride-3 transposed conv). Distill's effective stride. `temporal.py:119`. | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
-| `ShapeProp` | The `fx.Interpreter` subclass that records every node's output shape and dtype. Stage 1 runs it three times (length `L`, second length, batch `B+1`) through `_Prop`, which names the failing node. `axis.py:28-56`. | [ch02 §1.4](ch02_torch_fx_primer.md), [ch08 §2.1](ch08_axis_tracking.md) |
+| `ShapeProp` | The `fx.Interpreter` subclass that records every node's output shape and dtype. Stage 1 runs it three times (length `L`, second length, batch `B+1`) through `_Prop`, which names the failing node. `axis.py:26-54`. | [ch02 §1.4](ch02_torch_fx_primer.md), [ch08 §2.1](ch08_axis_tracking.md) |
 | `StateSpec` | One carried state: `name`, `owner`, `role` (`fifo`, `sync`, `tail`, `drop`, `hold`, `h`, `c`), symbolic `shape` with `'B'` / `'T'`, `dtype`, `init_frames` / `init_value` / `init_tensor`, `steady_frames`, `max_frames`, `frame_numel`, and `bytes_steady` / `bytes_max`. `temporal.py:54-104`. | [ch07 §2.3](ch07_pipeline_and_data_structures.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | steady state | The regime after warm-up in which, at multiples of `min_hop`, every `N_n(T)` is affine in the call index with slope `hop / S_n`, so every state size and per-call shape is constant. Read off at `T_steady = T_max`. `README.md:114-116`. | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | `StreamizeResult` | What `streamize()` returns: `forward_gm`, `flush_gm`, `state_specs`, `hop`, `min_hop`, `analysis` (the `Report`), `example_batch`, `time_dim`, plus `init_state()` and `runner()`. `temporal.py:152-181`. | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
@@ -150,7 +150,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | tail state | The last `tau = max(k_eff − s, 0)` frames of a transposed conv's overlap-add accumulator, which still await the next input frame; stored bias-free with a fixed size. `analysis.py:231-233`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.3](ch13_builder_rnn_convt_upsample_crop.md) |
 | `tau` / `D` / `h` (transposed conv) | `tau = max(k_eff − s, 0)` overlap tail; `D = p + max(0, s − k_eff)` frames removed at the end of the stream; `h = max(0, D − tau − op)` frames the forward path must hold back. `analysis.py:101-105` `_convt_consts`. | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md), [ch11 §1.4](ch11_analysis_counts_and_states.md) |
 | `TemporalSpec` | A handler's description of how one node behaves along time: `kind`, `time_dim` / `out_time_dim`, `k_eff`, `s`, `pl`, `pr`, `pad_value`, `f`, `p`, `op`, `crop`, `kernel_index`, `batch_first`, `compute`, `extra`, and the `k_fwd` property. `temporal.py:27-51`. | [ch07 §2.2](ch07_pipeline_and_data_structures.md), [ch09 §1.1](ch09_registry_op_handlers.md) |
-| time axis (`time_dim`) | The dim along which the sequence is chunked. Given for the input (`time_dim=-1` by default) and found for every other node as "the unique dim whose size changes with `L`"; `LAYOUT` ops may move it (`out_time_dim`). `axis.py:90-100`. | [ch08 §1.1](ch08_axis_tracking.md), [ch07 §2.2](ch07_pipeline_and_data_structures.md) |
+| time axis (`time_dim`) | The dim along which the sequence is chunked. Given for the input (`time_dim=-1` by default) and found for every other node as "the unique dim whose size changes with `L`"; `LAYOUT` ops may move it (`out_time_dim`). `axis.py:88-98`. | [ch08 §1.1](ch08_axis_tracking.md), [ch07 §2.2](ch07_pipeline_and_data_structures.md) |
 | `T_max` | Horizon of the frame-count simulation: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` rounded up to a multiple of `hop`, so that warm-up is over and the horizon is a hop multiple; `steady_frames` are read at `T_max`. `analysis.py:329-330`. | [ch10 §1.3](ch10_analysis_rf_pass.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 
 ### U

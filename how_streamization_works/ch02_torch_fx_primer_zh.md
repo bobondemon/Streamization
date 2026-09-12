@@ -92,7 +92,7 @@
 | `symbolic_trace` | `streamization/__init__.py:27`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
 | 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:302-303, 335-336`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
 | 依 `op` / `target` 分派 | `streamization/registry.py:938-964`：`call_function` 查 `FUNCTION_TABLE[n.target]`、`call_method` 查 `METHOD_TABLE[n.target]` | 第 9 章 |
-| `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:28-56` `_Prop`；`axis.py:129-158` 用它跑三次 | 第 8 章 |
+| `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:26-54` `_Prop`；`axis.py:127-156` 用它跑三次 | 第 8 章 |
 | `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker`：記錄每個 node 輸出所占用的 storage | 第 14 章 |
 | 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/builder.py:256, 288`（`node_copy`）、`:304, 317`（`create_node`）、`:324`（`map_arg`）、`:596-607`（`lint`、`GraphModule`） | 第 12–13 章 |
 | 值為 `int` 的 node | `streamization/registry.py:596-613` `_size`、`_int_arith`：分類成 `CONST`，依賴序列長度時標上 `dyn_time` | 第 8–9 章 |
@@ -449,10 +449,10 @@ Share(gm).run(x)
 印出 `transpose`、`getitem`、`getitem_1`、`output`：`transpose` 回傳 view；`getitem` 從 tuple 裡取出同一個 tensor 物件；`output` 直接回傳它的輸入。其他 node（conv、relu、add、pool、gru、fc）都配置新的 storage。量測 working buffer 時若按 tensor 計算，這些 view 會被重複計入；所以第 14 章的 `_LiveTracker` 記的是 `(storage 指標, 大小)` 的集合，而不是 tensor。（在 `run_node` 裡讀 `self.env[a]` 是安全的：`Interpreter` 要等到某個值的最後一個 user 執行 *完* 才把它從 `env` 釋放。）
 </details>
 
-**E4.** 本 repo 的 `_Prop`（`streamization/axis.py:28-56`）繼承 `ShapeProp`，但它的 `run_node` 呼叫的是 `fx.Interpreter.run_node(self, n)` 而不是 `super().run_node(n)`。為什麼？
+**E4.** 本 repo 的 `_Prop`（`streamization/axis.py:26-54`）繼承 `ShapeProp`，但它的 `run_node` 呼叫的是 `fx.Interpreter.run_node(self, n)` 而不是 `super().run_node(n)`。為什麼？
 
 ```python
-# streamization/axis.py:35-56
+# streamization/axis.py:33-54
 def run_node(self, n):
     try:
         result = fx.Interpreter.run_node(self, n)

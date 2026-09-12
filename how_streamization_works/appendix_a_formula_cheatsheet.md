@@ -66,17 +66,17 @@ The repo walks **forward** in topological order from the input (`S = 1, a = b = 
 
 Consequences per window layer: `rf' = rf + (k_eff − 1)·S` (Eq. 2 one term at a time) and `−a' = −a + pl·S` (Eq. 9 read forward).
 
-## A.4 Offline output-length rules (`_expected_out_len`, `streamization/axis.py:212-224`)
+## A.4 Offline output-length rules (`_expected_out_len`, `streamization/axis.py:210-222`)
 
 Used by stage 1 to check every handler's `TemporalSpec` against the traced shapes at both sequence lengths.
 
 | `Kind` | `L_out` for `L` input frames | code | chapter |
 |---|---|---|---|
-| `POINTWISE`, `LAYOUT`, `RNN`, `SYNC` | `L` | `axis.py:214-215` | [ch08 §1.3](ch08_axis_tracking.md) |
-| `WINDOW` | `(L + pl + pr − k_eff) // s + 1` | `axis.py:216-217` | [ch08 §1.3](ch08_axis_tracking.md) |
-| `CONVT` | `(L − 1)·s − 2p + k_eff + op` | `axis.py:218-219` | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md) |
-| `UPSAMPLE` | `L·f` | `axis.py:220-221` | [ch05 §1.3](ch05_fractional_rates_and_min_hop.md) |
-| `CROP_HEAD`, `CROP_TAIL` | `L − c` | `axis.py:222-223` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md) |
+| `POINTWISE`, `LAYOUT`, `RNN`, `SYNC` | `L` | `axis.py:212-213` | [ch08 §1.3](ch08_axis_tracking.md) |
+| `WINDOW` | `(L + pl + pr − k_eff) // s + 1` | `axis.py:214-215` | [ch08 §1.3](ch08_axis_tracking.md) |
+| `CONVT` | `(L − 1)·s − 2p + k_eff + op` | `axis.py:216-217` | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md) |
+| `UPSAMPLE` | `L·f` | `axis.py:218-219` | [ch05 §1.3](ch05_fractional_rates_and_min_hop.md) |
+| `CROP_HEAD`, `CROP_TAIL` | `L − c` | `axis.py:220-221` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md) |
 
 ## A.5 Emitted-frame counts `N(T)` and state sizes (`_pass_counts`, `streamization/analysis.py:189-271`)
 
