@@ -9,7 +9,7 @@
 * Read `emit_upsample`, `emit_crop_head` / `emit_crop_tail` and `_rest_index`.
 * Walk the generated code of `convt_basic`, trace the states of a big-padding transposed conv call by call, and watch a GRU's hidden state stay untouched by empty chunks.
 
-Prerequisites: [ch11](ch11_analysis_counts_and_states.md) (`tau`, `D`, `h`, state roles) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery).
+Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transposed conv needs `tail / drop / hold`, and `tau`, `D`, `h`), [ch11](ch11_analysis_counts_and_states.md) (the frame counts and shape of each state) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery).
 
 ## 1. Concept
 
@@ -58,7 +58,7 @@ out  = _AddBias(y)                                 # bias added once, here
 Two design decisions deserve a *why*:
 
 * **Bias after overlap-add.** `ConvTranspose` adds its bias once per output frame. Inside the overlap region two contributions are summed; if each carried the bias, overlapped frames would get it twice. Frames also sit in the `tail` across calls, so a bias would have to be subtracted and re-added. Hence `_StreamConvT` (`builder.py:90-102`) calls `F.conv_transpose*d` with `bias=None`, the tail is bias-free, and `_AddBias` (`:119-131`) adds `b.view(1, C, 1, …)` exactly once to the frames that are emitted. `tests/test_convtranspose.py:26-33` sets every bias to 3.0 to catch a double add.
-* **Drop as a length-only `int8` tensor.** The graph is functional: every piece of state must be a tensor that goes out and comes back. The only information "frames still to drop" needs is an integer, so it is stored as the *length* of a tensor of shape `(T,)` and dtype `int8` — `size(drop, 0)` reads it, `narrow(drop, 0, 0, L − d)` decrements it, and it costs one byte per remaining frame (zero at steady state, ch11 §3.3). `emit_crop_head` uses the same device.
+* **Drop as a length-only `int8` tensor.** The graph is functional: every piece of state must be a tensor that goes out and comes back. The only information "frames still to drop" needs is an integer, so it is stored as the *length* of a tensor of shape `(T,)` and dtype `int8` — `size(drop, 0)` reads it, `narrow(drop, 0, 0, L − d)` decrements it, and it costs one byte per remaining frame (zero at steady state, ch11 §3.2). `emit_crop_head` uses the same device.
 
 ### 1.4 `emit_upsample`
 
@@ -85,21 +85,52 @@ Two design decisions deserve a *why*:
 | empty-chunk test | `tests/test_rnn.py:35-56` | hidden untouched |
 | convT state test | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |
 
-The gate:
+`emit_rnn` in full:
 
 ```python
-# streamization/builder.py:450-455, 465-467
-gate = self.gt0(nfr)
+# streamization/builder.py:433-467
+def emit_rnn(self, n: Node, info: NodeInfo):
+    spec = info.spec
+    t = spec.time_dim
+    src = self._time_src(n, t)
+    x = self.lookup(src)
+    rank = len(self.infos[src.name].shape)
+    self.root[n.target] = self.gm.get_submodule(n.target)
+    nfr = self.size(x, t)
+    x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
+    lstm = spec.compute["lstm"]
+    if lstm:
+        h_in = tuple(self.state_in[st.name] for st in info.states)
+    else:
+        h_in = self.state_in[info.states[0].name]
+    out = self.g.call_module(n.target, (x1, h_in))
+    y = self.g.call_function(operator.getitem, (out, 0))
+    h1 = self.g.call_function(operator.getitem, (out, 1))
+    gate = self.gt0(nfr)
 
-def select(new, old):
-    # old + (new - old) * (n > 0)
-    d = self.g.call_function(operator.sub, (new, old))
-    return self.g.call_function(operator.add, (old, self.g.call_function(operator.mul, (d, gate))))
-...
-    new_h = select(h1, h_in)
-    self.state_out[info.states[0].name] = new_h
-    self.env[n] = (y_out, new_h)
+    def select(new, old):
+        # old + (new - old) * (n > 0)
+        d = self.g.call_function(operator.sub, (new, old))
+        return self.g.call_function(operator.add, (old, self.g.call_function(operator.mul, (d, gate))))
+
+    y_out = self.narrow(y, t, 0, nfr)
+    if lstm:
+        hs = tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
+        new_h = tuple(select(hs[i], h_in[i]) for i in range(2))
+        for st, v in zip(info.states, new_h):
+            self.state_out[st.name] = v
+        self.env[n] = (y_out, new_h)
+    else:
+        new_h = select(h1, h_in)
+        self.state_out[info.states[0].name] = new_h
+        self.env[n] = (y_out, new_h)
 ```
+
+* Line 439: the RNN module goes into the new `root` under its original target (like the ordinary modules of ch12 §1.5, so the parameters are shared).
+* Lines 440-441: `nfr` and `pad_to_≥1` (§1.1).
+* Lines 443-449: the state is passed as the RNN's second argument — one placeholder for a GRU, a tuple of the two `(h, c)` placeholders for an LSTM; then two `getitem`s split `(y, h1)`.
+* Lines 450-455: the gate and `select` (§1.2). `gt0` is ch12 §1.4's integer helper; it emits the `size > 0` node.
+* Lines 457-467: the output is narrowed to `nfr` frames; the new states go into `state_out`, and `env[n]` is stored as a tuple for the original graph's `getitem`s (§1.2).
 
 The overlap-add core and the forward / flush split:
 
@@ -151,7 +182,6 @@ e = by_name("convt_basic"); m, x = e.build(), e.example_input(); r = streamize(m
 an = r.analysis.analysis
 print([(n, _convt_consts(an.infos[n].spec)) for n in ("body_0", "body_2")])
 print([(s.name, s.role, s.init_frames, s.steady_frames) for s in r.state_specs])
-print(r.forward_gm.code)
 ```
 
 ```
@@ -159,7 +189,7 @@ print(r.forward_gm.code)
 [('s0_body_0_tail', 'tail', 2, 2), ('s1_body_0_drop', 'drop', 1, 0), ('s2_body_2_tail', 'tail', 2, 2), ('s3_body_2_drop', 'drop', 1, 0)]
 ```
 
-The first layer's block of the printed code, annotated (the second layer is the same with `s = 1`, `k = 3`):
+The first layer's block of the code printed by `print(r.forward_gm.code)`, annotated (the `= None`s omitted; the second layer is the same with `s = 1`, `k = 3`; the line numbers are where in `builder.py` each line is emitted):
 
 ```python
 def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_drop):
@@ -199,7 +229,18 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
     return (body_2__bias, narrow_4, narrow_6, narrow_11, narrow_13)
 ```
 
-Note `add_2 = 2 + mul_2`: `tau` is a Python int, so `add(tau, ns)` folded the constant and only the dynamic `ns` became a node (ch12 §1.4). Streaming 30 frames with `hop = 1` gives `2` output frames per call from the first call on (`out/call = hop / S = 1 / (1/2) = 2`) and `allclose == True`; the states keep the shapes `[(1, 3, 2), (0,), (1, 1, 2), (0,)]` — both drop counters are already empty after the first frame.
+Note `add_2 = 2 + mul_2`: `tau` is a Python int, so `add(tau, ns)` folded the constant and only the dynamic `ns` became a node (ch12 §1.4). Feed it frame by frame with `hop = 1`:
+
+```python
+run = r.runner()
+print([run.feed(x[..., i:i + 1]).shape[-1] for i in range(6)], [tuple(s.shape) for s in run.states])
+```
+
+```
+[0, 2, 2, 2, 2, 2] [(1, 3, 2), (0,), (1, 1, 2), (0,)]
+```
+
+In steady state each call emits `2` frames (`out/call = hop / S = 1 / (1/2) = 2`), but the first call emits 0 (exercise E1 explains why). The state shapes are fixed from the first frame on: the two tails hold 2 frames each, and both drop counters are already empty.
 
 ### 3.2 Big padding: tail, drop and hold call by call
 
@@ -278,7 +319,20 @@ For an LSTM that returns its state tuple (`model_zoo/rnn.py:42-52`, `y * 2, (h, 
 
 <details><summary>Answer</summary>
 
-Follow the counts of ch11: layer 1 (`s = 2, p = 1, h = 0`) has `N = max(0, 2T − 1)`, i.e. `[0, 1, 3, 5, …]` — after the first frame the accumulator emits `n·s = 2` frames, its drop counter removes 1, and **1** frame reaches the ReLU and layer 2. Layer 2 (`s = 1, p = 1, h = 0`) has `N = max(0, N_in − 1) = [0, 0, 2, 4, …]`: its own drop counter (init 1) swallows that single frame, so the model emits 0. From the second call on both drops are empty and each layer passes 2 frames per call. Streaming the first layer alone prints `[1, 2, 2, 2]`; both layers print `[0, 2, 2, 2]` (`an.infos["body_0"].counts[:5] = [0, 1, 3, 5, 7]`, `body_2 = [0, 0, 2, 4, 6]`).
+Follow the counts of ch11: layer 1 (`s = 2, p = 1, h = 0`) has `N = max(0, 2T − 1)`, i.e. `[0, 1, 3, 5, …]` — after the first frame the accumulator emits `n·s = 2` frames, its drop counter removes 1, and **1** frame reaches the ReLU and layer 2. Layer 2 (`s = 1, p = 1, h = 0`) has `N = max(0, N_in − 1) = [0, 0, 2, 4, …]`: its own drop counter (init 1) swallows that single frame, so the model emits 0. From the second call on both drops are empty and each layer passes 2 frames per call. Check with the two layers' `counts` and by streaming the first layer alone:
+
+```python
+e = by_name("convt_basic"); m, x = e.build(), e.example_input(); r = streamize(m, x)
+an = r.analysis.analysis
+print(an.infos["body_0"].counts[:5].tolist(), an.infos["body_2"].counts[:5].tolist())
+run1 = streamize(Seq(m.body[0]), x).runner()
+print([run1.feed(x[..., i:i + 1]).shape[-1] for i in range(4)])
+```
+
+```
+[0, 1, 3, 5, 7] [0, 0, 2, 4, 6]
+[1, 2, 2, 2]
+```
 </details>
 
 **E2.** Explain, using `_AddBias.forward` (`builder.py:125-131`), what shape the bias is viewed as for a 2d transposed conv with time on the width axis, and why the same module works for both `nd = 1` and `nd = 2`.
@@ -292,14 +346,33 @@ Follow the counts of ch11: layer 1 (`s = 2, p = 1, h = 0`) has `N = max(0, 2T �
 
 <details><summary>Answer</summary>
 
-States: `s0_c_fifo` (fifo, init 2), `s1_getitem_drop` (drop, init 2, `int8`), `s2_getitem_1_hold` (hold, steady 1). The conv with `p = 2` produces `20 + 2 = 22` frames offline; the crops leave `22 − 2 − 1 = 19`. Streaming emits 19 frames in total (2 dropped once by the counter, 1 permanently kept in the hold buffer); the last frame is in the residual `hold` state returned by `flush_gm` and never output — exactly the frame `[..., :-1]` discards.
+States: `s0_c_fifo` (fifo, init 2), `s1_getitem_drop` (drop, init 2, `int8`), `s2_getitem_1_hold` (hold, steady 1). The conv with `p = 2` produces `20 + 2 = 22` frames offline; the crops leave `22 − 2 − 1 = 19`. Streaming emits 19 frames in total (2 dropped once by the counter, 1 permanently kept in the hold buffer); the last frame is in the residual `hold` state returned by `flush_gm` and never output — exactly the frame `[..., :-1]` discards. We call `flush_gm` directly here (rather than `run.flush()`) to see the residual states it returns:
+
+```python
+import sys; sys.path.insert(0, "tests")
+from test_analysis import _Crop
+torch.manual_seed(0)
+mc = _Crop().eval(); xc = torch.randn(1, 2, 20); rc = streamize(mc, xc)
+print([(s.name, s.role, s.init_frames, s.steady_frames) for s in rc.state_specs])
+run = rc.runner(); outs = [run.feed(xc[..., i:i + 1]) for i in range(20)]
+y, *residual = rc.flush_gm(xc[..., 20:], *run.states)
+outs.append(y)
+print(sum(o.shape[-1] for o in outs), mc(xc).shape[-1], torch.allclose(torch.cat(outs, -1), mc(xc), atol=1e-6), [tuple(s.shape) for s in residual])
+```
+
+```
+[('s0_c_fifo', 'fifo', 2, 2), ('s1_getitem_drop', 'drop', 2, 0), ('s2_getitem_1_hold', 'hold', 0, 1)]
+19 19 True [(1, 2, 2), (0,), (1, 2, 1)]
+```
+
+The last residual state, `(1, 2, 1)`, is that one frame in the hold.
 </details>
 
 **E4.** Why can the flush graph set the new `tail` to `narrow(acc, t, 0, 0)` (empty) instead of `tau` frames?
 
 <details><summary>Answer</summary>
 
-At flush there is no next input frame, so the last `tau` accumulator frames are already final: nothing will be added to them. `e1 = pad(acc, right = op)` releases the whole accumulator (plus the output padding), and the `keep = D` cut then removes the frames that the offline `padding=p` would have removed from the end. The empty tail keeps the output tuple's arity constant (`(y_tail, *residual_states)`), which `StreamRunner.flush` relies on.
+At flush there is no next input frame, so the last `tau` accumulator frames are already final: nothing will be added to them. `e1 = pad(acc, right = op)` releases the whole accumulator (plus the output padding), and the `keep = D` cut then removes the frames that the offline `padding=p` would have removed from the end. But the flush graph must still return a value for every state: `emit_output` returns all new states in `state_specs` order (ch12 §1.3), and the empty tail is the value in the tail's slot. `StreamRunner.flush` takes only the first element of the result and then resets the states to their initial values (`runner.py:40-45`), so these residual states are never used again.
 </details>
 
 ## Next
