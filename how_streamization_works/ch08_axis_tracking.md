@@ -31,11 +31,11 @@ The second run doubles the length rather than adding a few frames, for two reaso
 * With a large cumulative stride (ResNet's `S = 32`), a few extra frames may not change the output length of deep layers at all, and those nodes would be misjudged as having no time axis (exercise E2). Doubling always changes every downstream length.
 * A model made of stride-`P` blocks plus skip connections (a U-Net) only runs when `L` is a multiple of `P`; if `L` itself runs, `2L` preserves the divisibility.
 
-Some models only accept lengths of the form `L0 + k·P` (valid convs plus skips, Demucs' `P = 256`, chapter 16), and those cannot even run at `2L`. `_propagate_all` then tries `L + d` for `d` taken from the *smooth numbers* `2^a 3^b 5^c` (167 of them `≤ 8192`, `axis.py:113-126`) until one runs, and warns you to pass `length_step=d` directly next time (§3.4).
+Some models only accept lengths of the form `L0 + k·P` (valid convs plus skips, Demucs' `P = 256`, chapter 16), and those cannot even run at `2L`. `_propagate_all` then tries `L + d` for `d` taken from the *smooth numbers* `2^a 3^b 5^c` (167 of them `≤ 8192`, `axis.py:111-124`) until one runs, and warns you to pass `length_step=d` directly next time (§3.4).
 
 ### 1.3 Trust but verify: per-kind length checks
 
-Once the time axis is known, the registry's handler (chapter 9) reads the op's parameters (`k, s, pl, pr, …`) from the module or the call arguments and produces the node's `TemporalSpec`. The three shape runs are an *independent observation* of the same op. `_check` (`axis.py:227-257`) compares the two: from the kind and parameters the handler gave, it *predicts* the output length for the reference input length `L_in`; if either run observed a different `L_out`, the classification is wrong, and an `AxisTrackingError` says exactly what does not match. A wrongly read `kernel_index`, a mis-bound functional argument, or an op misclassified as `LAYOUT` (e.g. a flatten that merges time away, chapter 7 exercise E4) are all caught here instead of silently producing a wrong stream.
+Once the time axis is known, the registry's handler (chapter 9) reads the op's parameters (`k, s, pl, pr, …`) from the module or the call arguments and produces the node's `TemporalSpec`. The three shape runs are an *independent observation* of the same op. `_check` (`axis.py:225-255`) compares the two: from the kind and parameters the handler gave, it *predicts* the output length for the reference input length `L_in`; if either run observed a different `L_out`, the classification is wrong, and an `AxisTrackingError` says exactly what does not match. A wrongly read `kernel_index`, a mis-bound functional argument, or an op misclassified as `LAYOUT` (e.g. a flatten that merges time away, chapter 7 exercise E4) are all caught here instead of silently producing a wrong stream.
 
 ### 1.4 Dynamic lengths
 
@@ -45,22 +45,20 @@ In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *
 
 | concept | code | note |
 |---|---|---|
-| wrapped `ShapeProp` | `axis.py:28-56` `_Prop` | names the failing node (chapter 2 exercise E4) |
-| meta → shape / dtype trees | `axis.py:59-72` `_shape_tree`, `_dtype_tree` | tuple outputs map to tuples |
-| per-node record | `axis.py:79-87` `ShapeRuns` | `base, longer, batch, dtype, time_dim, batch_dim, error` |
-| unique-varying-dim rule | `axis.py:90-100` `_varying_dim` | two `AxisTrackingError` raise sites (94, 99) |
-| tuple outputs | `axis.py:103-106` `_infer_tree` | recurses into `(y, h)` shapes |
-| lengthening the input | `axis.py:109-110` `_extend` | appends `n` copies of frame 0 |
-| smooth numbers | `axis.py:113-126` `_candidate_steps` | `2^a 3^b 5^c ≤ 8192` |
-| the three runs | `axis.py:129-159` `_propagate_all` | `L`, then `2L` or the search, then `B + 1` |
-| collecting the runs | `axis.py:162-204` `run_shape_props` | infers `time_dim` / `batch_dim`; deferred errors |
-| per-kind length rules | `axis.py:212-224` `_expected_out_len` | |
-| consistency check | `axis.py:227-257` `_check` | three raise sites (230, 237, 257) |
-| dynamic-length rule | `axis.py:260-261, 277-286` | `_DYN_OK_METHODS`, `_DYN_OK_FUNCTIONS` |
-| final-state rule | `axis.py:287-290` | |
-| main loop | `axis.py:269-305` `classify_graph` | argument rules, then handler, then deferred errors, then `_check` |
-
-(The comment on `ShapeRuns.longer` says "length L + 7"; that is a leftover from an older version — the longer length is actually `2L` or `L + d`.)
+| wrapped `ShapeProp` | `axis.py:26-54` `_Prop` | names the failing node (chapter 2 exercise E4) |
+| meta → shape / dtype trees | `axis.py:57-70` `_shape_tree`, `_dtype_tree` | tuple outputs map to tuples |
+| per-node record | `axis.py:77-85` `ShapeRuns` | `base, longer, batch, dtype, time_dim, batch_dim, error` |
+| unique-varying-dim rule | `axis.py:88-98` `_varying_dim` | two `AxisTrackingError` raise sites (92, 97) |
+| tuple outputs | `axis.py:101-104` `_infer_tree` | recurses into `(y, h)` shapes |
+| lengthening the input | `axis.py:107-108` `_extend` | appends `n` copies of frame 0 |
+| smooth numbers | `axis.py:111-124` `_candidate_steps` | `2^a 3^b 5^c ≤ 8192` |
+| the three runs | `axis.py:127-157` `_propagate_all` | `L`, then `2L` or the search, then `B + 1` |
+| collecting the runs | `axis.py:160-202` `run_shape_props` | infers `time_dim` / `batch_dim`; deferred errors |
+| per-kind length rules | `axis.py:210-222` `_expected_out_len` | |
+| consistency check | `axis.py:225-255` `_check` | three raise sites (228, 235, 255) |
+| dynamic-length rule | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`, `_DYN_OK_FUNCTIONS` |
+| final-state rule | `axis.py:285-288` | |
+| main loop | `axis.py:267-303` `classify_graph` | argument rules, then handler, then deferred errors, then `_check` |
 
 ### 2.1 `_Prop`: a `ShapeProp` that blames the right node
 
@@ -76,7 +74,7 @@ def run_node(self, n):
         raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
 ```
 
-Chapter 2's exercise E4 explains why `run_node` is rewritten: the stock `ShapeProp` prints the whole traceback on an exception and re-raises it as a `RuntimeError`, while `_Prop` turns it into a one-line `AxisTrackingError` that names the node. `what` is one of `"example input is run"`, `"sequence length changes"`, `"batch size changes"`, so the message says *which* run broke (§3.2). Lines 43–55 then, like the stock version, use `map_aggregate` to store a `TensorMetadata` per tensor (a GRU returning `(y, h)` therefore gets a tuple), plus an extra `meta["type"]`. `run_shape_props` re-raises the error `from None` at `:181-182`, removing the Interpreter's "While executing …" noise.
+Chapter 2's exercise E4 explains why `run_node` is rewritten: the stock `ShapeProp` prints the whole traceback on an exception and re-raises it as a `RuntimeError`, while `_Prop` turns it into a one-line `AxisTrackingError` that names the node. `what` is one of `"example input is run"`, `"sequence length changes"`, `"batch size changes"`, so the message says *which* run broke (§3.2). Lines 41–53 then, like the stock version, use `map_aggregate` to store a `TensorMetadata` per tensor (a GRU returning `(y, h)` therefore gets a tuple), plus an extra `meta["type"]`. `run_shape_props` re-raises the error `from None` at `:179-180`, removing the Interpreter's "While executing …" noise.
 
 ### 2.2 The rule itself
 
@@ -95,7 +93,7 @@ def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
     return diff[0]
 ```
 
-`s0`, `s1` are the same node's shapes in two runs; `diff` is the dims whose sizes differ. The three branches are the three outcomes of §1.1. When a node outputs a tuple, `_infer_tree` (`:103-106`) applies it to every element separately, e.g. `(1, None)` for a GRU. The same function finds the batch axis (`what = "batch"`), but batch failures are swallowed (`run_shape_props:197-202`) — the batch axis only serves chapter 7's `'B'` symbol, it is not needed for correctness.
+`s0`, `s1` are the same node's shapes in two runs; `diff` is the dims whose sizes differ. The three branches are the three outcomes of §1.1. When a node outputs a tuple, `_infer_tree` (`:101-104`) applies it to every element separately, e.g. `(1, None)` for a GRU. The same function finds the batch axis (`what = "batch"`), but batch failures are swallowed (`run_shape_props:195-200`) — the batch axis only serves chapter 7's `'B'` symbol, it is not needed for correctness.
 
 ### 2.3 The three runs
 
@@ -123,7 +121,7 @@ if length_step is None and d != L:
 * `_extend(x, t, d)` appends `d` copies of frame 0 along the time axis `t`, so the first candidate `d = L` is exactly `2L`; the smooth numbers come after it. If the user passed `length_step`, only that one is tried.
 * If every candidate fails (the `for … else`), the first failure is raised — usually the most meaningful one.
 
-The batch run (`:150-157`) is optional: if it fails, a warning says "batch axis tracking disabled: node '…' …; pass batch_dim=None to silence" and every `batch_dim` becomes `None` (§3.5). Line 158 finally runs the original input once more, so that `node.meta` is left at the base shapes for the later stages.
+The batch run (`:148-155`) is optional: if it fails, a warning says "batch axis tracking disabled: node '…' …; pass batch_dim=None to silence" and every `batch_dim` becomes `None` (§3.5). Line 156 finally runs the original input once more, so that `node.meta` is left at the base shapes for the later stages.
 
 ### 2.4 The consistency check
 
@@ -144,7 +142,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     return None
 ```
 
-These are the offline output-length formulas of chapter 3 (conv) and chapter 5 (transposed conv, upsample, crop). `_check` first handles a few special cases: a `CONST` whose output nevertheless varies with the length (`:229-230`, e.g. an `arange` over a dynamic length), a non-`CONST` whose time axis became `None` (`:236-237`, "time axis lost"), and placeholders, `output` nodes and tuple outputs (skipped). It then picks a reference input (`:241-249`: the first input node whose time dim equals `spec.time_dim`) and compares once for each of the base and longer runs:
+These are the offline output-length formulas of chapter 3 (conv) and chapter 5 (transposed conv, upsample, crop). `_check` first handles a few special cases: a `CONST` whose output nevertheless varies with the length (`:227-228`, e.g. an `arange` over a dynamic length), a non-`CONST` whose time axis became `None` (`:234-235`, "time axis lost"), and placeholders, `output` nodes and tuple outputs (skipped). It then picks a reference input (`:239-247`: the first input node whose time dim equals `spec.time_dim`) and compares once for each of the base and longer runs:
 
 ```python
 # streamization/axis.py:250-255
@@ -160,7 +158,7 @@ for run in ("base", "longer"):
 
 ### 2.5 The main loop and deferred errors
 
-`classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`:277-290`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
+`classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`:275-288`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
 
 ```python
 # streamization/axis.py:289-298
@@ -236,7 +234,7 @@ bad_flatten_time | node = body_1 | reason = fails when the sequence length chang
 bad_linear_over_time | node = body_0 | reason = fails when the sequence length changes (RuntimeError: mat1 and mat2 shapes cannot be multiplied (2x40 and 20x20))
 ```
 
-Both come from `_Prop.run_node` (`axis.py:42`), during the *second* run: `Flatten(1) → Linear(40, 3)` and a `Linear(20, 20)` over time both bake the sequence length into a weight's shape and simply cannot run at `2L`. Such models never pass the shape runs. (A lone `x.flatten(1)` *does* run at `2L`; it is caught later by `_check`, see chapter 7 exercise E4.)
+Both come from `_Prop.run_node` (`axis.py:40`), during the *second* run: `Flatten(1) → Linear(40, 3)` and a `Linear(20, 20)` over time both bake the sequence length into a weight's shape and simply cannot run at `2L`. Such models never pass the shape runs. (A lone `x.flatten(1)` *does* run at `2L`; it is caught later by `_check`, see chapter 7 exercise E4.)
 
 ### 3.3 A deferred error: attention
 
@@ -372,18 +370,18 @@ print(inf["transpose"].out_time_dim, inf["transpose"].batch_dim)      # 0 2
 Deep output lengths are about `L/32`; 7 more input frames may leave them unchanged, so `_varying_dim` finds no varying dim and treats those nodes as having no time axis (or `_check` complains). Doubling `L` always changes every downstream length, and keeps the divisibility that U-Net-like models needing `L ≡ 0 (mod P)` rely on.
 </details>
 
-**E3.** `streamize(m, torch.randn(20), time_dim=-1)` — a 1-D input without a batch. What does `run_shape_props` do about the batch axis (`axis.py:168-171`)?
+**E3.** `streamize(m, torch.randn(20), time_dim=-1)` — a 1-D input without a batch. What does `run_shape_props` do about the batch axis (`axis.py:166-169`)?
 
 <details><summary>Answer</summary>
 
-`t = 0` coincides with `b = 0` (the default `batch_dim = 0`), so line 171 sets `b` to `None`: the batch run is silently skipped, every node's `batch` and `batch_dim` are `None`, and every state shape uses concrete sizes instead of `'B'`. Passing `batch_dim=None` explicitly states the same intent.
+`t = 0` coincides with `b = 0` (the default `batch_dim = 0`), so line 169 sets `b` to `None`: the batch run is silently skipped, every node's `batch` and `batch_dim` are `None`, and every state shape uses concrete sizes instead of `'B'`. Passing `batch_dim=None` explicitly states the same intent.
 </details>
 
 **E4.** `x + torch.arange(x.size(-1))` — which rule rejects it first, and with what message? Try it (`model_zoo/unsupported.py:77-79`).
 
 <details><summary>Answer</summary>
 
-`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry.py:805`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry.py:185-187`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:277-286` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
+`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry.py:805`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry.py:185-187`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
 </details>
 
 ## Next
