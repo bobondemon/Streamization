@@ -4,61 +4,75 @@
 
 ## 目標
 
-* 精確陳述本 repo 的串流契約：每個 temporal node 都是一個 FIFO，初始內容是它的 left padding，只吐出「已完全確定」的幀。
-* 知道每種 `Kind` 在看過 `T` 個網路輸入幀後的吐出幀數 `N(T)`，以及 state 大小（init / steady / max）如何由它導出。
-* 理解 lookahead（前瞻）與 warm-up（暖機），為何 `flush()` 必須注入每一層「自己的」right padding，為何結果與切塊方式無關，以及 steady-state（穩態）定理（在 `min_hop` 的倍數下 shape 固定）。
+* 精確陳述本 repo 的串流契約：每個有記憶的 node 都是一個 FIFO，初始內容是它的 left padding，只吐出「已完全確定」的幀。
+* 知道每種 `Kind` 在看過 `T` 個網路輸入幀後吐出的幀數 `N(T)`，以及 state 大小（init / steady / max）怎麼從 `N(T)` 算出來。
+* 理解 lookahead（前瞻）與 warm-up（暖機）、為什麼 `flush()` 必須讓每一層補「自己的」right padding、為什麼結果與切塊方式無關，以及 steady-state（穩態）定理：hop 是 `min_hop` 的倍數時每次呼叫的 shape 固定。
 * 分辨 **keeping** buffer（呼叫之間攜帶的）與 **working** buffer（單次呼叫中的峰值）。
 
-先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（`S, a, b`）、[第 5 章](ch05_fractional_rates_and_min_hop_zh.md)（`min_hop`）。
+先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（`S, a, b`、錨點、lookahead）、[第 4 章](ch04_multipath_alignment_zh.md)（delay line）、[第 5 章](ch05_fractional_rates_and_min_hop_zh.md)（`min_hop`、transposed conv 與 crop 的 state）。
 
 ## 1. 觀念
 
 ### 1.1 契約（README "Semantics"）
 
-每個 temporal node 都保有一個 **input FIFO**，初始內容是該層的 **left padding** — conv / average pool / `F.pad` 是 `pl` 幀的零，max-pooling 是 `pl` 幀的 `−inf`（對負數輸入而言，零會是錯誤的最大值）。每次呼叫它把新幀接在後面，吐出所有「由目前看到的內容就能 **完全確定**」的輸出幀，其餘留著。沒有任何東西被重算，也沒有任何東西被猜測；這就是串流對任何切塊都精確的原因。
+所謂 **有記憶的 node**，是輸出需要用到「之前的呼叫送進來的幀」的 node：window（conv、pool、`F.pad`）、需要 delay line 的合流點、transposed conv、crop、RNN。每個這樣的 node 都保有一個 **輸入 FIFO**，初始內容是該層的 **left padding** — conv / average pool / `F.pad` 是 `pl` 幀的 0，max-pooling 是 `pl` 幀的 `−inf`（對全負的輸入，0 會是錯誤的最大值）。每次呼叫，它把新幀接在 FIFO 後面，吐出所有「由目前看到的內容就能 **完全確定**」的輸出幀，其餘的留到下一次。
+
+「完全確定」就是第 3 章的條件：輸出幀 `j` 需要網路輸入到 `j·S + b`，這一幀到了，輸出幀 `j` 就能算出來，而且和 offline 算出來的完全一樣。沒有任何東西被重算，也沒有任何東西被猜測；這就是串流對任何切塊方式都 exact 的原因。
 
 ### 1.2 一個 node 吐了幾幀？`N(T)`
 
-令 `T` 為目前餵入的網路輸入幀數，`N_in(T)` 為該 node 的輸入已產生的幀數。`_pass_counts`（`analysis.py:189-271`）以 NumPy 陣列模擬 `T = 0 .. T_max` 的 `N(T)`，每種 `Kind` 一條規則：
+令 `T` 為目前總共餵入的網路輸入幀數，`N(T)` 為某個 node 到目前為止吐出的幀數，`N_in(T)` 為它的輸入 node 吐出的幀數。分析的第二個 pass `_pass_counts`（`analysis.py:189-271`）對 `T = 0, 1, …, T_max` 逐一算出每個 node 的 `N(T)`，存成 NumPy 陣列；`T_max` 是一個足夠長、保證已進入 steady state 的模擬長度（第 11 章）。它依拓撲順序處理 node，每種 `Kind` 一條規則，由輸入的 `N_in` 算出自己的 `N`：
 
 | kind | `N(T)` | state 及其大小 |
 |---|---|---|
-| placeholder | `T` | — |
+| placeholder（網路輸入） | `T` | — |
 | pointwise / layout | `N_in` | — |
-| window `(k, s, pl)` | `max(0, (pl + N_in − k_fwd) // s + 1)`，`k_fwd = max(k_eff, s)` | `fifo`：`pl + N_in − s·N` 幀；init `pl` |
-| sync | `min_i N_i` | `sync_<branch>`：`N_i − N` 幀（第 4 章） |
-| convT `(k, s, p, op)` | `N1 = s·N_in`，`N2 = max(0, N1 − p)`，`N = max(0, N2 − h)` | `tail`（固定 `tau`）、`drop`（`max(0, p − N1)`，int8）、`hold`（`min(N2, h)`） |
+| window `(k, s, pl)` | `max(0, (pl + N_in − k_fwd) // s + 1)`，`k_fwd = max(k_eff, s)` | `fifo`：`pl + N_in − s·N` 幀；init `pl` 幀 |
+| sync | `min_i N_i` | `sync`：每個分支 `N_i − N` 幀（第 4 章） |
+| convT `(k, s, p, op)` | `N1 = s·N_in`、`N2 = max(0, N1 − p)`、`N = max(0, N2 − h)` | `tail`（固定 `tau` 幀）、`drop`（還要丟 `max(0, p − N1)` 幀）、`hold`（`min(N2, h)` 幀）（第 5 章） |
 | upsample `f` | `f · N_in` | — |
-| crop head `c` | `max(0, N_in − c)` | `drop`：`max(0, c − N_in)` |
-| crop tail `c` | `max(0, N_in − c)` | `hold`：`min(N_in, c)` |
-| rnn | `N_in` | `h`（`c`）：固定大小的 hidden state |
+| crop head `c` | `max(0, N_in − c)` | `drop`：還要丟 `max(0, c − N_in)` 幀 |
+| crop tail `c` | `max(0, N_in − c)` | `hold`：`min(N_in, c)` 幀 |
+| rnn | `N_in` | `h`（LSTM 還有 `c`）：固定大小的 hidden state |
 
-window 的規則就是 offline 的輸出長度公式套在長度 `pl + N_in` 的 buffer 上，**不含 right padding**（那是 `flush` 的工作），並以 `k_fwd` 取代 `k_eff`，使得 kernel 比 stride 小時不會消耗還沒完整看到的幀。對一串 window 而言，模擬結果與閉式解 `N(T) = max(0, ⌊(T − 1 − b) / S⌋ + 1)` 一致（`tests/test_analysis.py:39-46`）：輸出幀 `j` 一旦 `T − 1 ≥ j·S + b`（它的最後一個輸入幀到了）就存在。
+**window 那一列怎麼來的。** FIFO 裡現在有 `pl + N_in` 幀（`pl` 幀 padding，加上輸入到目前為止送來的幀）。套用 offline 的輸出長度公式 `(L − k) // s + 1`，就是能算出的輸出幀數；每吐一幀就消耗 `s` 幀，剩下的 `pl + N_in − s·N` 幀就是 FIFO 的大小。兩個細節：公式裡 **不含 right padding**（那是 `flush` 的工作，§1.4）；而且用 `k_fwd = max(k_eff, s)` 代替 `k_eff`，理由見練習 E3。
 
-state 的大小從這些陣列讀出：`init_frames` 是 padding（`pl`，計數器類則是 `p` / `c`），`steady_frames = frames[T_max]`，`max_frames = frames.max()`（`analysis.py:181-186`）。bytes 由每幀元素數與 dtype 算出（`temporal.py:77-82`）。
+對一串 window 而言，模擬結果等於閉式解 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`（`tests/test_analysis.py:33-46`）：輸出幀 `j` 在 `T − 1 ≥ j·S + b`（它需要的最後一個輸入幀到了）時出現，這正是 §1.1 的條件。遇到合流、transposed conv 或 crop 時就沒有這麼簡單的閉式解，所以 library 一律用模擬。
+
+**state 的三個大小**從這些陣列讀出（`_mk_state`，`analysis.py:181-186`）：`init_frames` 是呼叫開始前的幀數（window 是 `pl` 幀 padding；`drop` 是還要丟的 `p` / `c` 幀；其他是 0），`steady_frames = frames[T_max]`（已進入 steady state），`max_frames = frames.max()`（warm-up 期間可能比 steady 大）。bytes 就是幀數 × 每幀元素數 × dtype 大小（`temporal.py:77-91`）。
 
 ### 1.3 Lookahead 與 warm-up
 
-輸出 node 的 lookahead 是 `b`：它的第 `j` 幀需要輸入到 `j·S + b`。餵了 `T` 幀後網路已吐出 `⌊(T − 1 − b)/S⌋ + 1` 幀 — 所以最前面 `b` 幀輸入 **什麼都不會產生**（CRNN 的第一次 4 幀呼叫吐 0 幀，因為 `b = 6`），之後每 `S` 個輸入吐 1 幀。在這段 warm-up 裡各 FIFO 從 `init` 長到 `steady`；有些 state 會超過（`max > steady`，例如 CRNN 的 `s3_pool_fifo` 在 `T` 為奇數時持有 1 幀、偶數時 0 幀）。
+由 §1.2 的閉式解，網路輸出在餵了 `T` 幀後吐出 `⌊(T − 1 − b)/S⌋ + 1` 幀（`b` 是輸出 node 的 `b`）— 所以最前面 `b` 個輸入幀 **什麼都不會產生**，之後每 `S` 個輸入吐 1 幀。例如 CRNN 的 `b = 6`，第一次餵 4 幀時吐 0 幀。
+
+這段起步期就是 **warm-up**：各 FIFO 從 `init` 大小長到 `steady` 大小。有些 state 在 warm-up 期間或 steady state 裡會週期性地比 steady 大（`max > steady`）：CRNN 的 `s3_pool_fifo`（`k = 2, s = 2`）在 `T ≡ 1, 2 (mod 4)` 時持有 1 幀、在 `T ≡ 3, 0 (mod 4)` 時是 0 幀（§3.3）。以 hop 4 餵時每次呼叫結束在 `T = 4m`，看到的都是 0，所以 `steady = 0`、`max = 1`。
 
 `b` 是 graph 的性質，不是任務的性質：*實際* latency 還取決於每個輸出幀被訓練成描述哪個時間。把訓練 label 平移 `d` 幀，latency 就是 `b − d`；`d = b` 時模型就是 causal 的。[第 19 章](ch19_lookahead_vs_latency_label_shift_zh.md) 會完整推導。
 
 ### 1.4 `flush()`：逐層注入 right padding
 
-串流結尾時最後 `b` 個輸出幀還沒出來：offline 模型是靠讀取它的 **right padding** 產生的。`flush_gm` 是第二張圖，其中每個 window op 先把自己的 `pr` 個 padding 幀接到 buffer 尾端，並改用 `k_eff` 而非 `k_fwd` 計數（`builder.py:364-367`）；transposed conv 釋放它的 tail；crop 釋放它的 `hold`。這 **不等於** 把網路輸入補 `lookahead` 幀的零再多呼叫一次 `forward`：較深層的 padding 必須是零，但經過 `conv1 + bias + ReLU` 後，補進來的輸入幀變成 `relu(bias) ≠ 0`（`tests/test_window.py:30-38` 把所有 bias 設為 1 就是為了抓這個）。3.2 節會量這個誤差。
+串流結束時，最後 `b` 個輸出幀還沒出來：offline 模型是靠讀取序列尾端的 **right padding** 才算出它們的。所以 `streamize` 另外產生第二張 graph `flush_gm`，在最後呼叫一次（通常餵空 chunk）。它和 `forward_gm` 的差別：
+
+* 每個 window 先把 **自己的** `pr` 個 padding 幀接到 FIFO 尾端，改用 `k_eff` 而不是 `k_fwd` 計數（已經不會再有新幀，能確定的全部吐出），並且消耗量不超過 FIFO 長度。
+* transposed conv 把還在 tail 裡的幀（加上 `op` 個 output padding）放出來，但結尾那 `D` 個 offline 不要的位置 — 包括 `hold` 扣住的幀 — 直接丟掉（第 5 章）。
+* crop tail 扣住的 `c` 幀正是 offline 會裁掉的最後 `c` 幀，所以直接丟掉。
+
+這 **不等於** 在網路輸入後面補 `lookahead` 幀的 0、再多呼叫一次 `forward`。offline 模型每一層的 padding 都是 0；但把 0 餵進網路，經過 `conv1 + bias + ReLU` 之後，第二層看到的是 `relu(bias)` 這種非 0 的值，而不是 0 padding。所以每一層必須在 *自己的* buffer 上補 padding（`tests/test_window.py:30-38` 把所有 bias 設為 1，就是為了抓這個錯誤）。§3.2 會量出這個誤差。產生 flush graph 的程式碼在第 12 章 §1.6。
 
 ### 1.5 與切塊方式無關
 
-因為每個 node 吐幀只取決於「看過幾幀」，而不是這些幀怎麼被送來，`torch.cat(outs + [flush])` 對任何切塊都是同一個 tensor — 包含空 chunk（`tests/conftest.py:23-29` 餵含零長度的隨機 chunk；`tests/test_rnn.py:35-56` 連續餵 GRU 四個空 chunk）。改變的只有幀在各次呼叫之間的 *分佈*。
+每個 node 吐出幾幀、吐出什麼，只取決於「總共看過幾幀」，而不是這些幀怎麼被分批送來。所以 `torch.cat(outs + [flush])` 對任何切塊方式都是同一個 tensor — 包含長度為 0 的 chunk。改變的只有幀在各次呼叫之間的 *分佈*（每次呼叫吐出的幀數就是 `N(T)` 的差分）。測試用隨機切塊驗證這件事：`tests/conftest.py:21-28` 產生含 0 長度的隨機 chunk 序列；`tests/test_rnn.py:35-56` 連續餵 GRU 四個空 chunk，確認 hidden state 不受影響。
 
 ### 1.6 Steady-state 定理
 
-在 `T = m·H`（`H = min_hop`）時，一旦過了 warm-up，每個 `N_n(T)` 都是 `m` 的仿射函數，斜率 `H / S_n` — 由 `H` 的定義（第 5 章）它是整數。每個 state 的大小都是這類計數的差（`fifo = pl + N_in − s·N`、`sync = N_i − N`、`hold = min(N2, h)`…），斜率互相抵消：warm-up 之後 state 大小 **固定**，每次呼叫的 shape 也固定。若 hop 不是 `H` 的倍數，大小會以 `lcm(hop, H) / hop` 次呼叫為週期 **週期性變化** — 仍然精確，只是 shape 會變（`analysis.py:313-315` 只發出警告）。`tests/test_window.py:85-97` 斷言 shape 固定。
+令 `H = min_hop`，每次餵 `H` 幀，也就是只看 `T = m·H`。過了 warm-up 之後，每個 node 的 `N(m·H)` 都是 `m` 的一次函數，斜率 `H / S_n` — 由 `min_hop` 的定義（第 5 章），這是整數。每個 state 的大小都是這類計數的差（`fifo = pl + N_in − s·N`、`sync = N_i − N`、`hold = min(N2, h)` …），斜率互相抵消，所以 **warm-up 之後 state 大小固定，每次呼叫的 shape 也固定**。
+
+若 hop 不是 `H` 的倍數，大小會以 `lcm(hop, H) / hop` 次呼叫為週期 **週期性變化** — 結果仍然 exact，只是 shape 會變（`analysis.py:313-315` 只發出警告；§3.3 有 `hop = 3` 的例子）。`tests/test_window.py:85-97` 斷言 warm-up 後 shape 固定。
 
 ### 1.7 Keeping 與 working buffer
 
-* **keeping buffer** — 呼叫 *之間* 攜帶的 bytes：所有 `StateSpec` 加總（`analysis.py:73-79`），同時報告 steady state 與 warm-up 最大值。這是嵌入式部署必須保存的東西。
-* **working buffer** — 一次 steady-state 呼叫 *期間* 同時存活的 tensor storage 峰值 bytes，以 `_LiveTracker` 跑 `forward_gm` 量得（`report.py:37-75`）；view 共用 storage 不重複計算；並回報峰值發生的 node（CRNN 是 `c2__stream`）。
+* **keeping buffer** — 呼叫 *之間* 必須保存的 bytes：所有 state 的大小加總（`analysis.py:73-79`），同時報告 steady state 與 warm-up 期間的最大值。這是嵌入式部署時必須常駐的記憶體。
+* **working buffer** — 一次 steady-state 呼叫 *期間*，同時存活的 tensor storage 的峰值 bytes。它是實際跑一次 `forward_gm` 量出來的（`report.py:37-75`，第 14 章）：先餵幾次讓 state 進入 steady state，再用一個 `fx.Interpreter` 子類別記錄每個 node 輸出占用的 storage；view 共用 storage，不重複計算。報表同時回報峰值發生在哪個 node（CRNN 是 `c2__stream`）。
 
 ## 2. 程式碼在哪裡
 
@@ -70,17 +84,18 @@ state 的大小從這些陣列讀出：`init_frames` 是 padding（`pl`，計數
 | `k_fwd` | `streamization/temporal.py:48-51` | `max(k_eff, s)` |
 | padding 值 | `streamization/temporal.py:37`、`registry.py:310, 335` | `NEG_INF if kind == "max" else 0.0` |
 | convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`、`drop`、`hold`、`h`/`c` |
-| init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:62-68` | `frames[T_steady]`、`frames.max()` |
+| init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:64-67` | `frames[T_steady]`、`frames.max()` |
+| bytes | `temporal.py:77-91` | 幀數 × 每幀元素數 × dtype 大小 |
 | 初始 state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`、`T_steady` | `analysis.py:329-332` | |
+| `T_max`、`T_steady` | `analysis.py:329-332` | 第 11 章 |
 | hop 警告 | `analysis.py:313-315` | 非倍數 → 週期性 |
-| forward 與 flush 的 window | `streamization/builder.py:364-367, 372-375` `emit_window` | 只有 `final` 時 `pad pr` 與 `k_eff` |
-| keeping bytes | `analysis.py:73-79`、`temporal.py:77-91` | steady / max |
-| working bytes | `streamization/report.py:37-75` `measure_working_buffer` | `_LiveTracker`，先 warm-up |
-| 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:20-29` | |
-| zoo | `model_zoo/pool.py:43-51` `maxpool_dilated_negative_input` | 全負輸入、`−inf` padding |
+| forward 與 flush 的 window | `streamization/builder.py:363-375` `emit_window` | 第 12 章 §1.6 |
+| keeping bytes | `analysis.py:73-79` | steady / max |
+| working bytes | `streamization/report.py:37-75` `measure_working_buffer` | 先 warm-up，再量一次呼叫 |
+| 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:21-28` | |
+| zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | 全負輸入、`−inf` padding |
 
-window 的計數與 FIFO 大小：
+**window 的計數與 FIFO 大小**，就是 §1.2 表格的 window 那一列。`N_in` 是輸入 node 的 `counts` 陣列，`spec` 是這個 node 的 `TemporalSpec`（`pl`、`s`、`k_fwd`、`pad_value`）；因為 `N_in` 是陣列，這幾行一次算完所有的 `T`：
 
 ```python
 # streamization/analysis.py:217-222
@@ -92,7 +107,9 @@ elif k is Kind.WINDOW:
                             frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t)))
 ```
 
-每個 state 的三個大小：
+`frames` 是每個 `T` 的 FIFO 幀數；`_mk_state` 把它包成一個 `StateSpec`：名稱（`sname` 產生，如 `s0_c1_fifo`）、角色 `fifo`、tensor 的 shape 與 dtype、初始幀數 `pl`、初始值 `pad_value`，以及每幀的元素數（`_frame_numel`）。
+
+**每個 state 的三個大小**：
 
 ```python
 # streamization/analysis.py:181-186
@@ -104,21 +121,18 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
                      steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), frame_numel=frame_numel)
 ```
 
-forward 與 flush 的 window 只差這幾行（builder 其餘部分見第 12 章）：
+`T_steady` 就是 `T_max`（`analysis.py:331`）。
 
-```python
-# streamization/builder.py:363-368, 372-375
-buf = self.cat([self.state_in[st.name], x], t)
-if self.final and spec.pr > 0:
-    buf = self.pad_time(buf, t, rank, 0, spec.pr, v)          # flush：接上本層的 right padding
-L = self.size(buf, t)
-k_cnt = spec.k_eff if self.final else spec.k_fwd              # flush：用真正的 kernel 計數
-n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
-...
-consumed = self.mul(n_out, spec.s)
-if self.final:                       # k < s 時 flush 可能「消耗」超過 buffer
-    consumed = self.min_(consumed, L)
-self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
+**forward 與 flush 的差別。** 串流 graph 裡一個 window 每次呼叫做的事（第 12 章 §1.6 會對應到程式碼）：
+
+```
+buf   = cat(FIFO, 新的幀)
+buf   = buf 後面接 pr 幀 padding           ← 只有 flush
+L     = len(buf)
+n_out = max(0, (L − k) // s + 1)           ← forward 用 k_fwd，flush 用 k_eff
+輸出 = 計算結果的前 n_out 幀
+consumed = n_out · s                       ← flush 時再夾到不超過 L
+新 FIFO = buf 丟掉前 consumed 幀
 ```
 
 ## 3. 手算範例
@@ -150,7 +164,9 @@ N(T) _1       [0, 0, 1, 2, 3, 4, 5, 6, 7]
 N(T) _2       [0, 0, 0, 1, 2, 3, 4, 5, 6]
 ```
 
-手算 `_0`（`k3, s1, pl1`）：`N = max(0, (1 + T − 3) // 1 + 1) = max(0, T − 1)`；FIFO `= 1 + T − N = 2`（`T ≥ 1`，init 1 = 那一幀零 padding）。`_2` 看到 `N_in = T − 1`、吐出 `T − 2`：輸出落後 `b = 2`，正如閉式解 `⌊(T − 1 − 2)/1⌋ + 1 = T − 2`。餵 3 幀的 chunk：
+手算 `_0`（`k3, s1, pl1`）：`N = max(0, (1 + T − 3) // 1 + 1) = max(0, T − 1)`；FIFO `= 1 + T − N = 2`（`T ≥ 1`；init 是 1 幀 0 padding）。`_2` 看到 `N_in = T − 1`、吐出 `T − 2`：輸出落後 `b = 2` 幀，正如閉式解 `⌊(T − 1 − 2)/1⌋ + 1 = T − 2`。
+
+用 runner 每次餵 3 幀。`r.runner()` 建立一個保存 state 的小物件；`feed(chunk)` 呼叫一次 `forward_gm` 並更新 `run.states`；`flush()` 呼叫 `flush_gm`，然後把 state 重設回初始值，準備處理下一段序列：
 
 ```python
 run = r.runner()
@@ -167,7 +183,7 @@ feed [9:12] -> out 3 states [(1, 1, 2), (1, 4, 2)]
 flush -> out 2 states after reset [(1, 1, 1), (1, 4, 1)]
 ```
 
-`1 + 3 + 3 + 3 + 2 = 12` 幀。FIFO 在第一次呼叫後就到達穩態的 2 幀且不再改變（`min_hop = 1`，任何 hop 都是倍數）。換一種切法，中間夾一個空 chunk：
+`1 + 3 + 3 + 3 + 2 = 12` 幀。FIFO 在第一次呼叫後就到達 steady 的 2 幀，之後不再改變（`min_hop = 1`，任何 hop 都是倍數）。換一種切法，中間夾一個空 chunk：
 
 ```python
 run = r.runner(); outs = [run.feed(x[..., a:b]) for a, b in [(0, 1), (1, 1), (1, 6), (6, 12)]]; tail = run.flush()
@@ -178,27 +194,43 @@ print([o.shape[-1] for o in outs], tail.shape[-1], torch.allclose(torch.cat(outs
 [0, 0, 4, 6] 2 True
 ```
 
-`N(1) = 0, N(1) = 0, N(6) = 4, N(12) = 10 → 新增 6`，再由 `flush` 吐 2：每次呼叫的數量就是 `N(T)` 的差分。
+累計餵了 `T = 1, 1, 6, 12` 幀，`N_out(T) = T − 2` 分別是 `0, 0, 4, 10`，所以每次呼叫吐 `0, 0, 4, 6` 幀，再由 `flush` 吐最後 2 幀：每次呼叫的數量就是 `N(T)` 的差分。
 
 ### 3.2 為什麼 `flush()` 不能用「輸入補零」取代
 
+比較三種做法和 offline 結果的最大誤差：每個 chunk 各自跑 offline 模型（第 1 章的錯誤做法）、在輸入後面補 2 幀 0 來代替 flush，以及真正的串流（`runner().run(x)` = 逐 chunk `feed` 再 `flush`）：
+
 ```python
 naive = torch.cat([m(x[..., i:i+3]) for i in range(0, 12, 3)], -1)
-print((naive - m(x)).abs().max().item())                                     # 0.2009  （第 1 章）
-run = r.runner(); ys = [run.feed(x), run.feed(torch.zeros(1, 1, 2))]         # 用「輸入補零」來 "flush"
-print((torch.cat(ys, -1) - m(x)).abs().max().item())                         # 0.1281
-print((torch.cat([r.runner().run(x)], -1) - m(x)).abs().max().item())        # 精確（runner.run = 多次 feed + flush）
+print((naive - m(x)).abs().max().item())
+run = r.runner(); ys = [run.feed(x), run.feed(torch.zeros(1, 1, 2))]
+print((torch.cat(ys, -1) - m(x)).abs().max().item())
+print((r.runner().run(x) - m(x)).abs().max().item())
+print("pad(cat, [0, 1])" in r.forward_gm.code, "pad(cat, [0, 1])" in r.flush_gm.code)
 ```
 
-餵兩幀零確實會產生缺少的 2 幀，但錯了 `0.128`：第二層 conv 應該看到兩幀 *零* padding，實際上卻看到 `relu(conv1(0) + bias)`。`flush_gm` 改為對每一層自己的 buffer 補 padding（`flush_gm.code` 在 `cat` 之後緊接著 `pad = torch.nn.functional.pad(cat, [0, 1])`，而 `forward_gm.code` 直接進到 `size`）。Max-pooling 用 `−inf` 補：
+```
+0.20094449818134308
+0.12808318436145782
+2.9802322387695312e-08
+False True
+```
+
+補兩幀 0 確實產生了缺少的 2 幀，但錯了 `0.128`：第二層 conv 應該看到 0 padding，實際看到的卻是 `relu(conv1(0) + bias)`。真正的串流只有浮點誤差。最後一行確認：只有 flush graph 在第一層的 `cat` 之後補上本層的 right padding（`pad(cat, [0, 1])`）。
+
+max-pooling 的 FIFO 用 `−inf` 起始：
 
 ```python
 mp = nn.Sequential(nn.MaxPool1d(3, stride=2, padding=1)).eval()
 rp = streamize(mp, -torch.rand(1, 2, 31) - 3.0)
-print(rp.init_state()[0].tolist(), rp.state_specs[0].init_value)             # [[[-inf], [-inf]]] -inf
+print(rp.init_state()[0].tolist(), rp.state_specs[0].init_value)
 ```
 
-（`tests/test_window.py:53-56` 與 `model_zoo/pool.py:43-51` 用全負輸入串流，讓補零必定失敗。）
+```
+[[[-inf], [-inf]]] -inf
+```
+
+（`tests/test_window.py:53-56` 與 `model_zoo/pool.py:43-52` 用全負的輸入串流，如果誤用 0 padding 就一定會出錯。）
 
 ### 3.3 CRNN：warm-up、steady state、keeping bytes
 
@@ -207,21 +239,31 @@ import sys; sys.path.insert(0, "examples")
 import torch.fx as fx
 from crnn import CRNN
 c = CRNN().eval(); xc = torch.randn(1, 1, 256); rc = streamize(fx.symbolic_trace(c), xc)
-ac = rc.analysis.analysis; print(ac.T_max, ac.hop)                           # 64 4
+ac = rc.analysis.analysis; print(ac.T_max, ac.hop)
 for n in ("x", "c1", "relu", "c2", "add", "pool", "gru"):
     print(f"N(T) {n:5s}", ac.infos[n].counts[:13].tolist())
+print("pool FIFO", (ac.infos["add"].counts - 2 * ac.infos["pool"].counts)[:13].tolist())
 ```
 
 ```
+64 4
 N(T) x     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 N(T) c1    [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+N(T) relu  [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
 N(T) c2    [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
 N(T) add   [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
 N(T) pool  [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]
 N(T) gru   [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]
+pool FIFO [0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]
 ```
 
-`c1`（`k5, s2, pl2`）：`N = (2 + T − 5)//2 + 1 = (T − 3)//2 + 1`，第一幀在 `T = 3`（`b = 2`：第 0 幀需要輸入到 2）。`c2`（`k3, pl1`，輸入 `N_c1`）：`N = N_c1 − 1`，第一幀在 `T = 5`（`b = 4`）。`pool`（`k2, s2`）：`N = N_add // 2`，第一幀在 `T = 7`（`b = 6`）。在 `T = 4m` 時它們是 `2m − 1`、`2m − 2`、`m − 1` — `m` 的仿射函數，斜率 `2, 2, 1 = 4/S`。`T = 4m` 的 state 大小：`c1` fifo `2 + 4m − 2(2m − 1) = 4`；`c2` fifo `1 + (2m − 1) − (2m − 2) = 2`；sync `(2m − 1) − (2m − 2) = 1`；`pool` fifo `(2m − 2) − 2(m − 1) = 0`（但 `T` 為奇數時是 1：`max = 1`）。Bytes：`4·1·4 + 2·8·4 + 1·8·4 + 0 + 16·4 = 16 + 64 + 32 + 0 + 64 = 176` steady，pool 在 warm-up 多的那一幀 `+ 32` `= 208` max — `report.txt:16`。runner 可以看到：
+逐層手算：
+
+* `c1`（`k5, s2, pl2`）：`N = (2 + T − 5)//2 + 1 = (T − 3)//2 + 1`，第一幀在 `T = 3`（`b = 2`：第 0 幀需要輸入到 2）。
+* `c2`（`k3, pl1`，輸入 `N_c1`）：`N = N_c1 − 1`，第一幀在 `T = 5`（`b = 4`）。`add` 跟著較慢的 `c2`（第 4 章）。
+* `pool`（`k2, s2, pl0`，輸入 `N_add`）：`N = N_add // 2`，第一幀在 `T = 7`（`b = 6`）。它的 FIFO 是 `N_add − 2·N_pool`，也就是 `N_add` 除以 2 的餘數：最後一行的 `0, 1, 1, 0, 0, 1, 1, …`。
+
+在 `T = 4m` 時三者是 `2m − 1`、`2m − 2`、`m − 1` — `m` 的一次函數，斜率 `2, 2, 1 = 4/S`（§1.6）。`T = 4m` 的 state 大小：`c1` fifo `2 + 4m − 2(2m − 1) = 4`；`c2` fifo `1 + (2m − 1) − (2m − 2) = 2`；sync `(2m − 1) − (2m − 2) = 1`；`pool` fifo `(2m − 2) − 2(m − 1) = 0`（但其他 `T` 會是 1，所以 `max = 1`）。Bytes：`4·1·4 + 2·8·4 + 1·8·4 + 0 + 16·4 = 16 + 64 + 32 + 0 + 64 = 176` steady，加上 pool 在其他時刻多出的那 1 幀（`8·4 = 32`）是 `208` max — 就是 `report.txt:16` 的 `keeping buffer = 176 bytes (steady), 208 bytes (max during warm-up)`。用 runner 看：
 
 ```python
 run = rc.runner(); print([tuple(s.shape) for s in run.states])
@@ -236,40 +278,57 @@ call 1: out 1 states [(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]
 call 2: out 1 states [(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]
 ```
 
-初始 state 就是各層的 padding（`2` 與 `1` 幀、GRU 的 `(1, B, 16)` 零）；一次呼叫後每個 FIFO 就到達穩態大小並維持不變。若 `hop=3`（不是 4 的倍數），`streamize` 會警告 `hop=3 is not a multiple of the minimal hop 4: per-call shapes will not be constant`，而每次呼叫的 `(輸出幀, c1 fifo, sync, pool fifo)` 會以 4 次呼叫為週期（= 12 幀 = `lcm(3, 4)`）：
+初始 state 就是各層的 padding（`c1` 2 幀、`c2` 1 幀）、空的 sync 與 pool FIFO，以及 GRU 的 `(1, B, 16)` hidden state；一次呼叫後每個 FIFO 就到達 steady 大小，之後維持不變。
+
+若 `hop = 3`（不是 4 的倍數），`streamize` 會警告，而每次呼叫的（輸出幀數、`c1` fifo、sync、pool fifo）以 `lcm(3, 4)/3 = 4` 次呼叫為週期：
+
+```python
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter("always")
+    r3 = streamize(fx.symbolic_trace(c), xc, hop=3)
+print([str(m.message) for m in w if "hop" in str(m.message)])
+run = r3.runner(); out = []
+for k in range(9):
+    y = run.feed(xc[..., 3*k:3*k+3]); st = run.states
+    out.append((y.shape[1], st[0].shape[-1], st[2].shape[-1], st[3].shape[-1]))
+print(" ".join(f"({p},{q},{u},{v})" for p, q, u, v in out))
+```
 
 ```
+['hop=3 is not a multiple of the minimal hop 4: per-call shapes will not be constant']
 (0,3,1,0) (0,4,1,1) (1,3,1,1) (1,4,1,0) (1,3,1,0) (0,4,1,1) (1,3,1,1) (1,4,1,0) (1,3,1,0)
 ```
 
+結果仍然 exact，只是 shape 每 4 次呼叫（12 幀）重複一次。
+
 ## 4. 練習
 
-**E1.** 對 CRNN，直接用閉式解 `max(0, ⌊(T − 1 − b)/S⌋ + 1)`（`pool` 的 `S = 4, b = 6`）算出 `T = 0..12` 的 `N_pool(T)`，並與上面的模擬列比較。
+**E1.** 對 CRNN，直接用閉式解 `max(0, ⌊(T − 1 − b)/S⌋ + 1)`（`pool` 的 `S = 4, b = 6`）算出 `T = 0..12` 的 `N_pool(T)`，並與 §3.3 的模擬比較。
 
 <details><summary>參考解答</summary>
 
-`⌊(T − 7)/4⌋ + 1`：`T ≤ 6 → 0`；`T = 7..10 → 1`；`T = 11, 12 → 2`。與模擬 `[0,0,0,0,0,0,0,1,1,1,1,2,2]` 完全相同。閉式解對一串 window 成立；遇到合併、transposed conv 與 crop 時需要 `_pass_counts`，因為那時 `N(T)` 是 `min` 或含有 `hold`/`drop` 項。
+`⌊(T − 7)/4⌋ + 1`：`T ≤ 6 → 0`；`T = 7..10 → 1`；`T = 11, 12 → 2`。與模擬 `[0,0,0,0,0,0,0,1,1,1,1,2,2]` 完全相同。閉式解對一串 window 成立；遇到合流、transposed conv 與 crop 時需要 `_pass_counts`，因為那時 `N(T)` 裡有 `min` 或 `hold` / `drop` 項。
 </details>
 
-**E2.** 預測 CRNN 以 8 幀 chunk（`hop = 8`，是 4 的倍數）餵入時每次呼叫的輸出幀數，再預測 6 幀 chunk 的情況。用 `result.runner()` 驗證。
+**E2.** 預測 CRNN 以 8 幀 chunk（是 4 的倍數）餵入時每次呼叫的輸出幀數，再預測 6 幀 chunk 的情況。用 `rc.runner()` 驗證。
 
 <details><summary>參考解答</summary>
 
-`hop = 8`：`N_out(8m) = ⌊(8m − 7)/4⌋ + 1 = 2m − 1` → `[1, 2, 2, 2, ...]`（第一次 1，之後每次 2）。`hop = 6`：`N_out(6m) = ⌊(6m − 7)/4⌋ + 1` = `0, 2, 3, 5, 6, 8, ...` → 每次 `[0, 2, 1, 2, 1, 2, ...]`，以 2 次呼叫為週期（`lcm(6, 4)/6 = 2`）。
+8 幀：`N_out(8m) = ⌊(8m − 7)/4⌋ + 1 = 2m − 1` → 每次 `1, 2, 2, 2, …`（第一次 1，之後每次 2）。6 幀：`N_out(6m) = ⌊(6m − 7)/4⌋ + 1 = 0, 2, 3, 5, 6, 8, …` → 每次 `0, 2, 1, 2, 1, 2, …`，以 2 次呼叫為週期（`lcm(6, 4)/6 = 2`）。runner 印出的正是 `[1, 2, 2, 2, 2, 2]` 與 `[0, 2, 1, 2, 1, 2]`。
 </details>
 
-**E3.** `k_fwd = max(k_eff, s)`（`temporal.py:48-51`）。以 `Conv1d(k1, s2)` 為例：3 幀的 buffer 在 forward 用 `k_eff = 1` 與用 `k_fwd = 2` 各吐幾幀？前者為什麼是錯的？
+**E3.** `k_fwd = max(k_eff, s)`（`temporal.py:48-51`）。以 `Conv1d(k=1, s=2)` 為例，FIFO 裡有 3 幀（第 0、1、2 幀）時，用 `k_eff = 1` 與用 `k_fwd = 2` 計數各吐幾幀？前者為什麼是錯的？
 
 <details><summary>參考解答</summary>
 
-用 `k_eff = 1`：`(3 − 1)//2 + 1 = 2` 幀，消耗 `2·2 = 4 > 3` 幀 — FIFO 會變負（第二個輸出讀第 2 幀，它存在，但 *下一個* 輸出的錨點第 4 幀在到達前就被消耗掉了）。用 `k_fwd = 2`：`(3 − 2)//2 + 1 = 1` 幀，消耗 2，FIFO 留 1。在 `flush` 用真正的 `k_eff`，並以 `consumed = min(consumed, L)` 保護 buffer（`builder.py:373-374`；`tests/test_window.py:15` 的 `k < s`）。
+用 `k_eff = 1`：`(3 − 1)//2 + 1 = 2` 幀（讀第 0、2 幀），然後要消耗 `2·2 = 4` 幀 — 但 FIFO 只有 3 幀，第 3 幀還沒到。消耗掉還沒到的幀，下一次呼叫送來的第 3 幀就會被當成新區塊的開頭，之後每一幀都錯位一格。用 `k_fwd = 2`：`(3 − 2)//2 + 1 = 1` 幀（讀第 0 幀），消耗 2 幀，FIFO 留下第 2 幀；下一次第 3 幀到了，`(2 − 2)//2 + 1 = 1`，讀第 2 幀，一切對齊。只有在 `flush` 時（不會再有新幀）才改用真正的 `k_eff`，並把消耗量夾到 FIFO 長度以內（第 12 章練習 E2；`tests/test_window.py:15` 的 `k < s` 設定）。
 </details>
 
-**E4.** 為什麼 working buffer 要在 warm-up *之後* 量（`report.py:48-53`），而不是在第一次呼叫時量？
+**E4.** 為什麼 working buffer 要在 warm-up *之後* 量（`report.py:48-55`），而不是在第一次呼叫時量？
 
 <details><summary>參考解答</summary>
 
-第一次呼叫時各 FIFO 只有 padding，好幾個 node 吐 0 幀，存活的 tensor 比穩態小；`measure_working_buffer` 先餵 `⌈(⌊lookahead⌋ + 1)/hop⌉ + 2` 個 hop 大小的 chunk，讓每個 state 都到達穩態大小，再追蹤一次有代表性的呼叫。相對地，keeping buffer 同時報告穩態與 warm-up 最大值，因為某些 state 在 warm-up 期間可能 *更大*（`max_frames`）。
+第一次呼叫時各 FIFO 只有 padding，好幾個 node 吐 0 幀，同時存活的 tensor 比 steady state 小，量出來會低估。`measure_working_buffer` 先餵 `min(64, ⌈(⌊lookahead⌋ + 1)/hop⌉ + 2)` 個 hop 大小的 chunk，讓每個 state 都到達 steady 大小，再追蹤一次有代表性的呼叫。相對地，keeping buffer 同時報告 steady 與最大值，因為某些 state 在 warm-up 或週期中可能 *更大*（`max_frames`，例如 CRNN 的 pool FIFO）。
 </details>
 
 ## 下一章
