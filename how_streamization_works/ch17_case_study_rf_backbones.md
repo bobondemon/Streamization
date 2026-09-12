@@ -9,7 +9,7 @@
 * Reproduce two "SAME" padding conventions faithfully — TF `padding='SAME'` vs slim `conv2d_same` — and see that they change the effective padding but not the receptive field.
 * Treat the `H` axis of an `NCHW` image as "time" and hand-compute `alexnet_v2` layer by layer.
 
-Prerequisites: ch03 (Distill Eqs. 1–10), ch10 (`_pass_rf` rules), ch15 (zoo registration).
+Prerequisites: [ch03](ch03_receptive_field_single_path.md) (Distill Eqs. 1–10), [ch10](ch10_analysis_rf_pass.md) (`_pass_rf` rules), [ch14](ch14_runner_and_report.md) (the `Report` properties and `rows()`), [ch15](ch15_model_zoo_and_tests.md) (zoo registration).
 
 ## 1. Concept
 
@@ -50,7 +50,7 @@ Three details of the slim graphs matter for the numbers and are easy to get wron
 
 | concept | code | note |
 |---|---|---|
-| reference + vocabulary | `model_zoo/rf_backbones.py:1-31` (docstring) | the two SAME conventions at `:19-28` |
+| reference + vocabulary | `model_zoo/rf_backbones.py:1-32` (docstring) | the two SAME conventions at `:19-28` |
 | the published table | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | `(rf, effective stride, effective padding)` |
 | example inputs | `model_zoo/rf_backbones.py:54-63` `EXAMPLE_INPUT` | `W` a multiple of the total stride 32 |
 | width scaling | `model_zoo/rf_backbones.py:65`, `:69-70` `WIDTH_DIV`, `_w` | `max(1, round(c·mult) // 16)` |
@@ -139,15 +139,20 @@ def _register_all():
 _register_all()
 ```
 
-The four tests, in one screen:
+The first two of the four tests (`_analyze(name)` at `:22-25` is `classify` plus `analyze` on the zoo model):
 
 ```python
-# tests/test_receptive_field_reference.py:29-42
+# tests/test_receptive_field_reference.py:28-42
+@pytest.mark.parametrize("name,expected", sorted(RF_REFERENCE.items()))
 def test_matches_google_receptive_field_table(name, expected):
+    """(receptive field, effective stride, effective padding) must match the published table exactly."""
     out = _analyze(name).output_infos[0]
     assert (int(out.rf), out.S, -out.a) == expected
 
+
+@pytest.mark.parametrize("name", sorted(RF_REFERENCE))
 def test_offsets_are_consistent_with_the_table(name):
+    """`a`/`b` are the interval the table describes: output j reads input [j*S - pad, ... + rf - 1]."""
     rf, stride, pad = RF_REFERENCE[name]
     out = _analyze(name).output_infos[0]
     assert out.a == -pad
@@ -155,9 +160,12 @@ def test_offsets_are_consistent_with_the_table(name):
     assert out.lookahead == float(out.b)
 ```
 
+The third (`:45-51`) checks that the three `Report` properties report the same numbers; the fourth is the autograd check on `resnet_v1_50`, whose core is:
+
 ```python
 # tests/test_receptive_field_reference.py:60-69
 S, a, b = int(out.S), int(out.a), int(out.b)
+
 # long enough that some output row has its whole receptive field inside the input
 H = 2 * (b - a + 1) + 4 * S
 x = torch.randn(1, 3, H, 8, requires_grad=True)
@@ -191,7 +199,7 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 8/8 models match the reference table; worst streaming error vs the offline model: 6.7e-08
 ```
 
-"stream err" is `verify_equivalence` at hops `[32, 64]` along `H` — the image is fed 32 rows at a time and the streamed feature map equals the offline one. (The `1e-19` errors of mobilenet come from BatchNorm layers with default weights at 1/16 width producing tiny activations; the comparison is still `allclose`.)
+"stream err" is `verify_equivalence` at hops `[32, 64]` along `H` — the image is fed 32 rows at a time and the streamed feature map equals the offline one. (The mobilenet errors are only `1e-19` because this 1/16-width, randomly initialised model outputs values of only about `1e-12` itself (`y.abs().max()` of `mobilenet_v1` is about `1.8e-12`); as a relative error that is about `4e-7`, the same order as the other models. The comparison is still `allclose`.)
 
 ### 3.2 `alexnet_v2` by hand
 
@@ -210,39 +218,58 @@ The ported definition (`rf_backbones.py:128-140`): `Conv2d(11, s4)` VALID → `M
 | `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verified by printing the per-node `S, a, b` of `by_name("alexnet_v2")` after `streamize` (scratchpad script; `pad` rows are `k = 1` windows):
+`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verify it with `streamize`: print the columns of the report's `rows()` (ch14 §1.4) that matter here, with the numbers formatted by the report's `_fmt` (`report.py:78-89`) (the snippets below run in order in one Python session, from the repo root):
+
+```python
+import torch, torch.nn as nn, torch.fx as fx
+from streamization import streamize
+from streamization.report import _fmt
+from model_zoo import by_name
+e = by_name("alexnet_v2")
+r = streamize(fx.symbolic_trace(e.build()), e.example_input(), time_dim=e.time_dim)
+cols = ["node", "kind", "k", "s", "pl", "pr", "S", "a", "b", "rf"]
+table = [[_fmt(row[c]) for c in cols] for row in r.analysis.rows()]
+w = [max(len(c), *(len(row[i]) for row in table)) for i, c in enumerate(cols)]
+print(" ".join(c.ljust(n) for c, n in zip(cols, w)).rstrip())
+for row in table:
+    print(" ".join(v.ljust(n) for v, n in zip(row, w)).rstrip())
+print("summary:", r.analysis.receptive_field, r.analysis.effective_stride, r.analysis.effective_padding)
+```
 
 ```
-node           kind         k  s  pl  pr   S     a     b   rf
-input_1        pointwise    -  -   -   -   1     0     0    1
-_0             window      11  4   0   0   4     0    10   11
-_1             pointwise    -  -   -   -   4     0    10   11
-_2             window       3  2   0   0   8     0    18   19
-pad            window       1  1   2   2   8   -16     2   19
-_3_conv        window       5  1   0   0   8   -16    34   51
-relu           pointwise    -  -   -   -   8   -16    34   51
-_4             window       3  2   0   0  16   -16    50   67
-pad_1          window       1  1   1   1  16   -32    34   67
-_5_conv        window       3  1   0   0  16   -32    66   99
-relu_1         pointwise    -  -   -   -  16   -32    66   99
-pad_2          window       1  1   1   1  16   -48    50   99
-_6_conv        window       3  1   0   0  16   -48    82  131
-relu_2         pointwise    -  -   -   -  16   -48    82  131
-pad_3          window       1  1   1   1  16   -64    66  131
-_7_conv        window       3  1   0   0  16   -64    98  163
-relu_3         pointwise    -  -   -   -  16   -64    98  163
-_8             window       3  2   0   0  32   -64   130  195
-summary: 195 32 64
+node    kind      k  s pl pr S  a   b   rf
+input_1 pointwise -  - -  -  1  0   0   1
+_0      window    11 4 0  0  4  0   10  11
+_1      pointwise -  - -  -  4  0   10  11
+_2      window    3  2 0  0  8  0   18  19
+pad     window    1  1 2  2  8  -16 2   19
+_3_conv window    5  1 0  0  8  -16 34  51
+relu    pointwise -  - -  -  8  -16 34  51
+_4      window    3  2 0  0  16 -16 50  67
+pad_1   window    1  1 1  1  16 -32 34  67
+_5_conv window    3  1 0  0  16 -32 66  99
+relu_1  pointwise -  - -  -  16 -32 66  99
+pad_2   window    1  1 1  1  16 -48 50  99
+_6_conv window    3  1 0  0  16 -48 82  131
+relu_2  pointwise -  - -  -  16 -48 82  131
+pad_3   window    1  1 1  1  16 -64 66  131
+_7_conv window    3  1 0  0  16 -64 98  163
+relu_3  pointwise -  - -  -  16 -64 98  163
+_8      window    3  2 0  0  32 -64 130 195
+summary: 195.0 32 64
 ```
+
+The `pad` rows are `k = 1` windows (that is how the registry classifies `F.pad`, ch09 §2.5). The `k` column is `k_eff`; these layers have no dilation, so it is just the kernel size.
 
 Notice how a `pad` node *lowers* `b` (it shifts the anchor by `pl` frames without widening the window) and the following VALID conv raises it again by `(k − 1)·S`; together they are the padded conv of ch03.
 
 ### 3.3 TF SAME vs `conv2d_same` on a two-layer model
 
-Same scratch script, `time_dim=2`, input `(1, 1, 32, 8)`:
+Next, in the same session, compare two small two-layer models with `time_dim=2` and input `(1, 1, 32, 8)`:
 
 ```python
 from model_zoo.rf_backbones import SameConv2d, Conv2dSame, same_pad
+x = torch.randn(1, 1, 32, 8)
 print("same_pad(3, 2) =", same_pad(3, 2), "  same_pad(5, 1) =", same_pad(5, 1), "  same_pad(11, 4) =", same_pad(11, 4))
 for name, m in [("TF SAME", nn.Sequential(SameConv2d(1, 2, 3, stride=2, bn=True), SameConv2d(2, 1, 3, bn=True))),
                 ("conv2d_same", nn.Sequential(Conv2dSame(1, 2, 3, stride=2), Conv2dSame(2, 1, 3)))]:
@@ -261,7 +288,7 @@ By hand — TF SAME: layer 1 `pl = 0`: `a = 0, b = 2, S = 2`; layer 2 `pl = 1`: 
 
 ### 3.4 Reading the `resnet_v1_50` rows
 
-The example prints the full per-node table of `resnet_v1_50` (report lines 24-265). A few rows show the two special cases of §1.4:
+The example prints the full per-node table of `resnet_v1_50` (report lines 25-264). A few rows show the two special cases of §1.4:
 
 ```
 _0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s2 stem after pad (3, 3)
@@ -293,7 +320,23 @@ Every 3×3 stride-1 SAME conv has `pl = 1`; every pool has `k = s = 2, pl = 0`. 
 
 <details><summary>Answer</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry.py:565-566`, ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which is why the port uses the equivalent `MaxPool2d(1, stride)`.
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry.py:565-566`, ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which is why the port uses the equivalent `MaxPool2d(1, stride)`. You do not need to edit `Bottleneck` to see the error; a single strided slice is enough:
+
+```python
+from streamization.errors import UnsupportedOpError
+class Sub(nn.Module):
+    def forward(self, x):
+        return x[:, :, ::2, ::2]
+
+try:
+    streamize(Sub(), torch.randn(1, 4, 32, 8), time_dim=2)
+except UnsupportedOpError as err:
+    print("UnsupportedOpError:", err)
+```
+
+```
+UnsupportedOpError: node 'getitem': strided slicing on the time axis is not supported
+```
 </details>
 
 ## Next

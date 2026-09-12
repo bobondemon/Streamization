@@ -9,7 +9,7 @@
 * 忠實重現兩種「SAME」padding 慣例 —— TF `padding='SAME'` 與 slim `conv2d_same` —— 並看到它們改變 effective padding 但不改變 receptive field。
 * 把 `NCHW` 影像的 `H` 軸當「時間」，逐層手算 `alexnet_v2`。
 
-先備知識：第 3 章（Distill 式 1–10）、第 10 章（`_pass_rf` 規則）、第 15 章（zoo 註冊）。
+先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（Distill 式 1–10）、[第 10 章](ch10_analysis_rf_pass_zh.md)（`_pass_rf` 規則）、[第 14 章](ch14_runner_and_report_zh.md)（`Report` 的屬性與 `rows()`）、[第 15 章](ch15_model_zoo_and_tests_zh.md)（zoo 註冊）。
 
 ## 1. 觀念
 
@@ -50,7 +50,7 @@ slim graph 有三個細節會影響數字，也很容易弄錯：
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 參考 + 詞彙 | `model_zoo/rf_backbones.py:1-31`（docstring） | 兩種 SAME 慣例在 `:19-28` |
+| 參考 + 詞彙 | `model_zoo/rf_backbones.py:1-32`（docstring） | 兩種 SAME 慣例在 `:19-28` |
 | 公布的表格 | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | `(rf, effective stride, effective padding)` |
 | 範例輸入 | `model_zoo/rf_backbones.py:54-63` `EXAMPLE_INPUT` | `W` 是總 stride 32 的倍數 |
 | 寬度縮放 | `model_zoo/rf_backbones.py:65`、`:69-70` `WIDTH_DIV`、`_w` | `max(1, round(c·mult) // 16)` |
@@ -139,15 +139,20 @@ def _register_all():
 _register_all()
 ```
 
-四個測試，一屏看完：
+四個測試中的第一、二個（`_analyze(name)` 在 `:22-25`，就是對 zoo 模型做 `classify` 加 `analyze`）：
 
 ```python
-# tests/test_receptive_field_reference.py:29-42
+# tests/test_receptive_field_reference.py:28-42
+@pytest.mark.parametrize("name,expected", sorted(RF_REFERENCE.items()))
 def test_matches_google_receptive_field_table(name, expected):
+    """(receptive field, effective stride, effective padding) must match the published table exactly."""
     out = _analyze(name).output_infos[0]
     assert (int(out.rf), out.S, -out.a) == expected
 
+
+@pytest.mark.parametrize("name", sorted(RF_REFERENCE))
 def test_offsets_are_consistent_with_the_table(name):
+    """`a`/`b` are the interval the table describes: output j reads input [j*S - pad, ... + rf - 1]."""
     rf, stride, pad = RF_REFERENCE[name]
     out = _analyze(name).output_infos[0]
     assert out.a == -pad
@@ -155,9 +160,12 @@ def test_offsets_are_consistent_with_the_table(name):
     assert out.lookahead == float(out.b)
 ```
 
+第三個（`:45-51`）確認 `Report` 的三個屬性回報的也是這組數字；第四個是 `resnet_v1_50` 的 autograd 檢查，核心是：
+
 ```python
 # tests/test_receptive_field_reference.py:60-69
 S, a, b = int(out.S), int(out.a), int(out.b)
+
 # long enough that some output row has its whole receptive field inside the input
 H = 2 * (b - a + 1) + 4 * S
 x = torch.randn(1, 3, H, 8, requires_grad=True)
@@ -191,7 +199,7 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 8/8 models match the reference table; worst streaming error vs the offline model: 6.7e-08
 ```
 
-"stream err" 是沿 `H` 以 hop `[32, 64]` 跑 `verify_equivalence` —— 影像一次餵 32 個 row，串流出的 feature map 與 offline 相等。（mobilenet 的 `1e-19` 誤差來自 1/16 寬度、預設權重的 BatchNorm 產生極小的 activation；比較仍是 `allclose`。）
+"stream err" 是沿 `H` 以 hop `[32, 64]` 跑 `verify_equivalence` —— 影像一次餵 32 個 row，串流出的 feature map 與 offline 相等。（mobilenet 的誤差只有 `1e-19`，是因為這個 1/16 寬度、隨機初始權重的模型輸出本身就只有 `1e-12` 左右（`mobilenet_v1` 的 `y.abs().max()` 約 `1.8e-12`）；換算成相對誤差約 `4e-7`，和其他模型同一量級。比較用的仍是 `allclose`。）
 
 ### 3.2 手算 `alexnet_v2`
 
@@ -210,39 +218,58 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 | `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 後印出 `by_name("alexnet_v2")` 逐 node 的 `S, a, b` 驗證（scratchpad 腳本；`pad` 列是 `k = 1` 的視窗）：
+`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 驗證：印出報表 `rows()`（第 14 章 §1.4）中和本章有關的欄位，數字用報表的 `_fmt`（`report.py:78-89`）轉成字串（以下程式碼依序在同一個 Python session 裡執行，從 repo 根目錄）：
+
+```python
+import torch, torch.nn as nn, torch.fx as fx
+from streamization import streamize
+from streamization.report import _fmt
+from model_zoo import by_name
+e = by_name("alexnet_v2")
+r = streamize(fx.symbolic_trace(e.build()), e.example_input(), time_dim=e.time_dim)
+cols = ["node", "kind", "k", "s", "pl", "pr", "S", "a", "b", "rf"]
+table = [[_fmt(row[c]) for c in cols] for row in r.analysis.rows()]
+w = [max(len(c), *(len(row[i]) for row in table)) for i, c in enumerate(cols)]
+print(" ".join(c.ljust(n) for c, n in zip(cols, w)).rstrip())
+for row in table:
+    print(" ".join(v.ljust(n) for v, n in zip(row, w)).rstrip())
+print("summary:", r.analysis.receptive_field, r.analysis.effective_stride, r.analysis.effective_padding)
+```
 
 ```
-node           kind         k  s  pl  pr   S     a     b   rf
-input_1        pointwise    -  -   -   -   1     0     0    1
-_0             window      11  4   0   0   4     0    10   11
-_1             pointwise    -  -   -   -   4     0    10   11
-_2             window       3  2   0   0   8     0    18   19
-pad            window       1  1   2   2   8   -16     2   19
-_3_conv        window       5  1   0   0   8   -16    34   51
-relu           pointwise    -  -   -   -   8   -16    34   51
-_4             window       3  2   0   0  16   -16    50   67
-pad_1          window       1  1   1   1  16   -32    34   67
-_5_conv        window       3  1   0   0  16   -32    66   99
-relu_1         pointwise    -  -   -   -  16   -32    66   99
-pad_2          window       1  1   1   1  16   -48    50   99
-_6_conv        window       3  1   0   0  16   -48    82  131
-relu_2         pointwise    -  -   -   -  16   -48    82  131
-pad_3          window       1  1   1   1  16   -64    66  131
-_7_conv        window       3  1   0   0  16   -64    98  163
-relu_3         pointwise    -  -   -   -  16   -64    98  163
-_8             window       3  2   0   0  32   -64   130  195
-summary: 195 32 64
+node    kind      k  s pl pr S  a   b   rf
+input_1 pointwise -  - -  -  1  0   0   1
+_0      window    11 4 0  0  4  0   10  11
+_1      pointwise -  - -  -  4  0   10  11
+_2      window    3  2 0  0  8  0   18  19
+pad     window    1  1 2  2  8  -16 2   19
+_3_conv window    5  1 0  0  8  -16 34  51
+relu    pointwise -  - -  -  8  -16 34  51
+_4      window    3  2 0  0  16 -16 50  67
+pad_1   window    1  1 1  1  16 -32 34  67
+_5_conv window    3  1 0  0  16 -32 66  99
+relu_1  pointwise -  - -  -  16 -32 66  99
+pad_2   window    1  1 1  1  16 -48 50  99
+_6_conv window    3  1 0  0  16 -48 82  131
+relu_2  pointwise -  - -  -  16 -48 82  131
+pad_3   window    1  1 1  1  16 -64 66  131
+_7_conv window    3  1 0  0  16 -64 98  163
+relu_3  pointwise -  - -  -  16 -64 98  163
+_8      window    3  2 0  0  32 -64 130 195
+summary: 195.0 32 64
 ```
+
+`pad` 列是 `k = 1` 的視窗（`F.pad` 在 registry 裡就是這樣分類的，第 9 章 §2.5）。`k` 欄是 `k_eff`；這些層沒有 dilation，所以就是 kernel 大小。
 
 注意 `pad` node 會*降低* `b`（它把錨點往後移 `pl` 幀但不加寬視窗），接下來的 VALID conv 再把它抬高 `(k − 1)·S`；兩者合起來就是第 3 章的「帶 padding 的 conv」。
 
 ### 3.3 兩層小模型上的 TF SAME 與 `conv2d_same`
 
-同一個 scratch 腳本，`time_dim=2`，輸入 `(1, 1, 32, 8)`：
+接著在同一個 session 裡比較兩個兩層的小模型，`time_dim=2`，輸入 `(1, 1, 32, 8)`：
 
 ```python
 from model_zoo.rf_backbones import SameConv2d, Conv2dSame, same_pad
+x = torch.randn(1, 1, 32, 8)
 print("same_pad(3, 2) =", same_pad(3, 2), "  same_pad(5, 1) =", same_pad(5, 1), "  same_pad(11, 4) =", same_pad(11, 4))
 for name, m in [("TF SAME", nn.Sequential(SameConv2d(1, 2, 3, stride=2, bn=True), SameConv2d(2, 1, 3, bn=True))),
                 ("conv2d_same", nn.Sequential(Conv2dSame(1, 2, 3, stride=2), Conv2dSame(2, 1, 3)))]:
@@ -261,7 +288,7 @@ conv2d_same  first layer pad (l,r,t,b) = (1, 1, 1, 1)  ->  rf=7  S=2  eff.paddin
 
 ### 3.4 讀 `resnet_v1_50` 的列
 
-範例印出 `resnet_v1_50` 完整的逐 node 表（報表第 24-265 行）。幾列展示 §1.4 的兩個特例：
+範例印出 `resnet_v1_50` 完整的逐 node 表（報表第 25-264 行）。幾列展示 §1.4 的兩個特例：
 
 ```
 _0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s2 stem after pad (3, 3)
@@ -293,7 +320,23 @@ add_2             sync      - - -  -  8  1/8  -15  19  35  19  ...      # residu
 
 <details><summary>參考解答</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry.py:565-566`，第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的 `MaxPool2d(1, stride)` 的原因。
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry.py:565-566`，第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的 `MaxPool2d(1, stride)` 的原因。不必改 `Bottleneck`，單獨一個 strided slice 就能看到這個錯誤：
+
+```python
+from streamization.errors import UnsupportedOpError
+class Sub(nn.Module):
+    def forward(self, x):
+        return x[:, :, ::2, ::2]
+
+try:
+    streamize(Sub(), torch.randn(1, 4, 32, 8), time_dim=2)
+except UnsupportedOpError as err:
+    print("UnsupportedOpError:", err)
+```
+
+```
+UnsupportedOpError: node 'getitem': strided slicing on the time axis is not supported
+```
 </details>
 
 ## 下一章
