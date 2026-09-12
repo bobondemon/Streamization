@@ -2,9 +2,7 @@
 
 [← 回大綱](table_of_content_zh.md) · English: [appendix_b_glossary.md](appendix_b_glossary.md) · 下一頁：[回大綱](table_of_content_zh.md)
 
-全書名詞依英文字母順序排列（符號依其字母歸類：`a`/`b` 在 A、`S` 在 S、`tau` 在 T）。每個詞條保留英文原名並附中文
-說明；定義使用各章與[附錄 A](appendix_a_formula_cheatsheet_zh.md) 的記號，最後一欄連到解釋該名詞的章節。
-程式碼位置為 `streamization/` 下的 `檔名:行號`，除非另有目錄。
+全書名詞依英文字母順序排列（符號依其字母歸類：`a`/`b` 在 A、`S` 在 S、`tau` 在 T）。每個詞條保留英文原名並附中文說明；定義使用各章與[附錄 A](appendix_a_formula_cheatsheet_zh.md) 的記號，最後一欄連到解釋該名詞的章節。程式碼位置為 `streamization/` 下的 `檔名:行號`，除非另有目錄。
 
 ## B.1 讀報表：欄位索引
 

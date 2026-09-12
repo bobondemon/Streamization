@@ -4,11 +4,9 @@
 
 ## 目標
 
-* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），
-  以及 93 個模型各分類是為了什麼而存在。
+* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），以及 93 個模型各分類是為了什麼而存在。
 * 看懂所有測試共用的那個等價性 oracle（`assert_streams_equal`）：試哪些 hop、隨機切塊怎麼抽、為什麼刻意包含空 chunk。
-* 讀懂「有教學意義」的測試 —— 驗證公式而不只是驗證「能串流」的那些：閉式解 vs 模擬幀數、autograd 驗 receptive
-  field、sync surplus、transposed-conv 全網格、隨機 DAG fuzzer、外部 receptive-field 參考表。
+* 讀懂「有教學意義」的測試 —— 驗證公式而不只是驗證「能串流」的那些：閉式解 vs 模擬幀數、autograd 驗 receptive field、sync surplus、transposed-conv 全網格、隨機 DAG fuzzer、外部 receptive-field 參考表。
 * 新增一個模型到 zoo，並看到測試套件自動納入它。
 
 先備知識：第 6 章（幀數 `N(T)`、lookahead、flush）、第 10–11 章（`S, a, b`、state 角色）、第 14 章（`verify_equivalence`）。
@@ -17,15 +15,11 @@
 
 ### 1.1 一個 oracle，很多模型
 
-這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。
-所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（93 個具名模型，
-每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 ——
-那些正是教你公式的測試。
+這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（93 個具名模型，每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 —— 那些正是教你公式的測試。
 
 ### 1.2 Zoo entry
 
-Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `eval()` module 的 `build()`、`example_input()`
-工廠、時間軸 / batch 軸、tags，以及三個可選的旋鈕：
+Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `eval()` module 的 `build()`、`example_input()` 工廠、時間軸 / batch 軸、tags，以及三個可選的旋鈕：
 
 | 欄位 | 意義 | 誰在用 |
 |---|---|---|
@@ -34,10 +28,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | `length_step` | 傳給 `streamize()`，給只在 `L0 + k·P` 長度合法的模型 | Demucs（`256`），第 16 章 |
 | `batch_dim` | unbatched 輸入時為 `None` | `conv_unbatched`、`gru_unbatched` |
 
-`register(...)` 把 `build` 包起來：先 `torch.manual_seed(0)`，最後 `.eval()`，然後把 entry 追加到全域的 `ZOO`
-list；import `model_zoo` 會 import 每個子模組，也就註冊了全部模型。`Seq` 是一個很薄的 `nn.Sequential` 包裝，
-node 名稱穩定（`body_0`、`body_1`、…）—— 需要用名字找 node 的測試都靠它。`ZooUnavailable` 由需要下載或需要可選
-套件的 `build()` 丟出；zoo 測試會把它轉成 `pytest.skip`。
+`register(...)` 把 `build` 包起來：先 `torch.manual_seed(0)`，最後 `.eval()`，然後把 entry 追加到全域的 `ZOO` list；import `model_zoo` 會 import 每個子模組，也就註冊了全部模型。`Seq` 是一個很薄的 `nn.Sequential` 包裝，node 名稱穩定（`body_0`、`body_1`、…）—— 需要用名字找 node 的測試都靠它。`ZooUnavailable` 由需要下載或需要可選套件的 `build()` 丟出；zoo 測試會把它轉成 `pytest.skip`。
 
 ### 1.3 Oracle：hop 集合與隨機切塊
 
@@ -47,10 +38,7 @@ node 名稱穩定（`body_0`、`body_1`、…）—— 需要用名字找 node �
 {1, H, 2H, H + 1, L // 3, L}        H = min_hop, L = sequence length
 ```
 
-—— 退化的 hop 1、最小 hop 與它的倍數（warm-up 後 shape 固定）、一個**非**倍數（shape 會變，第 6 章）、一個「大」hop、
-以及整條序列一次餵完 —— 接著再做 `n_random`（預設 2）組隨機切塊：chunk 大小從 `[0, 3H + 2]` 均勻抽，直到序列用完。
-大小 **0** 是合法的，而且是刻意抽的：空 chunk 必須讓所有 state 原封不動（第 13 章的 RNN gate），且只吐出已經確定的幀。
-函式回傳 result 與所有跑法中最差的 `max |stream − offline|`。
+—— 退化的 hop 1、最小 hop 與它的倍數（warm-up 後 shape 固定）、一個**非**倍數（shape 會變，第 6 章）、一個「大」hop、以及整條序列一次餵完 —— 接著再做 `n_random`（預設 2）組隨機切塊：chunk 大小從 `[0, 3H + 2]` 均勻抽，直到序列用完。大小 **0** 是合法的，而且是刻意抽的：空 chunk 必須讓所有 state 原封不動（第 13 章的 RNN gate），且只吐出已經確定的幀。函式回傳 result 與所有跑法中最差的 `max |stream − offline|`。
 
 ### 1.4 哪個測試教什麼
 
@@ -190,8 +178,7 @@ for j, d in deps.items():
         assert min(d) == min(expected) and max(d) == max(expected), (name, j, d, expected)
 ```
 
-Fuzzer 在 Python 端自己維護一個累積 stride `S`，這樣 transposed conv / upsample 只在「有東西可以上取樣」時才插入，
-而且鏈不會把 120 幀的輸入降取樣到什麼都不剩：
+Fuzzer 在 Python 端自己維護一個累積 stride `S`，這樣 transposed conv / upsample 只在「有東西可以上取樣」時才插入，而且鏈不會把 120 幀的輸入降取樣到什麼都不剩：
 
 ```python
 # tests/test_fuzz.py:56-67 (excerpt)
@@ -209,8 +196,7 @@ def random_model(rng: random.Random, c: int = 3, depth: int = 6):
             S *= s
 ```
 
-`test_random_models`（`:99-116`）每個 seed 最多建 20 個候選，直到有一個 offline 能跑且至少 2 個輸出幀，再以
-`seed=seed` 要求 oracle 的 `err < 1e-4`，所以隨機切塊也隨 seed 不同。
+`test_random_models`（`:99-116`）每個 seed 最多建 20 個候選，直到有一個 offline 能跑且至少 2 個輸出幀，再以 `seed=seed` 要求 oracle 的 `err < 1e-4`，所以隨機切塊也隨 seed 不同。
 
 ## 3. 手算範例
 
@@ -245,8 +231,7 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained`（`hops`、`length_step`、`ZooUnavailable`）—— 第 16 章 |
 | `rf_backbones.py` | 8 | `alexnet_v2`、`vgg_16`、`mobilenet_v1`、`mobilenet_v1_075`、`resnet_v1_50/101/152/200`（`time_dim=2`、`hops=[32, 64]`）—— 第 17 章 |
 
-73 個模型要串流、20 個必須失敗，所以 `test_model_zoo.py` 產生 93 個測試；加上 161 個 transposed-conv 網格案例
-與其他，全套件共 381 個測試：
+73 個模型要串流、20 個必須失敗，所以 `test_model_zoo.py` 產生 93 個測試；加上 161 個 transposed-conv 網格案例與其他，全套件共 381 個測試：
 
 ```
 $ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
@@ -255,8 +240,7 @@ $ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
 381 passed in 14.21s
 ```
 
-各檔案（`pytest --collect-only -q`）：analysis 15、axis 9、convtranspose 161、fuzz 24、model_zoo 93、pretrained 3、
-receptive_field_reference 18、registry 10、report 4、rnn 15、smoke 2、sync 5、upsample 8、window 14。
+各檔案（`pytest --collect-only -q`）：analysis 15、axis 9、convtranspose 161、fuzz 24、model_zoo 93、pretrained 3、receptive_field_reference 18、registry 10、report 4、rnn 15、smoke 2、sync 5、upsample 8、window 14。
 
 ### 3.2 親手重播有教學意義的測試
 
@@ -303,9 +287,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。
-第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。
-同一個腳本也印出 `c(x) + x` 的 sync surplus（`test_analysis.py:49`）以及 oracle 在 `L = 70, H = 2` 時的切塊：
+對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。同一個腳本也印出 `c(x) + x` 的 sync surplus（`test_analysis.py:49`）以及 oracle 在 `L = 70, H = 2` 時的切塊：
 
 ```
 sync_surplus c[:9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]  x[:9] = [0, 1, 1, 1, 1, 1, 1, 1, 1]
@@ -313,18 +295,13 @@ hops = [1, 2, 3, 4, 23, 70]
 random chunking (seed 0): [6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] sum = 70 | empty chunks: 2
 ```
 
-只要有一幀到達，identity 分支 `x` 就比 conv 分支超前一幀（從 `T = 1` 起 `surplus = 1`），所以 `add` 得到一條
-1 幀的 delay line（`steady_frames == 1`，與測試的 assertion 一致）。而 seed 0 的隨機切塊確實含有兩個空 chunk。
+只要有一幀到達，identity 分支 `x` 就比 conv 分支超前一幀（從 `T = 1` 起 `surplus = 1`），所以 `add` 得到一條 1 幀的 delay line（`steady_frames == 1`，與測試的 assertion 一致）。而 seed 0 的隨機切塊確實含有兩個空 chunk。
 
 ### 3.3 如何新增模型
 
-1. 挑一個語料庫還沒涵蓋的功能，把 module 寫進對應的 `model_zoo/*.py`（或一個在 `model_zoo/__init__.py:66`
-   被 import 的新檔案）。若測試需要穩定的 node 名稱就用 `Seq`。
-2. 加上 `@register(name, example_input_factory, time_dim=..., tags={...})`。unbatched 輸入加 `batch_dim=None`，
-   預設 hop 集合太慢就給 `hops=[...]`，只接受 `L0 + k·P` 長度的模型給 `length_step=P`，需要下載權重就在
-   `build()` 裡丟 `ZooUnavailable`。
-3. 跑整個套件之前先直接對它跑 oracle。這裡是一個新的組合 —— gated 因果 conv、`AvgPool1d(3, stride=3)`、
-   GRU —— 從暫存檔檢查：
+1. 挑一個語料庫還沒涵蓋的功能，把 module 寫進對應的 `model_zoo/*.py`（或一個在 `model_zoo/__init__.py:66` 被 import 的新檔案）。若測試需要穩定的 node 名稱就用 `Seq`。
+2. 加上 `@register(name, example_input_factory, time_dim=..., tags={...})`。unbatched 輸入加 `batch_dim=None`，預設 hop 集合太慢就給 `hops=[...]`，只接受 `L0 + k·P` 長度的模型給 `length_step=P`，需要下載權重就在 `build()` 裡丟 `ZooUnavailable`。
+3. 跑整個套件之前先直接對它跑 oracle。這裡是一個新的組合 —— gated 因果 conv、`AvgPool1d(3, stride=3)`、GRU —— 從暫存檔檢查：
 
 ```python
 import sys; sys.path.insert(0, "tests")
@@ -364,50 +341,33 @@ worst |stream - offline| = 2.98e-08
 states: [('pad', 'fifo', 0), ('f', 'fifo', 6), ('g', 'fifo', 6), ('pool', 'fifo', 0), ('gru', 'h', 0)]
 ```
 
-相信這些數字之前先用第 10/11 章驗算：pool 的 `k = s = 3`，所以 `min_hop = 3`，lookahead 是 `k − 1 = 2`
-（因果 conv 沒有貢獻）；兩個 conv 各保留 `pl = 6` 幀的 FIFO；`pad` 與 `pool` 的 FIFO 在 steady state 是空的
-（`k_fwd = s`）；GRU 攜帶 `h`。這個模型在六個 hop 與兩組隨機切塊下都通過，誤差 `3e-8`。
+相信這些數字之前先用第 10/11 章驗算：pool 的 `k = s = 3`，所以 `min_hop = 3`，lookahead 是 `k − 1 = 2`（因果 conv 沒有貢獻）；兩個 conv 各保留 `pl = 6` 幀的 FIFO；`pad` 與 `pool` 的 FIFO 在 steady state 是空的（`k_fwd = s`）；GRU 攜帶 `h`。這個模型在六個 hop 與兩組隨機切塊下都通過，誤差 `3e-8`。
 
-4. 註冊它（`@register("gated_causal_pool_gru", randn(2, 3, 60), tags={"conv", "pool", "rnn", "causal"})`）之後，
-   `tests/test_model_zoo.py` 會自動納入 —— 不用寫測試碼。用
-   `.venv/bin/python -m pytest -q -p no:logging -p no:warnings -k gated_causal` 可以單獨看它。（上面的暫存
-   module **沒有**加進 repo；它只是食譜。）
+4. 註冊它（`@register("gated_causal_pool_gru", randn(2, 3, 60), tags={"conv", "pool", "rnn", "causal"})`）之後，`tests/test_model_zoo.py` 會自動納入 —— 不用寫測試碼。用 `.venv/bin/python -m pytest -q -p no:logging -p no:warnings -k gated_causal` 可以單獨看它。（上面的暫存 module **沒有**加進 repo；它只是食譜。）
 
 ## 4. 練習
 
-**E1.** `test_zoo_model_streams_exactly` 傳 `n_random=1 if entry.hops else 2`。為什麼給了 `hops` 就少做隨機切塊？
-而對 `resnet_v1_200` 的 `hops=[32, 64]`，oracle 實際做了什麼？
+**E1.** `test_zoo_model_streams_exactly` 傳 `n_random=1 if entry.hops else 2`。為什麼給了 `hops` 就少做隨機切塊？而對 `resnet_v1_200` 的 `hops=[32, 64]`，oracle 實際做了什麼？
 
 <details><summary>參考解答</summary>
 
-`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。
-給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:19-20`），所以 `resnet_v1_200`
-在最小 hop、兩倍 hop 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
+`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:19-20`），所以 `resnet_v1_200` 在最小 hop、兩倍 hop 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
 </details>
 
-**E2.** `test_convtranspose.py:10-11` 的網格過濾條件是 `op < s and op < d·(k−1)+1 or op == 0`。它編碼的是哪條
-PyTorch 規則？為什麼測試還要把 offline 呼叫包在 `try / except RuntimeError` 裡？
+**E2.** `test_convtranspose.py:10-11` 的網格過濾條件是 `op < s and op < d·(k−1)+1 or op == 0`。它編碼的是哪條 PyTorch 規則？為什麼測試還要把 offline 呼叫包在 `try / except RuntimeError` 裡？
 
 <details><summary>參考解答</summary>
 
-`output_padding` 必須小於 stride 或小於有效 kernel（`d·(k−1)+1`）—— 這是 PyTorch 自己對 `ConvTranspose1d` 的限制；
-過濾後剩 159 個組合。`try / except` 是防禦性的：若某組合的輸出長度 `(L−1)s − 2p + k_eff + op` 非正，offline 會報錯，
-測試就以 "invalid offline configuration" 跳過而不是失敗。對 23 幀的輸入，159 個沒有任何一個被跳過（逐一建構
-驗證過）；加上兩個非網格測試，這個檔案共收集 161 個測試。
+`output_padding` 必須小於 stride 或小於有效 kernel（`d·(k−1)+1`）—— 這是 PyTorch 自己對 `ConvTranspose1d` 的限制；過濾後剩 159 個組合。`try / except` 是防禦性的：若某組合的輸出長度 `(L−1)s − 2p + k_eff + op` 非正，offline 會報錯，測試就以 "invalid offline configuration" 跳過而不是失敗。對 23 幀的輸入，159 個沒有任何一個被跳過（逐一建構驗證過）；加上兩個非網格測試，這個檔案共收集 161 個測試。
 </details>
 
-**E3.** 把 `GatedCausalPoolGRU` 的 `AvgPool1d(3, stride=3)` 換成 `AvgPool1d(4, stride=3)`，先預測 `min_hop`、
-`lookahead` 與 pool 在 steady state 的 FIFO 幀數，再執行。
+**E3.** 把 `GatedCausalPoolGRU` 的 `AvgPool1d(3, stride=3)` 換成 `AvgPool1d(4, stride=3)`，先預測 `min_hop`、`lookahead` 與 pool 在 steady state 的 FIFO 幀數，再執行。
 
 <details><summary>參考解答</summary>
 
-`min_hop` 仍是 3（`S = 3`）；lookahead 變成 `k − 1 = 3` 幀。pool 的 FIFO：`k_fwd = 4`、`s = 3`、`pl = 0`，
-第 11 章的 WINDOW 規則給 `N(T) = max(0, (T − 4)//3 + 1)`、`frames = T − 3·N`；在 steady 點 `T = 3m` 得
-`N = m − 1`、`frames = 3`（不是 `k − s = 1`，那是 `T = 3m + 1` 時的值）。實際執行印出 `min_hop = 3 | lookahead = 3.0`
-與 `('pool', 'fifo', 3)`；conv 不變（各 `6` 幀）。
+`min_hop` 仍是 3（`S = 3`）；lookahead 變成 `k − 1 = 3` 幀。pool 的 FIFO：`k_fwd = 4`、`s = 3`、`pl = 0`，第 11 章的 WINDOW 規則給 `N(T) = max(0, (T − 4)//3 + 1)`、`frames = T − 3·N`；在 steady 點 `T = 3m` 得 `N = m − 1`、`frames = 3`（不是 `k − s = 1`，那是 `T = 3m + 1` 時的值）。實際執行印出 `min_hop = 3 | lookahead = 3.0` 與 `('pool', 'fifo', 3)`；conv 不變（各 `6` 幀）。
 </details>
 
 ## 下一章
 
-[第 16 章 — 案例：pre-trained Demucs dns48](ch16_case_study_demucs_dns48_zh.md)：在一個真實的 18.9 M 參數模型上
-使用 adapter 模式、`length_step`，以及報表裡的 latency、buffer 與 SNR。
+[第 16 章 — 案例：pre-trained Demucs dns48](ch16_case_study_demucs_dns48_zh.md)：在一個真實的 18.9 M 參數模型上使用 adapter 模式、`length_step`，以及報表裡的 latency、buffer 與 SNR。

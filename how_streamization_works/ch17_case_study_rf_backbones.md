@@ -4,11 +4,9 @@
 
 ## Goal
 
-* Use an **external reference** for the receptive-field arithmetic of ch03/ch10: the table published by
-  `google-research/receptive_field`, the official implementation of the same Distill article.
+* Use an **external reference** for the receptive-field arithmetic of ch03/ch10: the table published by `google-research/receptive_field`, the official implementation of the same Distill article.
 * Map the two vocabularies (receptive field / effective stride / effective padding ↔ `rf = b − a + 1` / `S` / `−a`).
-* Reproduce two "SAME" padding conventions faithfully — TF `padding='SAME'` vs slim `conv2d_same` — and see that
-  they change the effective padding but not the receptive field.
+* Reproduce two "SAME" padding conventions faithfully — TF `padding='SAME'` vs slim `conv2d_same` — and see that they change the effective padding but not the receptive field.
 * Treat the `H` axis of an `NCHW` image as "time" and hand-compute `alexnet_v2` layer by layer.
 
 Prerequisites: ch03 (Distill Eqs. 1–10), ch10 (`_pass_rf` rules), ch15 (zoo registration).
@@ -17,17 +15,11 @@ Prerequisites: ch03 (Distill Eqs. 1–10), ch10 (`_pass_rf` rules), ch15 (zoo re
 
 ### 1.1 Why an image CNN is a valid test of a streaming library
 
-The receptive-field arithmetic does not care what the axis means. A 2-d conv with kernel `(kH, kW)` and stride
-`(sH, sW)` is, along `H`, a window op with `k = kH, s = sH` — exactly what ch10's WINDOW rule handles via
-`kernel_index` (ch09). The backbones of the reference table are symmetric in `H` and `W`, so analysing the single
-`H` axis (`time_dim=2` of `NCHW`) yields the published number. And because they are registered in the zoo, the
-same models are also *streamed* row by row (`hops=[32, 64]`), which is a strong end-to-end check of the builder
-on deep, branching graphs (ResNet-200 has 66 bottlenecks).
+The receptive-field arithmetic does not care what the axis means. A 2-d conv with kernel `(kH, kW)` and stride `(sH, sW)` is, along `H`, a window op with `k = kH, s = sH` — exactly what ch10's WINDOW rule handles via `kernel_index` (ch09). The backbones of the reference table are symmetric in `H` and `W`, so analysing the single `H` axis (`time_dim=2` of `NCHW`) yields the published number. And because they are registered in the zoo, the same models are also *streamed* row by row (`hops=[32, 64]`), which is a strong end-to-end check of the builder on deep, branching graphs (ResNet-200 has 66 bottlenecks).
 
 ### 1.2 Vocabulary mapping
 
-The reference describes output `j` as reading input `[j·S − padding, j·S − padding + rf − 1]`; this repo says
-`[j·S + a, j·S + b]`. Hence (README "Validation against google-research/receptive_field", `rf_backbones.py:9-14`):
+The reference describes output `j` as reading input `[j·S − padding, j·S − padding + rf − 1]`; this repo says `[j·S + a, j·S + b]`. Hence (README "Validation against google-research/receptive_field", `rf_backbones.py:9-14`):
 
 | reference | streamization | `Report` property |
 |---|---|---|
@@ -39,28 +31,20 @@ and `b = −padding + rf − 1`, `lookahead = b` (`test_receptive_field_referenc
 
 ### 1.3 Two "SAME" conventions
 
-Both conventions pad so that the output length is `ceil(L / s)`, but they split the padding differently, and the
-*left* part is what sets `a` (ch03: `a' = a − pl·S`):
+Both conventions pad so that the output length is `ceil(L / s)`, but they split the padding differently, and the *left* part is what sets `a` (ch03: `a' = a − pl·S`):
 
-* **TF `padding='SAME'`** (alexnet, vgg, mobilenet): `pad_total = max(k − s, 0)`, `pad_left = pad_total // 2`.
-  A 3×3 stride-2 layer has `pad_total = 1` → `(pad_left, pad_right) = (0, 1)`.
-* **slim `resnet_utils.conv2d_same`** (resnet_v1): `pad_total = k − 1` *regardless of the stride*,
-  `pad_beg = pad_total // 2`, then a VALID conv. The same 3×3 stride-2 layer gets `(1, 1)`; the 7×7 stride-2
-  stem gets `(3, 3)`.
+* **TF `padding='SAME'`** (alexnet, vgg, mobilenet): `pad_total = max(k − s, 0)`, `pad_left = pad_total // 2`. A 3×3 stride-2 layer has `pad_total = 1` → `(pad_left, pad_right) = (0, 1)`.
+* **slim `resnet_utils.conv2d_same`** (resnet_v1): `pad_total = k − 1` *regardless of the stride*, `pad_beg = pad_total // 2`, then a VALID conv. The same 3×3 stride-2 layer gets `(1, 1)`; the 7×7 stride-2 stem gets `(3, 3)`.
 
-The receptive field only depends on `k, s, d` (Distill Eq. 2), so both give the same `rf`; the effective padding
-`−a = Σ pl·S` differs. `slim.max_pool2d` defaults to `VALID` — no padding at all.
+The receptive field only depends on `k, s, d` (Distill Eq. 2), so both give the same `rf`; the effective padding `−a = Σ pl·S` differs. `slim.max_pool2d` defaults to `VALID` — no padding at all.
 
 ### 1.4 What the port must get right
 
 Three details of the slim graphs matter for the numbers and are easy to get wrong:
 
 1. In `resnet_v1` the block stride sits on the **last** unit of each block (`block_stride if i == n − 1 else 1`).
-2. slim's `subsample()` is `max_pool2d([1, 1], stride)`: a `k = 1` window with stride, no padding. A strided
-   slice `x[:, :, ::2]` would be rejected by the registry (ch18), and `MaxPool2d(1, stride)` is the same window
-   anyway (`rf_backbones.py:200-203`).
-3. Channel widths do not affect `rf / S / a`, so every model is built at `1/WIDTH_DIV = 1/16` of its width
-   (`_w`), which keeps `test_model_zoo` cheap.
+2. slim's `subsample()` is `max_pool2d([1, 1], stride)`: a `k = 1` window with stride, no padding. A strided slice `x[:, :, ::2]` would be rejected by the registry (ch18), and `MaxPool2d(1, stride)` is the same window anyway (`rf_backbones.py:200-203`).
+3. Channel widths do not affect `rf / S / a`, so every model is built at `1/WIDTH_DIV = 1/16` of its width (`_w`), which keeps `test_model_zoo` cheap.
 
 ## 2. Where it lives in the code
 
@@ -104,9 +88,7 @@ class Conv2dSame(nn.Module):
         self.conv = nn.Conv2d(ci, co, k, stride=stride, bias=not bn)
 ```
 
-Both modules apply `F.pad` explicitly and then a VALID conv, so in the traced graph every conv is preceded by a
-`pad` WINDOW node (`k = 1, s = 1, pl, pr`) — that is why the report of `resnet_v1_50` alternates `pad_i` and
-`_i_conv` rows.
+Both modules apply `F.pad` explicitly and then a VALID conv, so in the traced graph every conv is preceded by a `pad` WINDOW node (`k = 1, s = 1, pl, pr`) — that is why the report of `resnet_v1_50` alternates `pad_i` and `_i_conv` rows.
 
 The bottleneck with the shortcut choice:
 
@@ -186,8 +168,7 @@ rows = (x.grad.abs().sum(dim=(0, 1, 3)) > 0).nonzero().flatten().tolist()
 assert (min(rows), max(rows)) == (j * S + a, j * S + b)
 ```
 
-The last one is the strongest statement in the suite: for `resnet_v1_50` the input rows that autograd finds for
-a middle output row are *exactly* `[j·S + a, j·S + b]` — not a superset, because all paths have integer stride.
+The last one is the strongest statement in the suite: for `resnet_v1_50` the input rows that autograd finds for a middle output row are *exactly* `[j·S + a, j·S + b]` — not a superset, because all paths have integer stride.
 
 ## 3. Worked example
 
@@ -210,16 +191,11 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 8/8 models match the reference table; worst streaming error vs the offline model: 6.7e-08
 ```
 
-"stream err" is `verify_equivalence` at hops `[32, 64]` along `H` — the image is fed 32 rows at a time and the
-streamed feature map equals the offline one. (The `1e-19` errors of mobilenet come from BatchNorm layers with
-default weights at 1/16 width producing tiny activations; the comparison is still `allclose`.)
+"stream err" is `verify_equivalence` at hops `[32, 64]` along `H` — the image is fed 32 rows at a time and the streamed feature map equals the offline one. (The `1e-19` errors of mobilenet come from BatchNorm layers with default weights at 1/16 width producing tiny activations; the comparison is still `allclose`.)
 
 ### 3.2 `alexnet_v2` by hand
 
-The ported definition (`rf_backbones.py:128-140`): `Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)`
-→ `MaxPool(3, s2)` → three `SameConv2d(3)` → `MaxPool(3, s2)`. Each `SameConv2d` traces as a `pad` node plus a
-VALID conv. Apply ch10's WINDOW rule `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S` from the placeholder
-`(S, a, b) = (1, 0, 0)`:
+The ported definition (`rf_backbones.py:128-140`): `Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)` → `MaxPool(3, s2)` → three `SameConv2d(3)` → `MaxPool(3, s2)`. Each `SameConv2d` traces as a `pad` node plus a VALID conv. Apply ch10's WINDOW rule `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S` from the placeholder `(S, a, b) = (1, 0, 0)`:
 
 | node | op | `S` | `a` | `b` | `rf` |
 |---|---|---|---|---|---|
@@ -234,8 +210,7 @@ VALID conv. Apply ch10's WINDOW rule `S' = S·s, a' = a − pl·S, b' = b + (k �
 | `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verified by printing the per-node
-`S, a, b` of `by_name("alexnet_v2")` after `streamize` (scratchpad script; `pad` rows are `k = 1` windows):
+`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verified by printing the per-node `S, a, b` of `by_name("alexnet_v2")` after `streamize` (scratchpad script; `pad` rows are `k = 1` windows):
 
 ```
 node           kind         k  s  pl  pr   S     a     b   rf
@@ -260,8 +235,7 @@ _8             window       3  2   0   0  32   -64   130  195
 summary: 195 32 64
 ```
 
-Notice how a `pad` node *lowers* `b` (it shifts the anchor by `pl` frames without widening the window) and the
-following VALID conv raises it again by `(k − 1)·S`; together they are the padded conv of ch03.
+Notice how a `pad` node *lowers* `b` (it shifts the anchor by `pl` frames without widening the window) and the following VALID conv raises it again by `(k − 1)·S`; together they are the padded conv of ch03.
 
 ### 3.3 TF SAME vs `conv2d_same` on a two-layer model
 
@@ -283,15 +257,11 @@ TF SAME      first layer pad (l,r,t,b) = (0, 1, 0, 1)  ->  rf=7  S=2  eff.paddin
 conv2d_same  first layer pad (l,r,t,b) = (1, 1, 1, 1)  ->  rf=7  S=2  eff.padding(-a)=3  b=3
 ```
 
-By hand — TF SAME: layer 1 `pl = 0`: `a = 0, b = 2, S = 2`; layer 2 `pl = 1`: `a = −2, b = 2 + 1·2 = 4`.
-`conv2d_same`: layer 1 `pl = 1`: `a = −1, b = 1`; layer 2: `a = −3, b = 3`. Same `rf = 7` and `S = 2`, effective
-padding 2 vs 3, and — the streaming consequence — lookahead 4 vs 3: the TF convention pushes the window one row
-into the future. That is the whole difference between `alexnet_v2`'s 64 and what a `k − 1` convention would give.
+By hand — TF SAME: layer 1 `pl = 0`: `a = 0, b = 2, S = 2`; layer 2 `pl = 1`: `a = −2, b = 2 + 1·2 = 4`. `conv2d_same`: layer 1 `pl = 1`: `a = −1, b = 1`; layer 2: `a = −3, b = 3`. Same `rf = 7` and `S = 2`, effective padding 2 vs 3, and — the streaming consequence — lookahead 4 vs 3: the TF convention pushes the window one row into the future. That is the whole difference between `alexnet_v2`'s 64 and what a `k − 1` convention would give.
 
 ### 3.4 Reading the `resnet_v1_50` rows
 
-The example prints the full per-node table of `resnet_v1_50` (report lines 24-265). A few rows show the two
-special cases of §1.4:
+The example prints the full per-node table of `resnet_v1_50` (report lines 24-265). A few rows show the two special cases of §1.4:
 
 ```
 _0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s2 stem after pad (3, 3)
@@ -301,43 +271,31 @@ _4_conv2_conv     window    3 2 0  0  8  1/8  -15  19  35  19  ...      # the bl
 add_2             sync      - - -  -  8  1/8  -15  19  35  19  ...      # residual merge: a = min, b = max
 ```
 
-and the summary `min hop = 32 frames ... receptive field = 483 input frames; lookahead = 243` (line 266) —
-`243 = −239 + 483 − 1`, i.e. `b = −pad + rf − 1` as the second test asserts.
+and the summary `min hop = 32 frames ... receptive field = 483 input frames; lookahead = 243` (line 266) — `243 = −239 + 483 − 1`, i.e. `b = −pad + rf − 1` as the second test asserts.
 
 ## 4. Exercises
 
-**E1.** `vgg_16` is five stages of `SameConv2d(3)` (2, 2, 3, 3, 3 of them) each followed by `MaxPool2d(2, 2)`.
-Compute its `rf`, `S` and effective padding with the closed forms and check against `(212, 32, 90)`.
+**E1.** `vgg_16` is five stages of `SameConv2d(3)` (2, 2, 3, 3, 3 of them) each followed by `MaxPool2d(2, 2)`. Compute its `rf`, `S` and effective padding with the closed forms and check against `(212, 32, 90)`.
 
 <details><summary>Answer</summary>
 
-Every 3×3 stride-1 SAME conv has `pl = 1`; every pool has `k = s = 2, pl = 0`. With `S` doubling after each
-pool (1, 2, 4, 8, 16 during the five stages): `rf − 1 = Σ (k − 1)·S = 2·(2·1 + 2·2 + 3·4 + 3·8 + 3·16) +
-1·(1 + 2 + 4 + 8 + 16) = 2·90 + 31 = 211` → `rf = 212`; `S = 32`; `−a = Σ pl·S = 2·1 + 2·2 + 3·4 + 3·8 + 3·16 = 90`.
+Every 3×3 stride-1 SAME conv has `pl = 1`; every pool has `k = s = 2, pl = 0`. With `S` doubling after each pool (1, 2, 4, 8, 16 during the five stages): `rf − 1 = Σ (k − 1)·S = 2·(2·1 + 2·2 + 3·4 + 3·8 + 3·16) + 1·(1 + 2 + 4 + 8 + 16) = 2·90 + 31 = 211` → `rf = 212`; `S = 32`; `−a = Σ pl·S = 2·1 + 2·2 + 3·4 + 3·8 + 3·16 = 90`.
 </details>
 
-**E2.** Why is `W` chosen as a multiple of 32 in `EXAMPLE_INPUT`, while `H` (the "time" axis) only needs to be
-large enough?
+**E2.** Why is `W` chosen as a multiple of 32 in `EXAMPLE_INPUT`, while `H` (the "time" axis) only needs to be large enough?
 
 <details><summary>Answer</summary>
 
-`same_pad` derives TF SAME padding for lengths that are multiples of the stride (`rf_backbones.py:52-53`); along
-`W` the port applies that fixed padding, so `W` must satisfy the assumption at every stage (`96 = 3·32`,
-`32`, `8` for the total stride 32). Along `H` the padding is fixed too, but the analysis only needs the model to
-run at `H` and at `2H` (ch08) — any `H ≥ rf`-ish works, and the stream test feeds 32 rows at a time.
+`same_pad` derives TF SAME padding for lengths that are multiples of the stride (`rf_backbones.py:52-53`); along `W` the port applies that fixed padding, so `W` must satisfy the assumption at every stage (`96 = 3·32`, `32`, `8` for the total stride 32). Along `H` the padding is fixed too, but the analysis only needs the model to run at `H` and at `2H` (ch08) — any `H ≥ rf`-ish works, and the stream test feeds 32 rows at a time.
 </details>
 
-**E3.** Replace the shortcut `nn.MaxPool2d(1, stride=stride)` by `x[:, :, ::stride, ::stride]` in a scratch copy of
-`Bottleneck`. What does `streamize` say, and would the reference numbers change?
+**E3.** Replace the shortcut `nn.MaxPool2d(1, stride=stride)` by `x[:, :, ::stride, ::stride]` in a scratch copy of `Bottleneck`. What does `streamize` say, and would the reference numbers change?
 
 <details><summary>Answer</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry.py:565-566`,
-ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which
-is why the port uses the equivalent `MaxPool2d(1, stride)`.
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry.py:565-566`, ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which is why the port uses the equivalent `MaxPool2d(1, stride)`.
 </details>
 
 ## Next
 
-[Chapter 18 — Limitations, roadmap, and extending the library](ch18_limitations_roadmap_and_extending.md):
-why each rejected op breaks streaming, what the roadmap items would take, and how to add a handler or a `Kind`.
+[Chapter 18 — Limitations, roadmap, and extending the library](ch18_limitations_roadmap_and_extending.md): why each rejected op breaks streaming, what the roadmap items would take, and how to add a handler or a `Kind`.

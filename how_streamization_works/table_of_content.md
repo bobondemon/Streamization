@@ -1,24 +1,15 @@
 # How Streamization Works — Table of Contents
 
-A bottom-up course on this repository: **how an offline `torch.fx.GraphModule` is turned into an exact,
-chunk-by-chunk streaming `GraphModule`, and how its receptive field / frame rate / padding / buffer memory are
-computed.** Every chapter first explains the *concept* (from `README.md` and the Distill article
-[Araujo et al. 2019, *Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)),
-then shows *exactly which code* in this repo implements it (`file:line`), works a numeric example by hand, and ends
-with hands-on exercises with reference answers.
+A bottom-up course on this repository: **how an offline `torch.fx.GraphModule` is turned into an exact, chunk-by-chunk streaming `GraphModule`, and how its receptive field / frame rate / padding / buffer memory are computed.** Every chapter first explains the *concept* (from `README.md` and the Distill article [Araujo et al. 2019, *Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)), then shows *exactly which code* in this repo implements it (`file:line`), works a numeric example by hand, and ends with hands-on exercises with reference answers.
 
 中文版：[table_of_content_zh.md](table_of_content_zh.md)（每章都有對應的 `*_zh.md`）。
 
 ## How to use this course
 
-* Set up the environment once (`uv sync --all-extras`, see `README.md`), then run every snippet with
-  `.venv/bin/python` from the repo root.
-* Read the parts in order. Part I needs no code reading beyond the public API. Part II walks the source in
-  pipeline order. Part III shows how the library is validated and applied to real models.
-* Each chapter follows the same template: **Goal → Concept → Where it lives in the code → Worked example →
-  Exercises (with answers) → Next**.
-* Keep `examples/output/crnn/report.txt` open: it is the running example (a Conv → residual → MaxPool → GRU →
-  Linear network) whose numbers are re-derived by hand in several chapters.
+* Set up the environment once (`uv sync --all-extras`, see `README.md`), then run every snippet with `.venv/bin/python` from the repo root.
+* Read the parts in order. Part I needs no code reading beyond the public API. Part II walks the source in pipeline order. Part III shows how the library is validated and applied to real models.
+* Each chapter follows the same template: **Goal → Concept → Where it lives in the code → Worked example → Exercises (with answers) → Next**.
+* Keep `examples/output/crnn/report.txt` open: it is the running example (a Conv → residual → MaxPool → GRU → Linear network) whose numbers are re-derived by hand in several chapters.
 
 ## Part I — Concepts
 
@@ -67,5 +58,4 @@ with hands-on exercises with reference answers.
 * **Day 2** — ch04–ch06 (alignment, fractional rates, FIFO semantics).
 * **Day 3–4** — ch07–ch11 (axis tracking, registry, analysis).
 * **Day 5** — ch12–ch14 (builder, runner, report).
-* **Day 6** — ch15–ch19 and the appendices; then do the "extend the library" exercise of ch18 and the
-  label-shift experiment of ch19.
+* **Day 6** — ch15–ch19 and the appendices; then do the "extend the library" exercise of ch18 and the label-shift experiment of ch19.

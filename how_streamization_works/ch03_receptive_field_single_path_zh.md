@@ -5,22 +5,17 @@
 ## 目標
 
 * 理解串流為什麼需要 receptive field（感受野）：它決定要保留多少過去的幀、要等多少未來的幀。
-* 掌握 Distill 文章（Araujo et al. 2019）對一串層（chain）的 receptive field 算術：大小的遞迴式與封閉式、
-  區間 `[u0, v0]`、effective stride / padding（有效步幅 / 有效填充）、centre（中心）、dilation（膨脹）。
-* 對應到本 repo 的詞彙：累積 stride `S`、偏移 `a, b`、`rf = b − a + 1`、`lookahead = max(b, 0)`，並看出
-  repo 的 *正向* 規則和文章的 *反向* 遞迴式算的是同一個東西。
+* 掌握 Distill 文章（Araujo et al. 2019）對一串層（chain）的 receptive field 算術：大小的遞迴式與封閉式、區間 `[u0, v0]`、effective stride / padding（有效步幅 / 有效填充）、centre（中心）、dilation（膨脹）。
+* 對應到本 repo 的詞彙：累積 stride `S`、偏移 `a, b`、`rf = b − a + 1`、`lookahead = max(b, 0)`，並看出 repo 的 *正向* 規則和文章的 *反向* 遞迴式算的是同一個東西。
 * 手算重推 CRNN 報表的 `S, a, b` 三欄，並用 autograd 驗證。
 
 先備知識：[第 1 章](ch01_overview_zh.md)（CRNN 報表裡的 `S`、`a`、`b`、`rf`、`lookahead` 欄）。這章不需要第 2 章。
 
 ## 1. 觀念
 
-**為什麼串流需要這個。** 串流時每吐出一個輸出幀，都必須先確定它用到的輸入幀都已經到了、而且還留在記憶體裡。所以對每個輸出幀要知道兩件事：
-它 *最早* 用到哪一個輸入幀（決定要保留多少過去的幀），以及 *最晚* 用到哪一個（決定要等多少未來的幀）。這兩個端點圍出的區間就是
-receptive field。
+**為什麼串流需要這個。** 串流時每吐出一個輸出幀，都必須先確定它用到的輸入幀都已經到了、而且還留在記憶體裡。所以對每個輸出幀要知道兩件事：它 *最早* 用到哪一個輸入幀（決定要保留多少過去的幀），以及 *最晚* 用到哪一個（決定要等多少未來的幀）。這兩個端點圍出的區間就是 receptive field。
 
-最簡單的例子是一個 `k = 3, stride 1, padding 1` 的 conv：輸出幀 `j` 讀輸入幀 `j − 1, j, j + 1`，要保留 1 幀過去、等 1 幀未來。
-疊兩層，輸出幀 `j` 讀第一層的 `j − 1 .. j + 1`，而它們各自又讀輸入的前後一幀，合起來是 `j − 2 .. j + 2`：
+最簡單的例子是一個 `k = 3, stride 1, padding 1` 的 conv：輸出幀 `j` 讀輸入幀 `j − 1, j, j + 1`，要保留 1 幀過去、等 1 幀未來。疊兩層，輸出幀 `j` 讀第一層的 `j − 1 .. j + 1`，而它們各自又讀輸入的前後一幀，合起來是 `j − 2 .. j + 2`：
 
 ```
 輸入幀      j−2  j−1   j   j+1  j+2
@@ -30,16 +25,13 @@ receptive field。
 第二層輸出             j
 ```
 
-5 幀的區間、2 幀的未來 — 就是第 1 章小模型報表的 `rf 5`、`lookahead 2`。本章把這個推理寫成一般公式：先用 Distill 文章的記號處理任意一串層
-（§1.1–1.5），再換成本 repo 的三個數字 `S, a, b`（§1.6）。
+5 幀的區間、2 幀的未來 — 就是第 1 章小模型報表的 `rf 5`、`lookahead 2`。本章把這個推理寫成一般公式：先用 Distill 文章的記號處理任意一串層（§1.1–1.5），再換成本 repo 的三個數字 `S, a, b`（§1.6）。
 
 ### 1.1 設定與記號（Distill）
 
-單一路徑網路是 `L` 層串成的鏈。第 `l` 層有 kernel 大小 `k_l`、stride `s_l`、左 padding `p_l`；其輸入 feature map 為 `f_{l−1}`、
-輸出為 `f_l`（`f_0` = 網路輸入，`f_L` = 輸出）。索引都從 0 起算、指向 *沒有補 padding* 的 feature map，所以負的索引代表「落在左 padding 裡」。
+單一路徑網路是 `L` 層串成的鏈。第 `l` 層有 kernel 大小 `k_l`、stride `s_l`、左 padding `p_l`；其輸入 feature map 為 `f_{l−1}`、輸出為 `f_l`（`f_0` = 網路輸入，`f_L` = 輸出）。索引都從 0 起算、指向 *沒有補 padding* 的 feature map，所以負的索引代表「落在左 padding 裡」。
 
-一切都從一個事實推出：**第 `l` 層的輸出元素 `u` 讀 `f_{l−1}` 的元素 `u·s_l − p_l` 到 `u·s_l − p_l + k_l − 1`**（視窗從 `u·s_l`
-開始、往左移 `p_l`，寬 `k_l`）。
+一切都從一個事實推出：**第 `l` 層的輸出元素 `u` 讀 `f_{l−1}` 的元素 `u·s_l − p_l` 到 `u·s_l − p_l + k_l − 1`**（視窗從 `u·s_l` 開始、往左移 `p_l`，寬 `k_l`）。
 
 右 padding `q_l` 不會出現在任何公式裡：它只決定序列 *結尾* 多吐幾個輸出，不改變某個輸出讀的是 *哪些* 輸入。
 
@@ -47,8 +39,7 @@ receptive field。
 
 ### 1.2 大小：遞迴式與封閉式
 
-若我們關心 `f_l` 的 `r_l` 個連續元素 `u .. u + r_l − 1`，由上面的事實，它們在 `f_{l−1}` 裡從 `u·s_l − p_l` 讀到
-`(u + r_l − 1)·s_l − p_l + k_l − 1`，共 `s_l·(r_l − 1) + k_l` 個元素。從輸出的一個元素（`r_L = 1`）開始 **反向** 走到輸入：
+若我們關心 `f_l` 的 `r_l` 個連續元素 `u .. u + r_l − 1`，由上面的事實，它們在 `f_{l−1}` 裡從 `u·s_l − p_l` 讀到 `(u + r_l − 1)·s_l − p_l + k_l − 1`，共 `s_l·(r_l − 1) + k_l` 個元素。從輸出的一個元素（`r_L = 1`）開始 **反向** 走到輸入：
 
 ```
 Eq.(1)   r_{l-1} = s_l · r_l + (k_l − s_l)
@@ -60,16 +51,13 @@ Eq.(1)   r_{l-1} = s_l · r_l + (k_l − s_l)
 Eq.(2)   r_0 = Σ_{l=1..L} (k_l − 1) · Π_{i=1..l-1} s_i  + 1
 ```
 
-直觀的讀法：第 `l` 層的 kernel 比單一元素多涵蓋 `k_l − 1` 個 `f_{l−1}` 元素，而 `f_{l−1}` 上相鄰兩個元素在輸入上相距
-`Π_{i=1..l-1} s_i` 幀；每層貢獻一項，最後加上 1（中心那一幀）。兩層 `k = 3, s = 1` 的例子：`r_0 = 2·1 + 2·1 + 1 = 5`。
+直觀的讀法：第 `l` 層的 kernel 比單一元素多涵蓋 `k_l − 1` 個 `f_{l−1}` 元素，而 `f_{l−1}` 上相鄰兩個元素在輸入上相距 `Π_{i=1..l-1} s_i` 幀；每層貢獻一項，最後加上 1（中心那一幀）。兩層 `k = 3, s = 1` 的例子：`r_0 = 2·1 + 2·1 + 1 = 5`。
 
-Padding **不** 出現：它改變的是讀 *哪些* 輸入元素，而非讀幾個。Dilation 則有影響：膨脹率 `α` 的 kernel 涵蓋 `α·(k − 1) + 1`
-個元素，所以把所有 `k_l` 換成它即可（本 repo 叫它 `k_eff`）。
+Padding **不** 出現：它改變的是讀 *哪些* 輸入元素，而非讀幾個。Dilation 則有影響：膨脹率 `α` 的 kernel 涵蓋 `α·(k − 1) + 1` 個元素，所以把所有 `k_l` 換成它即可（本 repo 叫它 `k_eff`）。
 
 ### 1.3 位置：區間 `[u, v]`
 
-設第 `L` 層輸出中我們關心的元素索引為 `u_L .. v_L`（單一元素即 `u_L = v_L`）。反向走時，`u_l` 的視窗左端與 `v_l` 的視窗右端就是
-§1.1 那個事實的兩端：
+設第 `L` 層輸出中我們關心的元素索引為 `u_L .. v_L`（單一元素即 `u_L = v_L`）。反向走時，`u_l` 的視窗左端與 `v_l` 的視窗右端就是 §1.1 那個事實的兩端：
 
 ```
 Eq.(3)   u_{l-1} = −p_l + u_l · s_l
@@ -83,14 +71,11 @@ Eq.(5)   u_0 = u_L · Π_{i=1..L} s_i − Σ_{l=1..L} p_l · Π_{i=1..l-1} s_i
 Eq.(6)   v_0 = v_L · Π_{i=1..L} s_i − Σ_{l=1..L} (1 + p_l − k_l) · Π_{i=1..l-1} s_i
 ```
 
-而 `r_0 = v_0 − u_0 + 1` 就回到 Eq.(2)。兩層 `k = 3, s = 1, p = 1` 的例子，取 `u_L = v_L = j`：`u_0 = j − (1 + 1) = j − 2`、
-`v_0 = j − ((1 + 1 − 3) + (1 + 1 − 3)) = j + 2`，正是開頭圖上的區間。
+而 `r_0 = v_0 − u_0 + 1` 就回到 Eq.(2)。兩層 `k = 3, s = 1, p = 1` 的例子，取 `u_L = v_L = j`：`u_0 = j − (1 + 1) = j − 2`、`v_0 = j − ((1 + 1 − 3) + (1 + 1 − 3)) = j + 2`，正是開頭圖上的區間。
 
 ### 1.4 Effective stride、effective padding、centre
 
-Eq.(5) 裡的兩個量值得取名。定義 **effective stride** `S_l = Π_{i=l+1..L} s_i`（輸出走一步，對應 `f_l` 走幾個元素）與
-**effective padding** `P_l = Σ_{m=l+1..L} p_m · Π_{i=l+1..m-1} s_i`（所有 padding 換算成 `f_l` 的元素數後的總和）。那麼單一輸出元素的
-Eq.(5) 變成
+Eq.(5) 裡的兩個量值得取名。定義 **effective stride** `S_l = Π_{i=l+1..L} s_i`（輸出走一步，對應 `f_l` 走幾個元素）與 **effective padding** `P_l = Σ_{m=l+1..L} p_m · Π_{i=l+1..m-1} s_i`（所有 padding 換算成 `f_l` 的元素數後的總和）。那麼單一輸出元素的 Eq.(5) 變成
 
 ```
 Eq.(7)   u_0 = −P_0 + u_L · S_0
@@ -109,17 +94,13 @@ Eq.(9)   P_{l-1} = s_l · P_l + p_l
 Eq.(10)  c_0 = u_L · S_0 − P_0 + (r_0 − 1) / 2
 ```
 
-所以相鄰輸出元素的 receptive field 中心相距 `S_0`。在慣用的 `p_l = (k_l − 1) / 2`（`"same"` padding）下，把它代入 `P_0` 的定義正好得到
-`P_0 = (r_0 − 1)/2`（與 Eq.(2) 逐項相同），所以 `c_0 = u_L · S_0`：中心落在 `0, S_0, 2·S_0, ...`。
+所以相鄰輸出元素的 receptive field 中心相距 `S_0`。在慣用的 `p_l = (k_l − 1) / 2`（`"same"` padding）下，把它代入 `P_0` 的定義正好得到 `P_0 = (r_0 − 1)/2`（與 Eq.(2) 逐項相同），所以 `c_0 = u_L · S_0`：中心落在 `0, S_0, 2·S_0, ...`。
 
 ### 1.5 文章的表格，以及理論與實際的差別
 
-文章把這些公式套用到標準影像 backbone，列出（rf / effective stride / effective padding），例如 AlexNet-v2 195 / 32 / 64、
-VGG-16 212 / 32 / 90、ResNet-v1-50 483 / 32 / 239、ResNet-v1-101 1027 / 32 / 511。本 repo 會在第 17 章用自己的分析重現這些數字。
+文章把這些公式套用到標準影像 backbone，列出（rf / effective stride / effective padding），例如 AlexNet-v2 195 / 32 / 64、VGG-16 212 / 32 / 90、ResNet-v1-50 483 / 32 / 239、ResNet-v1-101 1027 / 32 / 511。本 repo 會在第 17 章用自己的分析重現這些數字。
 
-要注意這些是 *理論* receptive field，它高估了 *有效*（effective）receptive field（Luo et al.）：輸入對輸出的影響力往視窗邊緣大致呈高斯狀
-衰減。但串流需要的正是理論值 — buffer 必須保留每一個 *可能* 有影響的幀，否則結果就不 exact。文章的延伸部分（upsampling 等非整數 stride
-的層）對應到本 repo 的第 5 章。
+要注意這些是 *理論* receptive field，它高估了 *有效*（effective）receptive field（Luo et al.）：輸入對輸出的影響力往視窗邊緣大致呈高斯狀衰減。但串流需要的正是理論值 — buffer 必須保留每一個 *可能* 有影響的幀，否則結果就不 exact。文章的延伸部分（upsampling 等非整數 stride 的層）對應到本 repo 的第 5 章。
 
 ### 1.6 本 repo 的詞彙：`S, a, b`
 
@@ -129,12 +110,10 @@ Repo 給每個 node 一個累積 stride `S` 與兩個偏移 `a ≤ b`，定義�
 該 node 的輸出幀 j 讀取網路輸入幀  [ j·S + a ,  j·S + b ]
 ```
 
-**錨點 `j·S`。** 輸出每走 1 幀、輸入走 `S` 幀，所以輸出幀 `j` 在時間上對應輸入幀 `j·S`，稱為它的 *錨點*。`a` 與 `b` 是相對錨點的偏移：
-視窗從錨點往前 `−a` 幀開始、到錨點往後 `b` 幀結束。開頭的兩層例子是 `S = 1, a = −2, b = 2`。由此得到報表的另外兩欄：
+**錨點 `j·S`。** 輸出每走 1 幀、輸入走 `S` 幀，所以輸出幀 `j` 在時間上對應輸入幀 `j·S`，稱為它的 *錨點*。`a` 與 `b` 是相對錨點的偏移：視窗從錨點往前 `−a` 幀開始、到錨點往後 `b` 幀結束。開頭的兩層例子是 `S = 1, a = −2, b = 2`。由此得到報表的另外兩欄：
 
 * `rf = b − a + 1`：視窗的幀數。
-* `lookahead = max(b, 0)`：要算出輸出 `j`，輸入必須到達 `j·S + b`，也就是比錨點多等 `b` 幀。`b` 可以是負的（輸出只依賴錨點 *之前*
-  的輸入，練習 E3），那時完全不必等，所以取 0。
+* `lookahead = max(b, 0)`：要算出輸出 `j`，輸入必須到達 `j·S + b`，也就是比錨點多等 `b` 幀。`b` 可以是負的（輸出只依賴錨點 *之前* 的輸入，練習 E3），那時完全不必等，所以取 0。
 
 遞迴網路（GRU、LSTM）的輸出依賴 *整段* 過去，所以它讓 `a = −∞`、`rf = inf`（第 5 章；練習 E4）；`b` 則不受影響。
 
@@ -149,11 +128,7 @@ Repo 給每個 node 一個累積 stride `S` 與兩個偏移 `a ≤ b`，定義�
 | `(a + b) / 2` | `j = 0` 的 centre `c_0`（Eq. 10） |
 | `lookahead = max(b, 0)` | 視窗在錨點 `j·S` *之後* 延伸多遠 — 文章裡沒有 |
 
-**正向規則。** Distill 從輸出 **反向** 走到輸入（Eq. 1、3-4、8-9 都是 `l → l−1`）。Repo 則依拓撲順序 **正向** 走，從輸入
-（`S = 1, a = b = 0`：輸出幀 `j` 就是輸入幀 `j`）把 `(S, a, b)` 一層一層往下帶 — 因為一個 graph 可能有很多輸出，但只有一個帶時間軸的輸入，
-正向走一次就能算出每個 node 的值。推導只要一步：若某個 node 的輸出幀 `i` 讀網路輸入 `[i·S + a, i·S + b]`，後面接一個 window 層
-`(k, s, pl)`，由 §1.1 的事實，新的輸出幀 `j` 讀這個 node 的幀 `i = j·s − pl` 到 `i = j·s − pl + k − 1`，也就是網路輸入幀從
-`(j·s − pl)·S + a` 到 `(j·s − pl + k − 1)·S + b`。整理成 `j·(S·s) + …` 的形式：
+**正向規則。** Distill 從輸出 **反向** 走到輸入（Eq. 1、3-4、8-9 都是 `l → l−1`）。Repo 則依拓撲順序 **正向** 走，從輸入（`S = 1, a = b = 0`：輸出幀 `j` 就是輸入幀 `j`）把 `(S, a, b)` 一層一層往下帶 — 因為一個 graph 可能有很多輸出，但只有一個帶時間軸的輸入，正向走一次就能算出每個 node 的值。推導只要一步：若某個 node 的輸出幀 `i` 讀網路輸入 `[i·S + a, i·S + b]`，後面接一個 window 層 `(k, s, pl)`，由 §1.1 的事實，新的輸出幀 `j` 讀這個 node 的幀 `i = j·s − pl` 到 `i = j·s − pl + k − 1`，也就是網路輸入幀從 `(j·s − pl)·S + a` 到 `(j·s − pl + k − 1)·S + b`。整理成 `j·(S·s) + …` 的形式：
 
 ```
 S' = S·s          a' = a − pl·S          b' = b + (k − 1 − pl)·S
@@ -161,8 +136,7 @@ S' = S·s          a' = a − pl·S          b' = b + (k − 1 − pl)·S
 
 （`S` 都是 *更新前* 的值。）為什麼和反向遞迴一致：正向走到第 `l` 層時，目前的 `S` 正好是 `Π_{i=1..l-1} s_i`，所以
 
-* `−a` 每層加上 `p_l · Π_{i<l} s_i` — 加完就是 Eq.(5) 的 `Σ p_l · Π_{i<l} s_i = P_0`。Eq.(9) 從輸出端用「乘以 `s_l` 再加 `p_l`」
-  累加的是同一個和，只是順序相反（就像用 Horner 法算多項式）。
+* `−a` 每層加上 `p_l · Π_{i<l} s_i` — 加完就是 Eq.(5) 的 `Σ p_l · Π_{i<l} s_i = P_0`。Eq.(9) 從輸出端用「乘以 `s_l` 再加 `p_l`」累加的是同一個和，只是順序相反（就像用 Horner 法算多項式）。
 * `rf` 每層加上 `(k_l − 1) · Π_{i<l} s_i` — 正是 Eq.(2) 的第 `l` 項。
 * `b` 每層加上 `(k_l − 1 − p_l) · Π_{i<l} s_i` — 加完就是 Eq.(6) 的 `v_0`（取 `v_L = 0`）。
 
@@ -204,9 +178,7 @@ else:
     pl = pr = m.padding[ki]
 ```
 
-`m` 是 conv module；`ki` 是時間軸在 kernel 參數裡的位置（1-D 永遠是 0，2-D 則挑出 H 或 W 那一項）。數字 padding 兩端相同
-（`pl = pr`）；`"same"` 把總量 `d·(k − 1)` 拆成左 `total // 2`、右其餘。這些值再和 dilation 一起放進 node 的 `TemporalSpec`
-（第 7 章），`k_eff` 就在這裡算出來：
+`m` 是 conv module；`ki` 是時間軸在 kernel 參數裡的位置（1-D 永遠是 0，2-D 則挑出 H 或 W 那一項）。數字 padding 兩端相同（`pl = pr`）；`"same"` 把總量 `d·(k − 1)` 拆成左 `total // 2`、右其餘。這些值再和 dilation 一起放進 node 的 `TemporalSpec`（第 7 章），`k_eff` 就在這裡算出來：
 
 ```python
 # streamization/registry.py:214-219
@@ -238,8 +210,7 @@ elif k is Kind.WINDOW:
 
 * `info` 是這個 node 的 `NodeInfo`（結果寫在 `info.S / a / b`），`spec` 是上面那個 `TemporalSpec`，`S, a, b` 是它輸入 node 的值。
 * 第一個分支是網路輸入（placeholder）：`S = 1, a = b = 0`。
-* `k` 在這裡是 node 的類別 `Kind`（不是 kernel）：`POINTWISE`（逐幀，如 `relu`）與 `LAYOUT`（只搬動維度，如 `transpose`）沿用輸入的值；
-  `WINDOW`（conv、pool、pad）就是 §1.6 的三行公式。完整的 `Kind` 列表在第 7 章。
+* `k` 在這裡是 node 的類別 `Kind`（不是 kernel）：`POINTWISE`（逐幀，如 `relu`）與 `LAYOUT`（只搬動維度，如 `transpose`）沿用輸入的值；`WINDOW`（conv、pool、pad）就是 §1.6 的三行公式。完整的 `Kind` 列表在第 7 章。
 * `NEG_INF` 是 RNN 留下的 `a = −∞`（§1.6）：它往下游傳時保持 `−∞`。
 * 用 `Fraction` 而不是 `int`，是因為第 5 章的 transposed conv / upsample 會讓 `S` 變成分數。
 
@@ -295,13 +266,11 @@ def empirical_dependencies(m, x, time_dim, out_time_dim):
     return deps
 ```
 
-`y.narrow(out_time_dim, j, 1).sum()` 是輸出第 `j` 幀（所有 channel 加總）；`mask` 那一行把梯度的時間維搬到最前面、其他維攤平加總，
-得到「每個輸入幀有沒有影響」。
+`y.narrow(out_time_dim, j, 1).sum()` 是輸出第 `j` 幀（所有 channel 加總）；`mask` 那一行把梯度的時間維搬到最前面、其他維攤平加總，得到「每個輸入幀有沒有影響」。
 
 ## 3. 手算範例：CRNN 鏈 `x → c1 → relu → c2 → relu_1 → add → pool`
 
-主路徑上的層是 `c1 = (k5, s2, pl2)`、`c2 = (k3, s1, pl1)`、`pool = (k2, s2, pl0)`；ReLU 與（暫時）`add` 都
-沿用其輸入的 `(S, a, b)` — 第 4 章會解釋為何 `add` 可以這樣。
+主路徑上的層是 `c1 = (k5, s2, pl2)`、`c2 = (k3, s1, pl1)`、`pool = (k2, s2, pl0)`；ReLU 與（暫時）`add` 都沿用其輸入的 `(S, a, b)` — 第 4 章會解釋為何 `add` 可以這樣。
 
 ### 3.1 正向規則（`_pass_rf` 做的事）
 
@@ -322,11 +291,7 @@ c2    S=2  a=-4  b=4  rf=9  lookahead=4
 pool  S=4  a=-4  b=6  rf=11  lookahead=6
 ```
 
-逐步：`c1`：`S = 1·2 = 2`、`a = 0 − 2·1 = −2`、`b = 0 + (5 − 1 − 2)·1 = 2`。`c2`：`S = 2·1 = 2`、
-`a = −2 − 1·2 = −4`、`b = 2 + (3 − 1 − 1)·2 = 4`。`pool`：`S = 2·2 = 4`、`a = −4 − 0 = −4`、
-`b = 4 + (2 − 1 − 0)·2 = 6`。這正是 `examples/output/crnn/report.txt:3-9` 的 `S, a, b, rf, lookahead` 欄
-（`relu`、`relu_1`、`add` 重複其輸入那一列）。注意 `c2` 的 `k = 3` 對 `b` 的貢獻是 `1·2 = 2` 幀而不是 1 幀：`c2` 之前已經有 stride 2，
-它的一幀等於輸入的 2 幀。
+逐步：`c1`：`S = 1·2 = 2`、`a = 0 − 2·1 = −2`、`b = 0 + (5 − 1 − 2)·1 = 2`。`c2`：`S = 2·1 = 2`、`a = −2 − 1·2 = −4`、`b = 2 + (3 − 1 − 1)·2 = 4`。`pool`：`S = 2·2 = 4`、`a = −4 − 0 = −4`、`b = 4 + (2 − 1 − 0)·2 = 6`。這正是 `examples/output/crnn/report.txt:3-9` 的 `S, a, b, rf, lookahead` 欄（`relu`、`relu_1`、`add` 重複其輸入那一列）。注意 `c2` 的 `k = 3` 對 `b` 的貢獻是 `1·2 = 2` 幀而不是 1 幀：`c2` 之前已經有 stride 2，它的一幀等於輸入的 2 幀。
 
 ### 3.2 同一條鏈上的 Distill 反向遞迴
 
@@ -345,15 +310,9 @@ c2    r=4  S=2  P=1
 c1    r=11  S=4  P=4
 ```
 
-所以 `r_0 = 11`、`S_0 = 4`、`P_0 = 4` — 就是 repo 的 `rf = 11`、`S = 4`、`−a = 4`。封閉式也一致：
-Eq.(2) `r_0 = (5−1)·1 + (3−1)·2 + (2−1)·2 + 1 = 4 + 4 + 2 + 1 = 11`；Eq.(5) 取 `u_L = 0`：
-`u_0 = 0 − (2·1 + 1·2 + 0·2) = −4 = a`；Eq.(6) 取 `v_L = 0`：
-`v_0 = 0 − ((1+2−5)·1 + (1+1−3)·2 + (1+0−2)·2) = −(−2 − 2 − 2) = 6 = b`；Eq.(10) 中心
-`c_0 = −4 + (11 − 1)/2 = 1`，即 `(a + b)/2 = (−4 + 6)/2 = 1`。因此 `pool` 的輸出幀 `j` 讀輸入幀
-`[4j − 4, 4j + 6]`：一個 11 幀的視窗，中心在錨點 `4j` 右邊 `1` 幀 — 因為 max-pool 沒有左 padding，視窗偏向未來。
+所以 `r_0 = 11`、`S_0 = 4`、`P_0 = 4` — 就是 repo 的 `rf = 11`、`S = 4`、`−a = 4`。封閉式也一致：Eq.(2) `r_0 = (5−1)·1 + (3−1)·2 + (2−1)·2 + 1 = 4 + 4 + 2 + 1 = 11`；Eq.(5) 取 `u_L = 0`：`u_0 = 0 − (2·1 + 1·2 + 0·2) = −4 = a`；Eq.(6) 取 `v_L = 0`：`v_0 = 0 − ((1+2−5)·1 + (1+1−3)·2 + (1+0−2)·2) = −(−2 − 2 − 2) = 6 = b`；Eq.(10) 中心 `c_0 = −4 + (11 − 1)/2 = 1`，即 `(a + b)/2 = (−4 + 6)/2 = 1`。因此 `pool` 的輸出幀 `j` 讀輸入幀 `[4j − 4, 4j + 6]`：一個 11 幀的視窗，中心在錨點 `4j` 右邊 `1` 幀 — 因為 max-pool 沒有左 padding，視窗偏向未來。
 
-Library 在每個 node 上都得到相同的數字。`streamize` 回傳 `StreamizeResult`；它的 `.analysis` 是報表物件（`Report`），報表的 `.analysis`
-才是分析結果（`Analysis`），其中 `infos[node 名稱]` 是每個 node 的 `NodeInfo`（第 7 章）：
+Library 在每個 node 上都得到相同的數字。`streamize` 回傳 `StreamizeResult`；它的 `.analysis` 是報表物件（`Report`），報表的 `.analysis` 才是分析結果（`Analysis`），其中 `infos[node 名稱]` 是每個 node 的 `NodeInfo`（第 7 章）：
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -381,8 +340,7 @@ pool    S=4 a=-4 b=6 rf=11.0 look=6.0
 
 ### 3.3 用 autograd 實證
 
-只取前兩個 conv（`tests/test_analysis.py:133` 的 `conv_stack`）有 `rf = 9, S = 2, P = 4`；autograd 回傳同一個
-區間，只是被序列邊界裁掉：
+只取前兩個 conv（`tests/test_analysis.py:133` 的 `conv_stack`）有 `rf = 9, S = 2, P = 4`；autograd 回傳同一個區間，只是被序列邊界裁掉：
 
 ```python
 import sys; sys.path.insert(0, "tests")
@@ -406,45 +364,33 @@ j= 5: autograd [6, 14]   formula [6, 14]
 j=23: autograd [42, 47]   formula [42, 50]
 ```
 
-在序列內部（`j = 5`）兩者完全相同（tight）；在邊界上公式伸進 padding（`−4`、`50 > 47`），這正是「effective padding」
-的意思 — 那些位置在 offline 推論時是補出來的 0，不是真的輸入幀。`test_empirical_rf_matches_analysis`（`tests/test_analysis.py:163-181`）
-對八個模型斷言的正是這件事。Dilation 走 `k_eff`：`Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` 有 `k_eff = [5, 9]`、
-`rf = 13`、`P = 6`。
+在序列內部（`j = 5`）兩者完全相同（tight）；在邊界上公式伸進 padding（`−4`、`50 > 47`），這正是「effective padding」的意思 — 那些位置在 offline 推論時是補出來的 0，不是真的輸入幀。`test_empirical_rf_matches_analysis`（`tests/test_analysis.py:163-181`）對八個模型斷言的正是這件事。Dilation 走 `k_eff`：`Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` 有 `k_eff = [5, 9]`、`rf = 13`、`P = 6`。
 
 ### 3.4 外部交叉驗證
 
-`examples/rf_backbones.py` 把參考實作 `google-research/receptive_field`（Distill 表格背後的程式碼）的 TF-slim
-backbone 移植成 PyTorch 後 streamize，並把 `rf / S / −a` 與其公布的數字比對 — 8 個全部吻合（README
-「Validation」、`model_zoo/rf_backbones.py:42-51` `RF_REFERENCE`；細節見[第 17 章](ch17_case_study_rf_backbones_zh.md)）。
+`examples/rf_backbones.py` 把參考實作 `google-research/receptive_field`（Distill 表格背後的程式碼）的 TF-slim backbone 移植成 PyTorch 後 streamize，並把 `rf / S / −a` 與其公布的數字比對 — 8 個全部吻合（README「Validation」、`model_zoo/rf_backbones.py:42-51` `RF_REFERENCE`；細節見[第 17 章](ch17_case_study_rf_backbones_zh.md)）。
 
 ## 4. 練習
 
-**E1.** 把 CRNN 的 `c1` 改成 `Conv1d(1, 8, 5, stride=2, padding=0)`。用正向規則算 `c1`、`c2`、`pool` 的
-`S, a, b`，再用反向遞迴算 `r_0, S_0, P_0`。現在 `pool` 的哪些輸出幀有純 *causal*（因果）的視窗（`b ≤ 0`）？
+**E1.** 把 CRNN 的 `c1` 改成 `Conv1d(1, 8, 5, stride=2, padding=0)`。用正向規則算 `c1`、`c2`、`pool` 的 `S, a, b`，再用反向遞迴算 `r_0, S_0, P_0`。現在 `pool` 的哪些輸出幀有純 *causal*（因果）的視窗（`b ≤ 0`）？
 
 <details><summary>參考解答</summary>
 
-`c1`：`S=2, a=0, b=4`；`c2`：`S=2, a=−2, b=6`；`pool`：`S=4, a=−2, b=8`。反向：`pool r=2,S=2,P=0`；
-`c2 r=4,S=2,P=1`；`c1 r=11,S=4,P=2`。同樣的 `rf = 11` 與 `S = 4`（padding 永遠不改變它們），effective
-padding `2 = −a`。沒有任何輸出幀是 causal 的：`b = 8 > 0`，lookahead 從 6 變成 8，因為拿掉左 padding 會把
-整個視窗往右推。
+`c1`：`S=2, a=0, b=4`；`c2`：`S=2, a=−2, b=6`；`pool`：`S=4, a=−2, b=8`。反向：`pool r=2,S=2,P=0`；`c2 r=4,S=2,P=1`；`c1 r=11,S=4,P=2`。同樣的 `rf = 11` 與 `S = 4`（padding 永遠不改變它們），effective padding `2 = −a`。沒有任何輸出幀是 causal 的：`b = 8 > 0`，lookahead 從 6 變成 8，因為拿掉左 padding 會把整個視窗往右推。
 </details>
 
-**E2.** `n` 個 `k = 3, s = 1, p = 1` 的 conv 串成一鏈，把 `rf` 與 `lookahead` 寫成 `n` 的函數。用 `n = 2`
-對照第 1 章的小模型（`rf 5, lookahead 2`）。
+**E2.** `n` 個 `k = 3, s = 1, p = 1` 的 conv 串成一鏈，把 `rf` 與 `lookahead` 寫成 `n` 的函數。用 `n = 2` 對照第 1 章的小模型（`rf 5, lookahead 2`）。
 
 <details><summary>參考解答</summary>
 
-`S` 維持 1，每層讓 `b` 加 `(k − 1 − pl)·S = 1`、讓 `a` 減 `pl·S = 1`：`a = −n`、`b = n`、`rf = 2n + 1`、
-`lookahead = n`。Eq.(2) 也給 `Σ (3 − 1)·1 + 1 = 2n + 1`。`n = 2`：`rf 5`、`lookahead 2`（也就是本章開頭的圖）。
+`S` 維持 1，每層讓 `b` 加 `(k − 1 − pl)·S = 1`、讓 `a` 減 `pl·S = 1`：`a = −n`、`b = n`、`rf = 2n + 1`、`lookahead = n`。Eq.(2) 也給 `Σ (3 − 1)·1 + 1 = 2n + 1`。`n = 2`：`rf 5`、`lookahead 2`（也就是本章開頭的圖）。
 </details>
 
 **E3.** 為什麼 `lookahead = max(b, 0)` 而不是 `b`？舉一個 `b < 0` 的層，並用串流版本觀察它的行為。
 
 <details><summary>參考解答</summary>
 
-lookahead 的意思是「要算出輸出 `j`，比錨點 `j·S` 多等幾幀輸入」。`b < 0` 表示輸出 `j` 在錨點之前就已經確定，不需要等，所以是 0 而不是負數。
-最簡單的例子是純延遲 `F.pad(x, (2, 0))`：輸出幀 `j` 就是輸入幀 `j − 2`（前兩幀是補的 0），`a = b = −2`：
+lookahead 的意思是「要算出輸出 `j`，比錨點 `j·S` 多等幾幀輸入」。`b < 0` 表示輸出 `j` 在錨點之前就已經確定，不需要等，所以是 0 而不是負數。最簡單的例子是純延遲 `F.pad(x, (2, 0))`：輸出幀 `j` 就是輸入幀 `j − 2`（前兩幀是補的 0），`a = b = −2`：
 
 ```python
 import torch.nn.functional as F
@@ -464,21 +410,16 @@ print(outs)
 [3, 1, 1, 1]
 ```
 
-一幀一幀餵：第一次呼叫就吐出 3 幀（兩個補的 0，加上剛到的那一幀），之後每次 1 幀 — 輸出比錨點提早出現，完全不必等。另一個常見來源是
-左 padding 比 `k − 1` 還多的 conv：由正向規則，`pl > k − 1` 時 `b = (k − 1 − pl)·S < 0`。
+一幀一幀餵：第一次呼叫就吐出 3 幀（兩個補的 0，加上剛到的那一幀），之後每次 1 幀 — 輸出比錨點提早出現，完全不必等。另一個常見來源是左 padding 比 `k − 1` 還多的 conv：由正向規則，`pl > k − 1` 時 `b = (k − 1 − pl)·S < 0`。
 </details>
 
-**E4.** 對 CRNN 的輸出（`fc`，時間在 dim 1）用 64 幀的輸入重做依賴檢查。`empirical_dependencies` 在 `j = 3` 回傳什麼？
-為什麼它不等於 `[j·S + a, j·S + b]`？
+**E4.** 對 CRNN 的輸出（`fc`，時間在 dim 1）用 64 幀的輸入重做依賴檢查。`empirical_dependencies` 在 `j = 3` 回傳什麼？為什麼它不等於 `[j·S + a, j·S + b]`？
 
 <details><summary>參考解答</summary>
 
-`deps[3] = {0, 1, ..., 18}`：所有直到 `4·3 + 6 = 18` 的輸入幀。下界是 0，因為 GRU 讓 `a = −inf`
-（`analysis.py:150-151`，§1.6）：receptive field 延伸到序列開頭，報表印 `rf = inf`。上界 `18` 就是 `j·S + b`、
-`b = 6` — RNN 不改變 `b`。
+`deps[3] = {0, 1, ..., 18}`：所有直到 `4·3 + 6 = 18` 的輸入幀。下界是 0，因為 GRU 讓 `a = −inf`（`analysis.py:150-151`，§1.6）：receptive field 延伸到序列開頭，報表印 `rf = inf`。上界 `18` 就是 `j·S + b`、`b = 6` — RNN 不改變 `b`。
 </details>
 
 ## 下一章
 
-[第 4 章 — 多路徑網路與分支對齊](ch04_multipath_alignment_zh.md)：兩條 `(a, b)` 不同的路徑在 `add` 相遇時
-會發生什麼事。
+[第 4 章 — 多路徑網路與分支對齊](ch04_multipath_alignment_zh.md)：兩條 `(a, b)` 不同的路徑在 `add` 相遇時會發生什麼事。

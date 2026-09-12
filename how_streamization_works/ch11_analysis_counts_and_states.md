@@ -4,26 +4,17 @@
 
 ## Goal
 
-* Understand the frame-count simulation `N(T)` that the second analysis pass runs for every node, and why it is a
-  simulation over a vector of `T` values rather than a closed form.
-* Derive every carried state — roles `fifo / sync / tail / drop / hold / h / c` — together with its
-  `init / steady / max` frame counts from that simulation.
-* Reproduce the CRNN state table (`examples/output/crnn/report.txt:22-27`) and the transposed-conv states of
-  `convt_big_padding` by hand, and check them against `state_specs`.
+* Understand the frame-count simulation `N(T)` that the second analysis pass runs for every node, and why it is a simulation over a vector of `T` values rather than a closed form.
+* Derive every carried state — roles `fifo / sync / tail / drop / hold / h / c` — together with its `init / steady / max` frame counts from that simulation.
+* Reproduce the CRNN state table (`examples/output/crnn/report.txt:22-27`) and the transposed-conv states of `convt_big_padding` by hand, and check them against `state_specs`.
 
-Prerequisites: [ch06](ch06_exact_fifo_semantics.md) (FIFO semantics, `N(T)`, steady state) and
-[ch10](ch10_analysis_rf_pass.md) (`S`, `a`, `b`, the minimal hop `H`, `T_max`).
+Prerequisites: [ch06](ch06_exact_fifo_semantics.md) (FIFO semantics, `N(T)`, steady state) and [ch10](ch10_analysis_rf_pass.md) (`S`, `a`, `b`, the minimal hop `H`, `T_max`).
 
 ## 1. Concept
 
 ### 1.1 Simulate, don't solve
 
-Pass 1 produced closed forms (`S`, `a`, `b`). Pass 2 answers a different question: *after the network has seen
-`T` input frames, how many frames has node `n` emitted?* — `N_n(T)`. For a single chain of windows there is a
-closed form (`tests/test_analysis.py:45` checks `N(T) = max(0, floor((T − 1 − b) / S) + 1)`), but once sync
-nodes, transposed convolutions, crops and RNNs mix, the cleanest exact answer is to **simulate**: take the vector
-`T = 0, 1, …, T_max` and apply each node's rule as NumPy vector arithmetic. Everything the builder and the report
-need is then a function of these vectors:
+Pass 1 produced closed forms (`S`, `a`, `b`). Pass 2 answers a different question: *after the network has seen `T` input frames, how many frames has node `n` emitted?* — `N_n(T)`. For a single chain of windows there is a closed form (`tests/test_analysis.py:45` checks `N(T) = max(0, floor((T − 1 − b) / S) + 1)`), but once sync nodes, transposed convolutions, crops and RNNs mix, the cleanest exact answer is to **simulate**: take the vector `T = 0, 1, …, T_max` and apply each node's rule as NumPy vector arithmetic. Everything the builder and the report need is then a function of these vectors:
 
 | quantity | formula (vector over `T`) |
 |---|---|
@@ -34,23 +25,16 @@ need is then a function of these vectors:
 
 ### 1.2 The simulation vector
 
-`analyze()` (`analysis.py:329-332`) chooses `T_max` — a multiple of `hop`, at least `4·hop`, `2·ceil(span) + 2·hop`
-and `64` — and sets `T_steady = T_max`, `T = arange(T_max + 1)`. Two details matter:
+`analyze()` (`analysis.py:329-332`) chooses `T_max` — a multiple of `hop`, at least `4·hop`, `2·ceil(span) + 2·hop` and `64` — and sets `T_steady = T_max`, `T = arange(T_max + 1)`. Two details matter:
 
-* `T` contains **every integer**, not only multiples of the hop. So `max_frames` covers the raggedness of arbitrary
-  chunkings (chunks of any length, including empty ones), not just the steady-state schedule.
-* `T_max` is a multiple of the hop, so `frames[T_max]` is the steady-state size (the steady-state theorem of
-  ch06 says the sizes are constant at multiples of `H` once warm-up is over).
+* `T` contains **every integer**, not only multiples of the hop. So `max_frames` covers the raggedness of arbitrary chunkings (chunks of any length, including empty ones), not just the steady-state schedule.
+* `T_max` is a multiple of the hop, so `frames[T_max]` is the steady-state size (the steady-state theorem of ch06 says the sizes are constant at multiples of `H` once warm-up is over).
 
-`_mk_state` (`analysis.py:181-186`) packs a frame vector into a `StateSpec`: `steady_frames = frames[T_steady]`,
-`max_frames = frames.max()`, plus `init_frames` / `init_value` given by the rule. `_state_shape` replaces the time
-dim by `'T'` and the batch dim by `'B'` in the example shape; `_frame_numel` is the number of elements of one frame
-(with the example batch).
+`_mk_state` (`analysis.py:181-186`) packs a frame vector into a `StateSpec`: `steady_frames = frames[T_steady]`, `max_frames = frames.max()`, plus `init_frames` / `init_value` given by the rule. `_state_shape` replaces the time dim by `'T'` and the batch dim by `'B'` in the example shape; `_frame_numel` is the number of elements of one frame (with the example batch).
 
 ### 1.3 The rules, kind by kind
 
-`_pass_counts` (`analysis.py:189-271`) receives the node, its `NodeInfo`, `T`, `T_steady` and the global `states`
-list. `N_in` is the count vector of the first time-bearing input.
+`_pass_counts` (`analysis.py:189-271`) receives the node, its `NodeInfo`, `T`, `T_steady` and the global `states` list. `N_in` is the count vector of the first time-bearing input.
 
 | kind | `N` | states created |
 |---|---|---|
@@ -63,20 +47,13 @@ list. `N_in` is the count vector of the first time-bearing input.
 | CROP_TAIL | `max(0, N_in − c)` | `hold`: `min(N_in, c)`, init 0 |
 | RNN | `N_in` (copy) | `h` (and `c` for LSTM): fixed shape, `time_dim=None`, `init_tensor` from a constant `h0` if the model passed one |
 
-**Why `k_fwd` and not `k_eff` for windows.** `k_fwd = max(k_eff, s)` (`temporal.py:48-51`). Output frame `j` of a
-window reads FIFO positions `[j·s, j·s + k_eff − 1]`. If `k_eff < s`, frame `j` is determined before all `s`
-frames of its stride block have arrived — but emitting it means the FIFO must drop the whole block, including
-frames that have not arrived yet. Counting with `k_fwd` in forward calls waits for the full block; the flush graph
-counts with `k_eff` instead and clamps the consumption (ch12).
+**Why `k_fwd` and not `k_eff` for windows.** `k_fwd = max(k_eff, s)` (`temporal.py:48-51`). Output frame `j` of a window reads FIFO positions `[j·s, j·s + k_eff − 1]`. If `k_eff < s`, frame `j` is determined before all `s` frames of its stride block have arrived — but emitting it means the FIFO must drop the whole block, including frames that have not arrived yet. Counting with `k_fwd` in forward calls waits for the full block; the flush graph counts with `k_eff` instead and clamps the consumption (ch12).
 
-**Why the sync state exists only when the surplus is positive.** A residual add where both branches have the same
-lookahead (`tests/test_sync.py:22`) needs no delay line; the builder then treats the node as a plain copy
-(`needs_sync == False`).
+**Why the sync state exists only when the surplus is positive.** A residual add where both branches have the same lookahead (`tests/test_sync.py:22`) needs no delay line; the builder then treats the node as a plain copy (`needs_sync == False`).
 
 ### 1.4 The transposed-conv constants `tau`, `D`, `h`
 
-`_convt_consts` (`analysis.py:101-105`) computes three integers from `k_eff`, `s`, `p` (time padding) and `op`
-(output padding):
+`_convt_consts` (`analysis.py:101-105`) computes three integers from `k_eff`, `s`, `p` (time padding) and `op` (output padding):
 
 ```
 tau = max(k_eff − s, 0)              # overlap between consecutive contributions
@@ -84,9 +61,7 @@ D   = p + max(0, s − k_eff)          # frames removed from the END of the whol
 h   = max(0, D − tau − op)           # frames the forward path must hold back
 ```
 
-Picture the **overlap-add** of a transposed conv with `k_eff = 4`, `s = 2`. Each input frame `i` adds a
-`k_eff`-wide contribution starting at output position `i·s`; consecutive contributions overlap by
-`tau = k_eff − s = 2`:
+Picture the **overlap-add** of a transposed conv with `k_eff = 4`, `s = 2`. Each input frame `i` adds a `k_eff`-wide contribution starting at output position `i·s`; consecutive contributions overlap by `tau = k_eff − s = 2`:
 
 ```
 input frame 0 :  [c c c c]
@@ -96,28 +71,16 @@ accumulator   :  ─────────────── (n−1)·s + k_ef
                                   ^^ the last tau frames still wait for frame n
 ```
 
-So after every call the last `tau` frames of the accumulator are **incomplete**: they are the `tail` state (fixed
-size `tau`, stored *without bias* — ch13 explains why). Offline, `padding=p` removes `p` frames from *both* ends
-and `output_padding=op` appends `op` frames at the very end: `L_out = (n − 1)·s − 2p + k_eff + op`. Streaming
-reproduces this with
+So after every call the last `tau` frames of the accumulator are **incomplete**: they are the `tail` state (fixed size `tau`, stored *without bias* — ch13 explains why). Offline, `padding=p` removes `p` frames from *both* ends and `output_padding=op` appends `op` frames at the very end: `L_out = (n − 1)·s − 2p + k_eff + op`. Streaming reproduces this with
 
-* `drop`: the first `p` frames are discarded once; the state remembers *how many remain to be dropped*
-  (`max(0, p − s·N_in)`) as the length of a dummy `int8` tensor of shape `('T',)`;
-* the last `D = p + max(0, s − k_eff)` frames of everything ever accumulated are never output (`p` for the right
-  padding, plus the `s − k_eff` structurally-zero slots when the kernel is shorter than the stride). At any moment
-  `tau` of those frames are still sitting in the tail and `op` of them will only be created at flush, so the
-  forward path must additionally **hold back** `h = max(0, D − tau − op)` frames — the `hold` state (`min(N2, h)`
-  frames, filling up during warm-up).
+* `drop`: the first `p` frames are discarded once; the state remembers *how many remain to be dropped* (`max(0, p − s·N_in)`) as the length of a dummy `int8` tensor of shape `('T',)`;
+* the last `D = p + max(0, s − k_eff)` frames of everything ever accumulated are never output (`p` for the right padding, plus the `s − k_eff` structurally-zero slots when the kernel is shorter than the stride). At any moment `tau` of those frames are still sitting in the tail and `op` of them will only be created at flush, so the forward path must additionally **hold back** `h = max(0, D − tau − op)` frames — the `hold` state (`min(N2, h)` frames, filling up during warm-up).
 
 ### 1.5 Naming, bytes, per-call frames
 
-* State names are `s{idx}_{node}_{role}` (`analysis.py:203`), with `idx` the position in the global list and, for
-  sync states, a `_{branch}` suffix — e.g. `s2_add_sync_relu`.
-* `StateSpec.bytes_steady / bytes_max` (`temporal.py:76-91`) = `frames × frame_numel × itemsize` for time states;
-  for fixed-shape RNN states the product of the integer dims times `example_batch` for `'B'`. `example_batch` is
-  filled in by `analyze()` (`analysis.py:345-348`).
-* `in_frames_per_call = hop / S_in`, `out_frames_per_call = hop / S` (`analysis.py:338-343`): the `in/call` and
-  `out/call` columns of the report.
+* State names are `s{idx}_{node}_{role}` (`analysis.py:203`), with `idx` the position in the global list and, for sync states, a `_{branch}` suffix — e.g. `s2_add_sync_relu`.
+* `StateSpec.bytes_steady / bytes_max` (`temporal.py:76-91`) = `frames × frame_numel × itemsize` for time states; for fixed-shape RNN states the product of the integer dims times `example_batch` for `'B'`. `example_batch` is filled in by `analyze()` (`analysis.py:345-348`).
+* `in_frames_per_call = hop / S_in`, `out_frames_per_call = hop / S` (`analysis.py:338-343`): the `in/call` and `out/call` columns of the report.
 
 ## 2. Where it lives in the code
 
@@ -186,21 +149,12 @@ elif k is Kind.CONVT:
 
 ### 3.1 The CRNN state table by hand
 
-CRNN (`examples/crnn.py:17-31`): `c1` = Conv1d(k5, s2, p2) → relu → `c2` = Conv1d(k3, p1) → relu_1 → `add`
-(residual with relu) → `pool` = MaxPool1d(2) → GRU. `hop = H = 4`, and since the GRU makes `a = −inf` the
-`rf` term of `T_max` is 0, so `T_max = max(16, 8, 64) = 64`.
+CRNN (`examples/crnn.py:17-31`): `c1` = Conv1d(k5, s2, p2) → relu → `c2` = Conv1d(k3, p1) → relu_1 → `add` (residual with relu) → `pool` = MaxPool1d(2) → GRU. `hop = H = 4`, and since the GRU makes `a = −inf` the `rf` term of `T_max` is 0, so `T_max = max(16, 8, 64) = 64`.
 
-* **c1** (`pl=2, k_fwd=5, s=2`): `N_c1(T) = max(0, (2 + T − 5)//2 + 1) = max(0, (T − 3)//2 + 1)`.
-  `T=3 → 1`, `T=4 → 1`, `T=5 → 2`, `T=8 → 3`. FIFO frames `2 + T − 2·N_c1`: `T=0 → 2` (the left padding),
-  `T=3 → 3`, `T=4 → 4`, `T=5 → 3`, `T=64 → 2 + 64 − 62 = 4`. So **init 2, steady 4, max 4**.
-* **c2** (`pl=1, k_fwd=3, s=1`), input count `N_c1`: `N_c2 = max(0, N_c1 − 1)`. FIFO frames
-  `1 + N_c1 − N_c2 = 1` while `N_c1 = 0`, then `2`. **init 1, steady 2, max 2**.
-* **add** (branches `relu_1 = N_c2` and `relu = N_c1`): `N_add = min = N_c2`. Surplus of `relu` is
-  `N_c1 − N_c2 = 1` as soon as `N_c1 ≥ 1` → state `s2_add_sync_relu`, **steady 1, max 1**; surplus of `relu_1` is
-  identically 0 → no state (but it is still listed in the report's `branch alignment` block with `delay=0`).
-* **pool** (`pl=0, k_fwd=2, s=2`), input `N_c2`: `N_pool = N_c2 // 2`, FIFO frames `N_c2 mod 2`. At `T=64`
-  `N_c1 = 31`, `N_c2 = 30` → 0 frames; at `T=6` `N_c1 = 2`, `N_c2 = 1` → 1 frame. **init 0, steady 0, max 1**,
-  init value `−inf` (max-pool padding).
+* **c1** (`pl=2, k_fwd=5, s=2`): `N_c1(T) = max(0, (2 + T − 5)//2 + 1) = max(0, (T − 3)//2 + 1)`. `T=3 → 1`, `T=4 → 1`, `T=5 → 2`, `T=8 → 3`. FIFO frames `2 + T − 2·N_c1`: `T=0 → 2` (the left padding), `T=3 → 3`, `T=4 → 4`, `T=5 → 3`, `T=64 → 2 + 64 − 62 = 4`. So **init 2, steady 4, max 4**.
+* **c2** (`pl=1, k_fwd=3, s=1`), input count `N_c1`: `N_c2 = max(0, N_c1 − 1)`. FIFO frames `1 + N_c1 − N_c2 = 1` while `N_c1 = 0`, then `2`. **init 1, steady 2, max 2**.
+* **add** (branches `relu_1 = N_c2` and `relu = N_c1`): `N_add = min = N_c2`. Surplus of `relu` is `N_c1 − N_c2 = 1` as soon as `N_c1 ≥ 1` → state `s2_add_sync_relu`, **steady 1, max 1**; surplus of `relu_1` is identically 0 → no state (but it is still listed in the report's `branch alignment` block with `delay=0`).
+* **pool** (`pl=0, k_fwd=2, s=2`), input `N_c2`: `N_pool = N_c2 // 2`, FIFO frames `N_c2 mod 2`. At `T=64` `N_c1 = 31`, `N_c2 = 30` → 0 frames; at `T=6` `N_c1 = 2`, `N_c2 = 1` → 1 frame. **init 0, steady 0, max 1**, init value `−inf` (max-pool padding).
 * **gru**: fixed-shape `h` of shape `(1, 'B', 16)` (`num_layers=1`, hidden 16), no `h0` → zeros.
 
 Check it (`examples/` on `sys.path` gives the `CRNN` class):
@@ -240,10 +194,7 @@ surplus relu_1 [0, 0, 0, 0, 0, 0, 0, 0]
 surplus relu [0, 0, 0, 1, 1, 1, 1, 1]
 ```
 
-Every number matches the hand derivation and `report.txt:23-27`. Evaluating the FIFO vectors directly
-(`2 + T − 2·N_c1` etc.) gives `c1: [2, 3, 4, 3, 4, 3, 4, …]`, `c2: [1, 1, 1, 2, 2, …]`,
-`pool: [0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, …]` — the `max` column is taken over *all* `T`, which is why the pool
-FIFO reports `max 1` although it is empty at every multiple of 4.
+Every number matches the hand derivation and `report.txt:23-27`. Evaluating the FIFO vectors directly (`2 + T − 2·N_c1` etc.) gives `c1: [2, 3, 4, 3, 4, 3, 4, …]`, `c2: [1, 1, 1, 2, 2, …]`, `pool: [0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, …]` — the `max` column is taken over *all* `T`, which is why the pool FIFO reports `max 1` although it is empty at every multiple of 4.
 
 ### 3.2 The steady-state claim, numerically
 
@@ -263,19 +214,16 @@ pool at multiples of 4: [0, 0, 1, 2, 3, 4, 5, 6]  diffs [0, 1, 1, 1, 1, 1, 1]
 fc   at multiples of 4: [0, 0, 1, 2, 3, 4, 5, 6]  diffs [0, 1, 1, 1, 1, 1, 1]
 ```
 
-The diffs are exactly the `out/call` column (`2, 2, 1, 1`), and since every state size is a difference of such
-counts (§1.1), the sizes are constant from the second call on — the steady state of ch06.
+The diffs are exactly the `out/call` column (`2, 2, 1, 1`), and since every state size is a difference of such counts (§1.1), the sizes are constant from the second call on — the steady state of ch06.
 
 ### 3.3 Transposed-conv states: `convt_big_padding`
 
-`model_zoo/upsample.py:19-22` is ConvTranspose1d(k4, s2, p3) → ReLU → ConvTranspose1d(k3, s2, p4, op1). The
-constants:
+`model_zoo/upsample.py:19-22` is ConvTranspose1d(k4, s2, p3) → ReLU → ConvTranspose1d(k3, s2, p4, op1). The constants:
 
 * layer 1: `tau = 4 − 2 = 2`, `D = 3 + 0 = 3`, `h = 3 − 2 − 0 = 1`;
 * layer 2: `tau = 3 − 2 = 1`, `D = 4 + 0 = 4`, `h = 4 − 1 − 1 = 2`.
 
-For layer 1, `N1 = 2T`, `N2 = max(0, 2T − 3)`, `N = max(0, N2 − 1)`: `T=1 → (2, 0, 0)`, `T=2 → (4, 1, 0)`,
-`T=3 → (6, 3, 2)`. Frames to drop `max(0, 3 − 2T) = 3, 1, 0, …`; hold `min(N2, 1) = 0, 0, 1, 1, …`.
+For layer 1, `N1 = 2T`, `N2 = max(0, 2T − 3)`, `N = max(0, N2 − 1)`: `T=1 → (2, 0, 0)`, `T=2 → (4, 1, 0)`, `T=3 → (6, 3, 2)`. Frames to drop `max(0, 3 − 2T) = 3, 1, 0, …`; hold `min(N2, 1) = 0, 0, 1, 1, …`.
 
 ```python
 from model_zoo import by_name
@@ -301,14 +249,11 @@ s4_body_2_drop   drop  shape=('T',) dtype=torch.int8 init=4 steady=0 max=4
 s5_body_2_hold   hold  shape=('B', 1, 'T') dtype=torch.float32 init=0 steady=2 max=2
 ```
 
-This is what `tests/test_convtranspose.py:36-41` asserts for the first layer alone
-(`tail.steady == 2`, `drop.init == 3`, `hold.steady == 1`). Note the `drop` state: `dtype=int8`, shape `('T',)`,
-`frame_numel = 1` — a pure length counter that costs 1 byte per remaining frame and 0 bytes at steady state.
+This is what `tests/test_convtranspose.py:36-41` asserts for the first layer alone (`tail.steady == 2`, `drop.init == 3`, `hold.steady == 1`). Note the `drop` state: `dtype=int8`, shape `('T',)`, `frame_numel = 1` — a pure length counter that costs 1 byte per remaining frame and 0 bytes at steady state.
 
 ### 3.4 Per-call frames on a fractional chain
 
-Conv1d(k4, s2) → ConvTranspose1d(k3, s3) → Conv1d(k2, s2) (`tests/test_analysis.py:68-74`), `x` of shape
-`(1, 2, 60)`: `S = 1, 2, 2/3, 4/3`, `H = lcm(1, 2, 2, 4) = 4`.
+Conv1d(k4, s2) → ConvTranspose1d(k3, s3) → Conv1d(k2, s2) (`tests/test_analysis.py:68-74`), `x` of shape `(1, 2, 60)`: `S = 1, 2, 2/3, 4/3`, `H = lcm(1, 2, 2, 4) = 4`.
 
 ```python
 import torch.nn as nn
@@ -326,57 +271,38 @@ body_1  S=2/3 in/call=2 out/call=6 counts[::4][:6]=[0, 3, 9, 15, 21, 27]
 body_2  S=4/3 in/call=6 out/call=3 counts[::4][:6]=[0, 1, 4, 7, 10, 13]
 ```
 
-`out/call = hop / S`: 4, 2, 6, 3 — the numbers of the README ("4 → 2 → 6 → 3 frames per call") and the slopes of
-the count vectors after warm-up.
+`out/call = hop / S`: 4, 2, 6, 3 — the numbers of the README ("4 → 2 → 6 → 3 frames per call") and the slopes of the count vectors after warm-up.
 
 ## 4. Exercises
 
-**E1.** For the CRNN, write down the `c1` FIFO content for `T = 0 … 6` and explain why `max_frames = 4` is
-reached only at even `T` while `steady_frames` is also 4.
+**E1.** For the CRNN, write down the `c1` FIFO content for `T = 0 … 6` and explain why `max_frames = 4` is reached only at even `T` while `steady_frames` is also 4.
 
 <details><summary>Answer</summary>
 
-`frames = 2 + T − 2·N_c1(T)` with `N_c1 = max(0, (T − 3)//2 + 1)`: `T = 0..6 → 2, 3, 4, 3, 4, 3, 4`. With
-stride 2 the FIFO can only shrink by 2 at a time, so it alternates between 3 and 4; at even `T` (in particular at
-every multiple of the hop 4, including `T_steady = 64`) it holds 4. `steady = frames[T_max] = 4` and
-`max = frames.max() = 4` coincide here; for the pool FIFO they do not (`0` vs `1`).
+`frames = 2 + T − 2·N_c1(T)` with `N_c1 = max(0, (T − 3)//2 + 1)`: `T = 0..6 → 2, 3, 4, 3, 4, 3, 4`. With stride 2 the FIFO can only shrink by 2 at a time, so it alternates between 3 and 4; at even `T` (in particular at every multiple of the hop 4, including `T_steady = 64`) it holds 4. `steady = frames[T_max] = 4` and `max = frames.max() = 4` coincide here; for the pool FIFO they do not (`0` vs `1`).
 </details>
 
 **E2.** When exactly does the pool FIFO hold its single frame, and why is that never at a multiple of 4?
 
 <details><summary>Answer</summary>
 
-`frames_pool = N_c2 mod 2`, and `N_c2 = max(0, N_c1 − 1)` with `N_c1 = max(0, (T − 3)//2 + 1)`. `N_c2` is odd
-for `T ∈ {5, 6, 9, 10, 13, 14, …}`, i.e. `T ≡ 1, 2 (mod 4)`. At `T = 4m`, `N_c1 = 2m − 1` and `N_c2 = 2m − 2` is
-even, so the pool consumes its whole input. That is exactly the steady-state theorem: at multiples of `H` every
-count is affine with slope `hop / S`, and `hop / S_pool-input = 2` frames are always a whole pool window.
+`frames_pool = N_c2 mod 2`, and `N_c2 = max(0, N_c1 − 1)` with `N_c1 = max(0, (T − 3)//2 + 1)`. `N_c2` is odd for `T ∈ {5, 6, 9, 10, 13, 14, …}`, i.e. `T ≡ 1, 2 (mod 4)`. At `T = 4m`, `N_c1 = 2m − 1` and `N_c2 = 2m − 2` is even, so the pool consumes its whole input. That is exactly the steady-state theorem: at multiples of `H` every count is affine with slope `hop / S`, and `hop / S_pool-input = 2` frames are always a whole pool window.
 </details>
 
-**E3.** Compute `tau, D, h` for both layers of `convt_output_padding` (`model_zoo/upsample.py:14-16`:
-ConvTranspose1d(k5, s3, p2, op2) then ConvTranspose1d(k4, s2, p1, op1)) and predict which states each layer gets.
+**E3.** Compute `tau, D, h` for both layers of `convt_output_padding` (`model_zoo/upsample.py:14-16`: ConvTranspose1d(k5, s3, p2, op2) then ConvTranspose1d(k4, s2, p1, op1)) and predict which states each layer gets.
 
 <details><summary>Answer</summary>
 
-Layer 1: `tau = 5 − 3 = 2`, `D = 2 + 0 = 2`, `h = max(0, 2 − 2 − 2) = 0`. Layer 2: `tau = 4 − 2 = 2`,
-`D = 1`, `h = max(0, 1 − 2 − 1) = 0`. Both get a `tail` (2 frames) and a `drop` (init 2 and 1) but **no** `hold`
-(`h = 0` → the `if h > 0` branch at `analysis.py:237` is skipped). Running it prints
-`[('s0_body_0_tail', 'tail', 2, 2), ('s1_body_0_drop', 'drop', 2, 0), ('s2_body_2_tail', 'tail', 2, 2), ('s3_body_2_drop', 'drop', 1, 0)]`
-(`name, role, init, steady`).
+Layer 1: `tau = 5 − 3 = 2`, `D = 2 + 0 = 2`, `h = max(0, 2 − 2 − 2) = 0`. Layer 2: `tau = 4 − 2 = 2`, `D = 1`, `h = max(0, 1 − 2 − 1) = 0`. Both get a `tail` (2 frames) and a `drop` (init 2 and 1) but **no** `hold` (`h = 0` → the `if h > 0` branch at `analysis.py:237` is skipped). Running it prints `[('s0_body_0_tail', 'tail', 2, 2), ('s1_body_0_drop', 'drop', 2, 0), ('s2_body_2_tail', 'tail', 2, 2), ('s3_body_2_drop', 'drop', 1, 0)]` (`name, role, init, steady`).
 </details>
 
-**E4.** `tests/test_analysis.py:45` uses the closed form `N(T) = max(0, floor((T − 1 − b)/S) + 1)` for a window
-chain. Show that for `c1` alone it equals the simulation rule, and explain where it comes from.
+**E4.** `tests/test_analysis.py:45` uses the closed form `N(T) = max(0, floor((T − 1 − b)/S) + 1)` for a window chain. Show that for `c1` alone it equals the simulation rule, and explain where it comes from.
 
 <details><summary>Answer</summary>
 
-For `c1`, `b = 2`, `S = 2`: `floor((T − 3)/2) + 1`, identical to `(2 + T − 5)//2 + 1`. Reason: output frame `j`
-reads net-input frames up to `j·S + b` (ch03), so it is fully determined once `T ≥ j·S + b + 1`, i.e. for all
-`j ≤ (T − 1 − b)/S`; the count is the number of such `j ≥ 0`. The simulation reproduces this closed form for
-integer-stride chains and additionally handles the cases where no closed form is written down (sync, hold, crop).
+For `c1`, `b = 2`, `S = 2`: `floor((T − 3)/2) + 1`, identical to `(2 + T − 5)//2 + 1`. Reason: output frame `j` reads net-input frames up to `j·S + b` (ch03), so it is fully determined once `T ≥ j·S + b + 1`, i.e. for all `j ≤ (T − 1 − b)/S`; the count is the number of such `j ≥ 0`. The simulation reproduces this closed form for integer-stride chains and additionally handles the cases where no closed form is written down (sync, hold, crop).
 </details>
 
 ## Next
 
-[Chapter 12 — The builder I: machinery, windows and sync](ch12_builder_window_and_sync.md): how the state
-specs and count rules of this chapter become the `cat → compute → narrow` sub-graphs of `forward_gm` and
-`flush_gm`.
+[Chapter 12 — The builder I: machinery, windows and sync](ch12_builder_window_and_sync.md): how the state specs and count rules of this chapter become the `cat → compute → narrow` sub-graphs of `forward_gm` and `flush_gm`.

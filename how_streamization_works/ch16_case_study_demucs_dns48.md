@@ -4,13 +4,10 @@
 
 ## Goal
 
-* See the **adapter pattern** on a real model: which parts of a research `forward()` are utterance-level glue,
-  and how each kind is moved out or rewritten so that the streamable core is left.
-* Understand the sinc resampling rewrite — why zero-stuffing + interpolation *is* a stride-2 `ConvTranspose1d`
-  with a fixed kernel, and decimation a stride-2 `Conv1d`.
+* See the **adapter pattern** on a real model: which parts of a research `forward()` are utterance-level glue, and how each kind is moved out or rewritten so that the streamable core is left.
+* Understand the sinc resampling rewrite — why zero-stuffing + interpolation *is* a stride-2 `ConvTranspose1d` with a fixed kernel, and decimation a stride-2 `Conv1d`.
 * Know what `length_step` does for models that only accept lengths `L0 + k·P`.
-* Read the reported numbers (min hop 16 ms, lookahead 47.7 ms, keeping 187 KiB, working 701 KiB, SNR 109 dB)
-  and understand why the authors' hand-written streamer only reaches 7.7 dB against the same offline model.
+* Read the reported numbers (min hop 16 ms, lookahead 47.7 ms, keeping 187 KiB, working 701 KiB, SNR 109 dB) and understand why the authors' hand-written streamer only reaches 7.7 dB against the same offline model.
 
 Prerequisites: ch05 (fractional rates, `min_hop`), ch08 (`length_step`), ch10–ch11 (CONVT / WINDOW rules, delay lines), ch15.
 
@@ -18,9 +15,7 @@ Prerequisites: ch05 (fractional rates, `min_hop`), ch08 (`length_step`), ch10–
 
 ### 1.1 Adapters: separating the streamable core from utterance-level glue
 
-`streamize()` accepts any `nn.Module`, but a research `forward()` almost always wraps the streamable network in
-code that needs the *whole* utterance. README "Streamizing your own backbone" lists the four kinds of glue and
-their fixes:
+`streamize()` accepts any `nn.Module`, but a research `forward()` almost always wraps the streamable network in code that needs the *whole* utterance. README "Streamizing your own backbone" lists the four kinds of glue and their fixes:
 
 | glue in the original `forward` | why it cannot stream | fix |
 |---|---|---|
@@ -29,50 +24,28 @@ their fixes:
 | resampling written with `stack` / strided views | `x[..., ::2]`-style strided time slices are rejected | rewrite as an equivalent `ConvTranspose1d` / `Conv1d` with a fixed kernel |
 | `skip[..., :x.shape[-1]]` dynamic slices | dynamic time bound | plain `x + skip` once lengths are valid |
 
-Demucs dns48 has all four. `DemucsStreamable` keeps the pre-trained encoder, LSTM and decoder modules *untouched*
-(they are referenced, not copied), replaces `upsample2` / `downsample2` by conv modules with a fixed kernel, and
-exposes `normalise()` as a helper for the caller. On valid lengths the adapter equals the original
-`Demucs.forward` to `1e-4` (`tests/test_pretrained_demucs_dns48.py:28`).
+Demucs dns48 has all four. `DemucsStreamable` keeps the pre-trained encoder, LSTM and decoder modules *untouched* (they are referenced, not copied), replaces `upsample2` / `downsample2` by conv modules with a fixed kernel, and exposes `normalise()` as a helper for the caller. On valid lengths the adapter equals the original `Demucs.forward` to `1e-4` (`tests/test_pretrained_demucs_dns48.py:28`).
 
 ### 1.2 Sinc resampling as (transposed) convolution
 
-`denoiser.resample.upsample2` interpolates a signal by 2: the even output samples are the original samples, the
-odd ones are a windowed-sinc interpolation of the neighbours (`zeros = 56` taps each side, a 112-tap kernel
-`w`). Zero-stuffing followed by an FIR is exactly a **transposed convolution with stride 2**: output `y[n]`
-receives `x[i]·wt[n − 2i + p]`. Choose the kernel length `K = 4·zeros − 1 = 223`, padding `p = 111` and put
+`denoiser.resample.upsample2` interpolates a signal by 2: the even output samples are the original samples, the odd ones are a windowed-sinc interpolation of the neighbours (`zeros = 56` taps each side, a 112-tap kernel `w`). Zero-stuffing followed by an FIR is exactly a **transposed convolution with stride 2**: output `y[n]` receives `x[i]·wt[n − 2i + p]`. Choose the kernel length `K = 4·zeros − 1 = 223`, padding `p = 111` and put
 
 * `wt[111] = 1.0` — for even outputs `y[2i]` the only non-zero tap hit is the centre, so `y[2i] = x[i]`;
 * `wt[222 − 2k] = w[k]` — the even kernel taps hold the sinc in reverse; odd outputs `y[2i+1]` hit only those.
 
-`output_padding = 1` makes the output length exactly `2L`. `downsample2` is the mirror image: a stride-2
-`Conv1d` with the same `K = 223`, `p = 111`, centre tap `0.5` and even taps `0.5·w` — "even samples plus
-sinc-filtered odd samples, times 0.5". Both are verified against the `denoiser` originals to `~1e-6`.
+`output_padding = 1` makes the output length exactly `2L`. `downsample2` is the mirror image: a stride-2 `Conv1d` with the same `K = 223`, `p = 111`, centre tap `0.5` and even taps `0.5·w` — "even samples plus sinc-filtered odd samples, times 0.5". Both are verified against the `denoiser` originals to `~1e-6`.
 
-Once they are convolutions, the analysis of ch10 applies: the upsampler is a CONVT with `k_eff = 223, s = 2,
-p = 111`, so `S' = S/2`, `a' = a + (111 − 223 + 1)/2·S = a − 111/2·S`, `b' = b + 111/2·S` — a symmetric
-window of ±55.5 input samples. That symmetric sinc is the **only** source of lookahead in the whole model; the
-causal encoder / decoder convs have no padding, and the LSTM is unidirectional.
+Once they are convolutions, the analysis of ch10 applies: the upsampler is a CONVT with `k_eff = 223, s = 2, p = 111`, so `S' = S/2`, `a' = a + (111 − 223 + 1)/2·S = a − 111/2·S`, `b' = b + 111/2·S` — a symmetric window of ±55.5 input samples. That symmetric sinc is the **only** source of lookahead in the whole model; the causal encoder / decoder convs have no padding, and the LSTM is unidirectional.
 
 ### 1.3 Valid lengths and `length_step`
 
-The encoder's five `Conv1d(k=8, s=4)` layers without padding consume their input exactly only when the (4×
-upsampled) length is `85 + 256k`-compatible; the original `forward` pads to `valid_length(L)` and trims the
-output back. The adapter drops both, so it must be *called* at valid lengths `L = 85 + 256·k`
-(`valid_length(80000) = 80213`, `valid_length(800) = 853`).
+The encoder's five `Conv1d(k=8, s=4)` layers without padding consume their input exactly only when the (4× upsampled) length is `85 + 256k`-compatible; the original `forward` pads to `valid_length(L)` and trims the output back. The adapter drops both, so it must be *called* at valid lengths `L = 85 + 256·k` (`valid_length(80000) = 80213`, `valid_length(800) = 853`).
 
-This matters for stage 1 of the pipeline (ch08): axis tracking runs the model at `L` and at a second length.
-The default second length is `2L`, which is **not** valid here (`2·853 = 1706 ≠ 85 + 256k`). `axis.py:136`
-therefore tries a list of steps: the given `length_step` if any, else `L` and then the smooth numbers
-`2^a 3^b 5^c` in increasing order, and warns when it had to search. Passing `length_step=256` skips the search.
+This matters for stage 1 of the pipeline (ch08): axis tracking runs the model at `L` and at a second length. The default second length is `2L`, which is **not** valid here (`2·853 = 1706 ≠ 85 + 256k`). `axis.py:136` therefore tries a list of steps: the given `length_step` if any, else `L` and then the smooth numbers `2^a 3^b 5^c` in increasing order, and warns when it had to search. Passing `length_step=256` skips the search.
 
 ### 1.4 What the offline model's lookahead means for latency
 
-Lookahead is a property of the *offline* model (`b` of the output node, ch06): the output sample `j` depends on
-input up to `j + 763.25`. Any exact streamer must therefore wait for 763 future samples (47.7 ms at 16 kHz);
-with the minimal hop of 256 samples the algorithmic latency is `lookahead + hop = 63.7 ms`. The authors'
-`DemucsStreamer` reports 41.3 ms total — it is *not* exact: it truncates the sinc lookahead to 64 samples and
-normalises with a running estimate of the std instead of the utterance std, which is why it only reaches 7.7 dB
-SNR against the offline model while the streamized adapter reaches 109 dB.
+Lookahead is a property of the *offline* model (`b` of the output node, ch06): the output sample `j` depends on input up to `j + 763.25`. Any exact streamer must therefore wait for 763 future samples (47.7 ms at 16 kHz); with the minimal hop of 256 samples the algorithmic latency is `lookahead + hop = 63.7 ms`. The authors' `DemucsStreamer` reports 41.3 ms total — it is *not* exact: it truncates the sinc lookahead to 64 samples and normalises with a running estimate of the std instead of the utterance std, which is why it only reaches 7.7 dB SNR against the offline model while the streamized adapter reaches 109 dB.
 
 ## 2. Where it lives in the code
 
@@ -184,8 +157,7 @@ if length_step is None and d != L:
 
 ### 3.1 The resamplers, checked in isolation
 
-`denoiser` is installed in this `.venv` and the weights / clip are cached, so the pieces can be run (scratchpad
-script; the example script itself was **not** re-run, to leave `examples/output/demucs_dns48/report.txt` untouched):
+`denoiser` is installed in this `.venv` and the weights / clip are cached, so the pieces can be run (scratchpad script; the example script itself was **not** re-run, to leave `examples/output/demucs_dns48/report.txt` untouched):
 
 ```python
 from model_zoo.pretrained_demucs import valid_length, _sinc_kernel, SincUpsample2, SincDownsample2
@@ -214,8 +186,7 @@ SincUpsample2 alone: S = 1/2 a = -111/2 b = 111/2 rf = 112.0 min_hop = 1
 SincDownsample2 alone: S = 2 a = -111 b = 111 rf = 223.0 min_hop = 2
 ```
 
-The `S, a, b` are ch10's CONVT rule with `k_eff = 223, s = 2, p = 111` applied to the placeholder
-(`S = 1, a = b = 0`): `S' = 1/2`, `a' = (111 − 223 + 1)/2 = −111/2`, `b' = 111/2`.
+The `S, a, b` are ch10's CONVT rule with `k_eff = 223, s = 2, p = 111` applied to the placeholder (`S = 1, a = b = 0`): `S' = 1/2`, `a' = (111 − 223 + 1)/2 = −111/2`, `b' = 111/2`.
 
 ### 3.2 Reading the saved report
 
@@ -238,16 +209,13 @@ down_1_conv  window    223 2 111 111 1   1     -inf   3053/4 inf    763.25    51
 Follow `b` (the lookahead) through the graph with the ch10 rules:
 
 * `up_1_conv`: CONVT on `S = 1/2`: `b = 111/2 + 111/2·(1/2) = 333/4`; `S = 1/4`.
-* `encoder_0_0`: WINDOW `k = 8, s = 4, pl = 0` on `S = 1/4`: `b = 333/4 + 7·(1/4) = 85`; `S = 1`.
-  Each further encoder layer adds `7·S`: `85 + 7 = 92`, `92 + 28 = 120`, `120 + 112 = 232`, `232 + 448 = 680`.
-* `lstm_lstm`: `a = −inf` (receptive field unbounded into the past), `b` unchanged. The reported buffers below
-  stay exact all the same: what a state has to hold follows `b`, which the LSTM leaves finite, not `a`.
+* `encoder_0_0`: WINDOW `k = 8, s = 4, pl = 0` on `S = 1/4`: `b = 333/4 + 7·(1/4) = 85`; `S = 1`. Each further encoder layer adds `7·S`: `85 + 7 = 92`, `92 + 28 = 120`, `120 + 112 = 232`, `232 + 448 = 680`.
+* `lstm_lstm`: `a = −inf` (receptive field unbounded into the past), `b` unchanged. The reported buffers below stay exact all the same: what a state has to hold follows `b`, which the LSTM leaves finite, not `a`.
 * decoder `ConvTranspose1d(k=8, s=4, p=0)`: `b' = b + 0 = 680` for all of them (CONVT adds `p/s·S = 0`).
 * `down_0_conv`: WINDOW `k = 223, s = 2, pl = 111` on `S = 1/4`: `b = 680 + (222 − 111)·(1/4) = 707.75`.
 * `down_1_conv`: on `S = 1/2`: `b = 707.75 + 111·(1/2) = 763.25` — the model's lookahead.
 
-`min hop = 256` is the lcm of the numerators of every `S` in the table (`1, 1/2, 1/4, 1, 4, 16, 64, 256, ...`).
-The summary lines (report lines 60-62, 71-75):
+`min hop = 256` is the lcm of the numerators of every `S` in the table (`1, 1/2, 1/4, 1, 4, 16, 64, 256, ...`). The summary lines (report lines 60-62, 71-75):
 
 ```
 min hop = 256 frames, hop = 256; S_out = 1; receptive field = inf input frames; lookahead = 763.25 input frames
@@ -271,11 +239,7 @@ The keeping buffer is dominated by the U-Net skip connections (report lines 64-6
   add_4: decoder_3_3 [-inf, 680] centre=- delay=0 | encoder_0_3 [-333/4, 85] centre=7/8 delay=427 (max 595)  -> aligned
 ```
 
-Each encoder output is ready long before the matching decoder output (which waits for the whole encoder
-lookahead of 680 samples), so it is delayed: 5, 25, 105, 427 frames at its own rate — `add_4`'s 427 frames of a
-48-channel float tensor are `427 × 48 × 4 = 81 984` bytes, the largest single state (table line 53). No branch
-is flagged `MISALIGNED`: the LSTM branch has no centre, so the criterion is vacuous, and the delays are pure
-lookahead bookkeeping, not asymmetric padding.
+Each encoder output is ready long before the matching decoder output (which waits for the whole encoder lookahead of 680 samples), so it is delayed: 5, 25, 105, 427 frames at its own rate — `add_4`'s 427 frames of a 48-channel float tensor are `427 × 48 × 4 = 81 984` bytes, the largest single state (table line 53). No branch is flagged `MISALIGNED`: the LSTM branch has no centre, so the criterion is vacuous, and the delays are pure lookahead bookkeeping, not asymmetric padding.
 
 ### 3.3 Streaming the clip and the official streamer
 
@@ -293,78 +257,49 @@ official DemucsStreamer: frame_length=597, total_length=661, resample_lookahead=
 official vs offline SNR = 7.7 dB
 ```
 
-* The first two 256-sample calls emit nothing (512 < 763.25); the third has seen 768 samples and emits 173
-  frames — the per-node FIFO simulation of ch11, not the closed form of ch15 (that only holds for integer-stride
-  chains). From then on it is 256 per call.
+* The first two 256-sample calls emit nothing (512 < 763.25); the third has seen 768 samples and emits 173 frames — the per-node FIFO simulation of ch11, not the closed form of ch15 (that only holds for integer-stride chains). From then on it is 256 per call.
 * `7.02e-08` / `109.2 dB` reproduces the saved report exactly (report lines 77-79).
-* Without `length_step`, the smooth-number search lands on `256` and warns (`axis.py:147`) — same result, one
-  warning and a few extra `ShapeProp` runs.
-* The official streamer works on 597-sample frames (37.3 ms) with a 64-sample resample lookahead (41.3 ms
-  total), i.e. it *approximates* the sinc and normalises with a running std; measured against the same offline
-  output it reaches only 7.7 dB. Our stream is exact because the normalisation is applied outside the graph on
-  the same `std` the offline model used — which is the honest caveat: a deployment must choose a *causal*
-  normalisation, and the adapter shows exactly where that choice lives (`normalise`, one line).
+* Without `length_step`, the smooth-number search lands on `256` and warns (`axis.py:147`) — same result, one warning and a few extra `ShapeProp` runs.
+* The official streamer works on 597-sample frames (37.3 ms) with a 64-sample resample lookahead (41.3 ms total), i.e. it *approximates* the sinc and normalises with a running std; measured against the same offline output it reaches only 7.7 dB. Our stream is exact because the normalisation is applied outside the graph on the same `std` the offline model used — which is the honest caveat: a deployment must choose a *causal* normalisation, and the adapter shows exactly where that choice lives (`normalise`, one line).
 
 ### 3.4 The three tests
 
-`tests/test_pretrained_demucs_dns48.py` is skipped as a whole when `denoiser` is not importable (`:9`
-`importorskip`) and per test when the weights cannot be loaded (`:21-25`, `ZooUnavailable` → `pytest.skip`):
+`tests/test_pretrained_demucs_dns48.py` is skipped as a whole when `denoiser` is not importable (`:9` `importorskip`) and per test when the weights cannot be loaded (`:21-25`, `ZooUnavailable` → `pytest.skip`):
 
-1. `test_conv_resample_matches_denoiser` (`:12`) — `SincUpsample2` / `SincDownsample2` equal
-   `upsample2` / `downsample2` at `atol=1e-5`.
-2. `test_adapter_equals_original_forward` (`:28`) — `std · adapter(normalise(x))` equals `Demucs.forward(x)` at
-   `atol=1e-4` on `valid_length(3000) = 3157` samples.
-3. `test_dns48_streams_exactly` (`:40`) — `assert_streams_equal` with `hops=[256, 768, L]`, `length_step=256`,
-   one random chunking, `atol=1e-4`; asserts `min_hop == 256`.
+1. `test_conv_resample_matches_denoiser` (`:12`) — `SincUpsample2` / `SincDownsample2` equal `upsample2` / `downsample2` at `atol=1e-5`.
+2. `test_adapter_equals_original_forward` (`:28`) — `std · adapter(normalise(x))` equals `Demucs.forward(x)` at `atol=1e-4` on `valid_length(3000) = 3157` samples.
+3. `test_dns48_streams_exactly` (`:40`) — `assert_streams_equal` with `hops=[256, 768, L]`, `length_step=256`, one random chunking, `atol=1e-4`; asserts `min_hop == 256`.
 
 ## 4. Exercises
 
-**E1.** Derive `a` and `b` of `up_1_conv` from those of `up_0_conv` with the CONVT rule, then `b` of
-`encoder_0_0`.
+**E1.** Derive `a` and `b` of `up_1_conv` from those of `up_0_conv` with the CONVT rule, then `b` of `encoder_0_0`.
 
 <details><summary>Answer</summary>
 
-`up_0_conv` has `S = 1/2, a = −111/2, b = 111/2`. CONVT with `k_eff = 223, s = 2, p = 111`:
-`S' = 1/4`, `a' = −111/2 + (111 − 223 + 1)/2 · (1/2) = −111/2 − 111/4 = −333/4`,
-`b' = 111/2 + (111/2)·(1/2) = 333/4`. Then WINDOW `k = 8, s = 4, pl = 0` on `S = 1/4`:
-`b = 333/4 + (8 − 1 − 0)·(1/4) = 340/4 = 85`, `a` unchanged, `S = 1`. Matches report lines 8-9.
+`up_0_conv` has `S = 1/2, a = −111/2, b = 111/2`. CONVT with `k_eff = 223, s = 2, p = 111`: `S' = 1/4`, `a' = −111/2 + (111 − 223 + 1)/2 · (1/2) = −111/2 − 111/4 = −333/4`, `b' = 111/2 + (111/2)·(1/2) = 333/4`. Then WINDOW `k = 8, s = 4, pl = 0` on `S = 1/4`: `b = 333/4 + (8 − 1 − 0)·(1/4) = 340/4 = 85`, `a` unchanged, `S = 1`. Matches report lines 8-9.
 </details>
 
-**E2.** What happens if you put `x = x / (self.floor + x.mean(1, keepdim=True).std(-1, keepdim=True))` *inside*
-`DemucsStreamable.forward`? Which node is named in the error, and which zoo model shows the same rejection?
+**E2.** What happens if you put `x = x / (self.floor + x.mean(1, keepdim=True).std(-1, keepdim=True))` *inside* `DemucsStreamable.forward`? Which node is named in the error, and which zoo model shows the same rejection?
 
 <details><summary>Answer</summary>
 
-`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry.py:648-649`) raises
-`UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as
-`bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller*
-responsibility in the adapter.
+`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry.py:648-649`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter.
 </details>
 
-**E3.** The example streams at `hop = 256`. What would `hop = 512` change in the report, and what does
-`hop = 300` do?
+**E3.** The example streams at `hop = 256`. What would `hop = 512` change in the report, and what does `hop = 300` do?
 
 <details><summary>Answer</summary>
 
-`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and
-`out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged
-(state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not
-a multiple: `analyze` warns (`analysis.py:313-315`), the result is still exact, but shapes vary with period
-`lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
+`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:313-315`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
 </details>
 
-**E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why
-does the max during warm-up (595 frames) exceed the steady value?
+**E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why does the max during warm-up (595 frames) exceed the steady value?
 
 <details><summary>Answer</summary>
 
-`81 984 / (427 × 4) = 48` channels (dns48's first hidden width). During warm-up the decoder branch emits nothing
-until the whole 680-sample encoder lookahead has arrived, while the encoder branch keeps producing, so the
-surplus peaks at 595 frames and then settles to 427 once both sides advance by 256 frames per call — ch11's
-`sync` state with `max_frames > steady_frames`.
+`81 984 / (427 × 4) = 48` channels (dns48's first hidden width). During warm-up the decoder branch emits nothing until the whole 680-sample encoder lookahead has arrived, while the encoder branch keeps producing, so the surplus peaks at 595 frames and then settles to 427 once both sides advance by 256 frames per call — ch11's `sync` state with `max_frames > steady_frames`.
 </details>
 
 ## Next
 
-[Chapter 17 — Case study: image backbones vs `google-research/receptive_field`](ch17_case_study_rf_backbones.md):
-the external check of the receptive-field arithmetic on eight TF-slim backbones, and the two `SAME` conventions.
+[Chapter 17 — Case study: image backbones vs `google-research/receptive_field`](ch17_case_study_rf_backbones.md): the external check of the receptive-field arithmetic on eight TF-slim backbones, and the two `SAME` conventions.

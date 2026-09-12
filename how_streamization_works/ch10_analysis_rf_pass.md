@@ -4,26 +4,17 @@
 
 ## Goal
 
-* Derive, for every `Kind`, the rule that turns an input's `(S, a, b)` into the node's `(S, a, b)`, and match it
-  line by line with `_pass_rf`.
-* Read `analyze()` up to the frame-count simulation: `h0` resolution, the minimal hop, the hop warning, the
-  output summary, `T_max`, `in/out_frames_per_call`, `example_batch`.
+* Derive, for every `Kind`, the rule that turns an input's `(S, a, b)` into the node's `(S, a, b)`, and match it line by line with `_pass_rf`.
+* Read `analyze()` up to the frame-count simulation: `h0` resolution, the minimal hop, the hop warning, the output summary, `T_max`, `in/out_frames_per_call`, `example_batch`.
 * Hand-compute the CRNN chain and a fractional-rate chain, and confirm both by running `analyze`.
 
-Prerequisites: [ch03](ch03_receptive_field_single_path.md) (`[j·S + a, j·S + b]`), [ch04](ch04_multipath_alignment.md)
-(`SYNC`), [ch05](ch05_fractional_rates_and_min_hop.md) (fractional `S`, `min_hop = lcm`), [ch07](ch07_pipeline_and_data_structures.md)
-(`NodeInfo`, `TemporalSpec`). Pass 2 (`_pass_counts`, state sizes) is [ch11](ch11_analysis_counts_and_states.md).
+Prerequisites: [ch03](ch03_receptive_field_single_path.md) (`[j·S + a, j·S + b]`), [ch04](ch04_multipath_alignment.md) (`SYNC`), [ch05](ch05_fractional_rates_and_min_hop.md) (fractional `S`, `min_hop = lcm`), [ch07](ch07_pipeline_and_data_structures.md) (`NodeInfo`, `TemporalSpec`). Pass 2 (`_pass_counts`, state sizes) is [ch11](ch11_analysis_counts_and_states.md).
 
 ## 1. Concept
 
 ### 1.1 The invariant
 
-For every time-bearing node, output frame `j` depends on net-input frames `[j·S + a, j·S + b]` (ch03). `S` is
-the cumulative stride (a `Fraction`), `a ≤ 0 ≤ b` for a plain conv stack (`−a` is Distill's effective padding),
-`a = −inf` after an RNN. Pass 1 walks the graph in topological order and, for each node, combines its *input's*
-`(S, a, b)` with its own `TemporalSpec`. The rules below are all instances of one substitution: if the node's
-output `j` reads *its input's* frames `i ∈ [lo(j), hi(j)]`, and input frame `i` reads net-input
-`[i·S + a, i·S + b]`, then output `j` reads net-input `[lo(j)·S + a, hi(j)·S + b]`.
+For every time-bearing node, output frame `j` depends on net-input frames `[j·S + a, j·S + b]` (ch03). `S` is the cumulative stride (a `Fraction`), `a ≤ 0 ≤ b` for a plain conv stack (`−a` is Distill's effective padding), `a = −inf` after an RNN. Pass 1 walks the graph in topological order and, for each node, combines its *input's* `(S, a, b)` with its own `TemporalSpec`. The rules below are all instances of one substitution: if the node's output `j` reads *its input's* frames `i ∈ [lo(j), hi(j)]`, and input frame `i` reads net-input `[i·S + a, i·S + b]`, then output `j` reads net-input `[lo(j)·S + a, hi(j)·S + b]`.
 
 ### 1.2 The rule per `Kind`
 
@@ -40,34 +31,18 @@ output `j` reads *its input's* frames `i ∈ [lo(j), hi(j)]`, and input frame `i
 
 Derivations:
 
-* **WINDOW** is Distill Eqs. 3–5 written relative to the anchor `j·S'`: the window starts `pl` input frames
-  before `j·s`, so the anchor shifts by `−pl·S`; it ends `k_eff − 1` later.
-* **CONVT**: input frame `i` of a transposed conv (stride `s`, padding `p`) contributes to outputs
-  `[i·s − p, i·s − p + k_eff − 1]`; inverting, output `j` reads `i ∈ [(j + p − k_eff + 1)/s, (j + p)/s]`. The
-  anchor is `j·S/s`, hence the two offsets. Only *integer* `i` in that real interval actually contribute, so
-  the bound is a superset (README "Notes / limitations", `tests/test_analysis.py:173-174`).
+* **WINDOW** is Distill Eqs. 3–5 written relative to the anchor `j·S'`: the window starts `pl` input frames before `j·s`, so the anchor shifts by `−pl·S`; it ends `k_eff − 1` later.
+* **CONVT**: input frame `i` of a transposed conv (stride `s`, padding `p`) contributes to outputs `[i·s − p, i·s − p + k_eff − 1]`; inverting, output `j` reads `i ∈ [(j + p − k_eff + 1)/s, (j + p)/s]`. The anchor is `j·S/s`, hence the two offsets. Only *integer* `i` in that real interval actually contribute, so the bound is a superset (README "Notes / limitations", `tests/test_analysis.py:173-174`).
 * **UPSAMPLE**: output `j` copies input `⌊j/f⌋ ∈ [(j − f + 1)/f, j/f]`.
 * **CROP_HEAD** shifts every frame by `c`; **CROP_TAIL** only removes frames at the end, so `j` still reads `j`.
 * **RNN** (unidirectional) depends on everything in the past: `a = −inf`; the future bound `b` is inherited.
-* **SYNC** (ch04): all inputs must have the same `S` (else `AlignmentError`); the union of their intervals is
-  `[min a, max b]`. Every rule keeps `a = −inf` if it comes in as `−inf`.
+* **SYNC** (ch04): all inputs must have the same `S` (else `AlignmentError`); the union of their intervals is `[min a, max b]`. Every rule keeps `a = −inf` if it comes in as `−inf`.
 
 ### 1.3 Minimal hop and `T_max`
 
-At a hop of `H` input frames per call, a node with cumulative stride `S = n/d` emits `H/S = H·d/n` frames per
-call; that is an integer for every node iff every numerator `n` divides `H`, hence `min_hop = lcm(n)` (ch05).
-Any `hop` is accepted; one that is not a multiple only triggers a warning, because shapes then vary per call.
+At a hop of `H` input frames per call, a node with cumulative stride `S = n/d` emits `H/S = H·d/n` frames per call; that is an integer for every node iff every numerator `n` divides `H`, hence `min_hop = lcm(n)` (ch05). Any `hop` is accepted; one that is not a multiple only triggers a warning, because shapes then vary per call.
 
-`T_max` is the horizon of the frame-count simulation of ch11: `N(T)` is computed for `T = 0 … T_max` and the
-state sizes are read at `T_steady = T_max`. It must cover warm-up (the network needs `b` frames of lookahead
-and `b − a` frames of context before it is in steady state) plus at least one full hop of margin, so
-`analyze` takes `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` and rounds it *up* to a multiple of `hop` — the steady state
-only exists at multiples of the hop (README "A steady state always exists"). The span used here is `b − a`
-(not `b − a + 1`), and it is taken over *every* node, not just the outputs, because `b` shrinks across a window
-whose left padding exceeds `k_eff − 1`. When `a = −inf` it falls back to the lookahead `b`: downstream of an RNN
-the receptive field is unbounded, but what the simulation has to outrun is the branch warm-up, and `b` bounds
-that. Using `0` there would collapse the horizon to the `64`-frame floor and understate every state that has not
-saturated by then (`tests/test_rnn.py`).
+`T_max` is the horizon of the frame-count simulation of ch11: `N(T)` is computed for `T = 0 … T_max` and the state sizes are read at `T_steady = T_max`. It must cover warm-up (the network needs `b` frames of lookahead and `b − a` frames of context before it is in steady state) plus at least one full hop of margin, so `analyze` takes `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` and rounds it *up* to a multiple of `hop` — the steady state only exists at multiples of the hop (README "A steady state always exists"). The span used here is `b − a` (not `b − a + 1`), and it is taken over *every* node, not just the outputs, because `b` shrinks across a window whose left padding exceeds `k_eff − 1`. When `a = −inf` it falls back to the lookahead `b`: downstream of an RNN the receptive field is unbounded, but what the simulation has to outrun is the branch warm-up, and `b` bounds that. Using `0` there would collapse the horizon to the `64`-frame floor and understate every state that has not saturated by then (`tests/test_rnn.py`).
 
 ## 2. Where it lives in the code
 
@@ -100,10 +75,7 @@ def _time_inputs(node: Node, infos: dict) -> list:
     return out
 ```
 
-An input counts only if it carries a time axis *and* already has an `S` (i.e. is downstream of the
-placeholder). `x + x` lists `x` once. For single-input kinds the first entry is *the* input; for `SYNC` the first
-entry is the reference whose `S` all others must match, and `in_frames_per_call` is computed from it
-(`:336`).
+An input counts only if it carries a time axis *and* already has an `S` (i.e. is downstream of the placeholder). `x + x` lists `x` once. For single-input kinds the first entry is *the* input; for `SYNC` the first entry is the reference whose `S` all others must match, and `in_frames_per_call` is computed from it (`:336`).
 
 ### 2.2 `_pass_rf`
 
@@ -142,10 +114,7 @@ elif k is Kind.RNN:
     info.S, info.a, info.b = S, NEG_INF, b
 ```
 
-This is the table of §1.2 verbatim. `min(−inf, …)` keeps `−inf`, so a `SYNC` after an RNN branch is infinite
-too. The two early returns (`:111-118`) skip `CONST` / `output` nodes and the placeholder (`S = 1, a = b = 0`);
-a node with no time inputs (a constant expression) is simply left with `S = None` and never appears in the
-report (`report.py:154-155`).
+This is the table of §1.2 verbatim. `min(−inf, …)` keeps `−inf`, so a `SYNC` after an RNN branch is infinite too. The two early returns (`:111-118`) skip `CONST` / `output` nodes and the placeholder (`S = 1, a = b = 0`); a node with no time inputs (a constant expression) is simply left with `S = None` and never appears in the report (`report.py:154-155`).
 
 ### 2.3 `analyze` up to the counts
 
@@ -168,8 +137,7 @@ if hop % H != 0:
     warnings.warn(f"hop={hop} is not a multiple of the minimal hop {H}: per-call shapes will not be constant")
 ```
 
-The `h0` of an RNN is a `get_attr` node (ch09); `getattr_recursive(gm, "g.h0")` fetches the tensor so that
-pass 2 can store it as `StateSpec.init_tensor`. Then the output summary and the horizon:
+The `h0` of an RNN is a `get_attr` node (ch09); `getattr_recursive(gm, "g.h0")` fetches the tensor so that pass 2 can store it as `StateSpec.init_tensor`. Then the output summary and the horizon:
 
 ```python
 # streamization/analysis.py:318-332
@@ -183,10 +151,7 @@ T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
 ```
 
-`output_infos` are the time-bearing tensors the graph returns (`Analysis.S_out`, `.lookahead`,
-`.receptive_field` read the first). After pass 2 (ch11) the per-call counts are filled for every node with an
-`S` (`:338-343`): `in_frames_per_call = hop / S_of_first_input`, `out_frames_per_call = hop / S`, and
-`example_batch` is the batch size of the example input (`:345-351`), copied into every `StateSpec`.
+`output_infos` are the time-bearing tensors the graph returns (`Analysis.S_out`, `.lookahead`, `.receptive_field` read the first). After pass 2 (ch11) the per-call counts are filled for every node with an `S` (`:338-343`): `in_frames_per_call = hop / S_of_first_input`, `out_frames_per_call = hop / S`, and `example_batch` is the batch size of the example input (`:345-351`), copied into every `StateSpec`.
 
 ## 3. Worked example
 
@@ -207,9 +172,7 @@ Walk `x → c1 → relu → c2 → relu_1 → add → pool → transpose → gru
 | `gru` | RNN | 4 | `−inf` | 6 |
 | `getitem`, `fc` | LAYOUT, POINTWISE | 4 | `−inf` | 6 |
 
-Minimal hop: numerators `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`. `T_max`: the output's `a = −inf`, so its
-own span falls back to `b = 6`, but `pool` spans `6 − (−4) = 10` and the horizon takes the `max` over every node,
-giving `T_max = max(16, 20 + 8, 64) = 64`, already a multiple of 4. Confirm:
+Minimal hop: numerators `1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4` → `lcm = 4`. `T_max`: the output's `a = −inf`, so its own span falls back to `b = 6`, but `pool` spans `6 − (−4) = 10` and the horizon takes the `max` over every node, giving `T_max = max(16, 20 + 8, 64) = 64`, already a multiple of 4. Confirm:
 
 ```python
 import sys, warnings; warnings.simplefilter("ignore")
@@ -246,9 +209,7 @@ min_hop 4 hop 4 T_max 64 S_out 4 rf inf look 6.0
 [{'node': 'add', 'S': Fraction(2, 1), 'branches': [{'input': 'relu_1', 'a': Fraction(-4, 1), 'b': Fraction(4, 1), 'centre': Fraction(0, 1), 'delay_steady': 0, 'delay_max': 0}, {'input': 'relu', 'a': Fraction(-2, 1), 'b': Fraction(2, 1), 'centre': Fraction(0, 1), 'delay_steady': 1, 'delay_max': 1}], 'misaligned': False, 'centre_spread': Fraction(0, 1)}]
 ```
 
-Every column of the ch01 report (`S rate a b rf lookahead in/call out/call`) is reproduced. `sync_details`
-shows the two branches of `add` with equal centres 0 (aligned) but different `b`, which is why the `relu`
-branch needs a 1-frame delay line (ch11).
+Every column of the ch01 report (`S rate a b rf lookahead in/call out/call`) is reproduced. `sync_details` shows the two branches of `add` with equal centres 0 (aligned) but different `b`, which is why the `relu` branch needs a 1-frame delay line (ch11).
 
 ### 3.2 A fractional chain by hand
 
@@ -298,60 +259,38 @@ getitem    crop_head S=1    a=0     b=5     rf=6.0 look=5.0
 getitem_1  crop_tail S=1    a=0     b=5     rf=6.0 look=5.0
 ```
 
-`u`: `S = 3/3 = 1`, `a = 0 − (2/3)·3 = −2`. `getitem` (crop 2): both offsets `+2·1`. The tail crop changes
-nothing. And two `T_max` values: the two-conv toy of ch01 (`span = b − a = 4`, `hop = 1`) gives
-`max(4, 8 + 2, 64) = 64`; `Conv1d(1, 1, 65, padding=32, stride=3)` (`b − a = 64`, `hop = 3`) gives
-`max(12, 128 + 6, 64) = 134`, rounded up to the multiple of 3: **135**.
+`u`: `S = 3/3 = 1`, `a = 0 − (2/3)·3 = −2`. `getitem` (crop 2): both offsets `+2·1`. The tail crop changes nothing. And two `T_max` values: the two-conv toy of ch01 (`span = b − a = 4`, `hop = 1`) gives `max(4, 8 + 2, 64) = 64`; `Conv1d(1, 1, 65, padding=32, stride=3)` (`b − a = 64`, `hop = 3`) gives `max(12, 128 + 6, 64) = 134`, rounded up to the multiple of 3: **135**.
 
 ## 4. Exercises
 
-**E1.** Hand-compute `(S, a, b)` of every node of `ConstantPad1d((4, 0)) → Conv1d(2, 2, 5) → AvgPool1d(3, stride=2, padding=1)`
-(the `asym_pad` model of `tests/test_analysis.py:135`), then run `analyze`.
+**E1.** Hand-compute `(S, a, b)` of every node of `ConstantPad1d((4, 0)) → Conv1d(2, 2, 5) → AvgPool1d(3, stride=2, padding=1)` (the `asym_pad` model of `tests/test_analysis.py:135`), then run `analyze`.
 
 <details><summary>Answer</summary>
 
-Pad is a `WINDOW` with `k_eff = s = 1, pl = 4, pr = 0`: `S = 1, a = 0 − 4 = −4, b = 0 + (1−1−4) = −4`
-(a pure delay of 4 frames). Conv `k5 p0`: `S = 1, a = −4, b = −4 + 4 = 0`. AvgPool `k3 s2 pl1`:
-`S = 2, a = −4 − 1 = −5, b = 0 + (3−1−1)·1 = 1`. Output: `rf = 7`, lookahead 1, `min_hop = 2`. `analyze`
-prints `body_2 window S=2 a=-5 b=1 rf=7.0 look=1.0`.
+Pad is a `WINDOW` with `k_eff = s = 1, pl = 4, pr = 0`: `S = 1, a = 0 − 4 = −4, b = 0 + (1−1−4) = −4` (a pure delay of 4 frames). Conv `k5 p0`: `S = 1, a = −4, b = −4 + 4 = 0`. AvgPool `k3 s2 pl1`: `S = 2, a = −4 − 1 = −5, b = 0 + (3−1−1)·1 = 1`. Output: `rf = 7`, lookahead 1, `min_hop = 2`. `analyze` prints `body_2 window S=2 a=-5 b=1 rf=7.0 look=1.0`.
 </details>
 
-**E2.** In the fractional chain, `body_1`'s reported interval for output `j = 1` is
-`[1·2/3 − 4/3, 1·2/3 + 3] = [−2/3, 11/3]`, i.e. input frames 0…3. Use autograd to find the *actual* input
-frames output 1 depends on, and explain the difference (`tests/test_analysis.py:173-174`).
+**E2.** In the fractional chain, `body_1`'s reported interval for output `j = 1` is `[1·2/3 − 4/3, 1·2/3 + 3] = [−2/3, 11/3]`, i.e. input frames 0…3. Use autograd to find the *actual* input frames output 1 depends on, and explain the difference (`tests/test_analysis.py:173-174`).
 
 <details><summary>Answer</summary>
 
-Autograd gives `{0, 1, 2, 3}` for outputs 0, 1, 2 and `{2, 3, 4, 5}` for output 3. Here the interval happens to
-be exact for `j = 1`, but the rule is only a superset in general: a transposed conv output reads the *integer*
-`i` inside a real interval of width `(k_eff − 1)/s`, and different `j` in the same stride cell read the same
-`i`, so the per-`j` bound `[j·S + a, j·S + b]` cannot be tight for all `j` at once. That is why the empirical
-test asserts `d <= expected` for `convT` / `upsample` and equality only for integer-stride models.
+Autograd gives `{0, 1, 2, 3}` for outputs 0, 1, 2 and `{2, 3, 4, 5}` for output 3. Here the interval happens to be exact for `j = 1`, but the rule is only a superset in general: a transposed conv output reads the *integer* `i` inside a real interval of width `(k_eff − 1)/s`, and different `j` in the same stride cell read the same `i`, so the per-`j` bound `[j·S + a, j·S + b]` cannot be tight for all `j` at once. That is why the empirical test asserts `d <= expected` for `convT` / `upsample` and equality only for integer-stride models.
 </details>
 
-**E3.** Why does `analyze` round `T_max` *up* to a multiple of `hop` (`analysis.py:330`) rather than simply
-taking a large constant?
+**E3.** Why does `analyze` round `T_max` *up* to a multiple of `hop` (`analysis.py:330`) rather than simply taking a large constant?
 
 <details><summary>Answer</summary>
 
-`T_steady = T_max` is where pass 2 reads every state's `steady_frames`. Steady state is only guaranteed at
-multiples of the hop (README: state sizes are constant after warm-up at multiples of `min_hop`, and periodic
-otherwise); reading at a non-multiple could report a mid-cycle size. The formula also scales with `rf` and
-`hop`, so a network with a 1000-frame receptive field is simulated long enough to finish its warm-up.
+`T_steady = T_max` is where pass 2 reads every state's `steady_frames`. Steady state is only guaranteed at multiples of the hop (README: state sizes are constant after warm-up at multiples of `min_hop`, and periodic otherwise); reading at a non-multiple could report a mid-cycle size. The formula also scales with `rf` and `hop`, so a network with a 1000-frame receptive field is simulated long enough to finish its warm-up.
 </details>
 
-**E4.** Add a second output to the CRNN — return `(self.fc(y), y_pool)` where `y_pool = self.pool(...)`. What
-do `Analysis.S_out`, `.lookahead` and `.receptive_field` report, and why is that a limitation?
+**E4.** Add a second output to the CRNN — return `(self.fc(y), y_pool)` where `y_pool = self.pool(...)`. What do `Analysis.S_out`, `.lookahead` and `.receptive_field` report, and why is that a limitation?
 
 <details><summary>Answer</summary>
 
-They read `output_infos[0]` only (`analysis.py:43-53`): the first time-bearing output, `fc`, so `S_out = 4`,
-lookahead 6, `rf = inf`. The `pool` output (`rf = 11`) is only visible through its own `NodeInfo` row. The
-simulation horizon (`:326-329`) is unaffected: it spans every node, not just the outputs, so it already covers
-`pool`.
+They read `output_infos[0]` only (`analysis.py:43-53`): the first time-bearing output, `fc`, so `S_out = 4`, lookahead 6, `rf = inf`. The `pool` output (`rf = 11`) is only visible through its own `NodeInfo` row. The simulation horizon (`:326-329`) is unaffected: it spans every node, not just the outputs, so it already covers `pool`.
 </details>
 
 ## Next
 
-[Chapter 11 — Analysis pass 2: frame counts and state sizes](ch11_analysis_counts_and_states.md): with `S, a, b`
-and `T_max` in hand, `_pass_counts` simulates `N(T)` per node and derives every `StateSpec`.
+[Chapter 11 — Analysis pass 2: frame counts and state sizes](ch11_analysis_counts_and_states.md): with `S, a, b` and `T_max` in hand, `_pass_counts` simulates `N(T)` per node and derives every `StateSpec`.

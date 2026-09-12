@@ -4,13 +4,9 @@
 
 ## Goal
 
-* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what
-  the 93 models are for, category by category.
-* Understand the single equivalence oracle every test uses (`assert_streams_equal`): which hops it tries, how the
-  random chunkings are drawn, and why empty chunks are included on purpose.
-* Read the *instructive* tests — the ones that check a formula rather than "it streams": closed form vs simulated
-  counts, autograd receptive fields, sync surplus, the transposed-conv grid, the random-DAG fuzzer, the external
-  receptive-field reference.
+* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what the 93 models are for, category by category.
+* Understand the single equivalence oracle every test uses (`assert_streams_equal`): which hops it tries, how the random chunkings are drawn, and why empty chunks are included on purpose.
+* Read the *instructive* tests — the ones that check a formula rather than "it streams": closed form vs simulated counts, autograd receptive fields, sync surplus, the transposed-conv grid, the random-DAG fuzzer, the external receptive-field reference.
 * Add a new model to the zoo and see it picked up by the suite.
 
 Prerequisites: ch06 (counts `N(T)`, lookahead, flush), ch10–ch11 (`S, a, b`, state roles), ch14 (`verify_equivalence`).
@@ -19,16 +15,11 @@ Prerequisites: ch06 (counts `N(T)`, lookahead, flush), ch10–ch11 (`S, a, b`, s
 
 ### 1.1 One oracle, many models
 
-Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline`
-(allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to
-feed it: a fixed **model zoo** (93 named models, each exercising one feature) and a **fuzzer** (random chains of
-supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that
-teach you the formulas.
+Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline` (allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to feed it: a fixed **model zoo** (93 named models, each exercising one feature) and a **fuzzer** (random chains of supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that teach you the formulas.
 
 ### 1.2 The zoo entry
 
-A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module built under a fixed seed, an
-`example_input()` factory, the time / batch axes, tags, and three optional knobs:
+A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module built under a fixed seed, an `example_input()` factory, the time / batch axes, tags, and three optional knobs:
 
 | field | meaning | who uses it |
 |---|---|---|
@@ -37,11 +28,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | `length_step` | passed to `streamize()` for models valid only at `L0 + k·P` | Demucs (`256`), ch16 |
 | `batch_dim` | `None` for unbatched inputs | `conv_unbatched`, `gru_unbatched` |
 
-`register(...)` wraps `build` so that `torch.manual_seed(0)` runs first and `.eval()` last, then appends the entry
-to the global `ZOO` list; importing `model_zoo` imports every sub-module, which registers everything. `Seq` is a
-thin `nn.Sequential` wrapper whose node names are stable (`body_0`, `body_1`, ...) — tests that look up a node by
-name rely on it. `ZooUnavailable` is raised by a `build()` that needs a download or an optional package; the zoo
-test turns it into a `pytest.skip`.
+`register(...)` wraps `build` so that `torch.manual_seed(0)` runs first and `.eval()` last, then appends the entry to the global `ZOO` list; importing `model_zoo` imports every sub-module, which registers everything. `Seq` is a thin `nn.Sequential` wrapper whose node names are stable (`body_0`, `body_1`, ...) — tests that look up a node by name rely on it. `ZooUnavailable` is raised by a `build()` that needs a download or an optional package; the zoo test turns it into a `pytest.skip`.
 
 ### 1.3 The oracle: hops and random chunkings
 
@@ -51,12 +38,7 @@ test turns it into a `pytest.skip`.
 {1, H, 2H, H + 1, L // 3, L}        H = min_hop, L = sequence length
 ```
 
-— the degenerate hop 1, the minimal hop and a multiple of it (constant shapes after warm-up), a **non**-multiple
-(shapes vary, ch06), a "large" hop and the whole sequence in one call — and then `n_random` (default 2) random
-chunkings: chunk sizes drawn uniformly from `[0, 3H + 2]` until the sequence is used up. A size of **0** is legal
-and is drawn on purpose: an empty chunk must leave every state untouched (the RNN gate of ch13) and emit exactly
-the frames that were already determined. The function returns the result and the worst `max |stream − offline|`
-over all runs.
+— the degenerate hop 1, the minimal hop and a multiple of it (constant shapes after warm-up), a **non**-multiple (shapes vary, ch06), a "large" hop and the whole sequence in one call — and then `n_random` (default 2) random chunkings: chunk sizes drawn uniformly from `[0, 3H + 2]` until the sequence is used up. A size of **0** is legal and is drawn on purpose: an empty chunk must leave every state untouched (the RNN gate of ch13) and emit exactly the frames that were already determined. The function returns the result and the worst `max |stream − offline|` over all runs.
 
 ### 1.4 Which tests teach what
 
@@ -196,8 +178,7 @@ for j, d in deps.items():
         assert min(d) == min(expected) and max(d) == max(expected), (name, j, d, expected)
 ```
 
-The fuzzer keeps a Python-side cumulative stride `S` so that transposed convs / upsamples are only inserted when
-there is something to upsample, and so that the chain does not downsample the 120-frame input to nothing:
+The fuzzer keeps a Python-side cumulative stride `S` so that transposed convs / upsamples are only inserted when there is something to upsample, and so that the chain does not downsample the 120-frame input to nothing:
 
 ```python
 # tests/test_fuzz.py:56-67 (excerpt)
@@ -215,15 +196,13 @@ def random_model(rng: random.Random, c: int = 3, depth: int = 6):
             S *= s
 ```
 
-`test_random_models` (`:99-116`) builds up to 20 candidates per seed until one runs offline with at least 2 output
-frames, then demands `err < 1e-4` from the oracle with `seed=seed`, so the random chunkings differ per seed too.
+`test_random_models` (`:99-116`) builds up to 20 candidates per seed until one runs offline with at least 2 output frames, then demands `err < 1e-4` from the oracle with `seed=seed`, so the random chunkings differ per seed too.
 
 ## 3. Worked example
 
 ### 3.1 The corpus by file
 
-Counted with `len(ZOO)` grouped by the module that defined each `build` (script in the scratchpad; the numbers are
-what the current tree registers):
+Counted with `len(ZOO)` grouped by the module that defined each `build` (script in the scratchpad; the numbers are what the current tree registers):
 
 ```
 len(ZOO) = 93
@@ -252,8 +231,7 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
 
-73 models are streamed, 20 must fail. `test_model_zoo.py` therefore yields 93 tests; with the 161 transposed-conv
-grid cases and everything else the suite has 381 tests:
+73 models are streamed, 20 must fail. `test_model_zoo.py` therefore yields 93 tests; with the 161 transposed-conv grid cases and everything else the suite has 381 tests:
 
 ```
 $ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
@@ -262,8 +240,7 @@ $ .venv/bin/python -m pytest -q -p no:logging -p no:warnings
 381 passed in 14.21s
 ```
 
-Per file (`pytest --collect-only -q`): analysis 15, axis 9, convtranspose 161, fuzz 24, model_zoo 93, pretrained
-3, receptive_field_reference 18, registry 10, report 4, rnn 15, smoke 2, sync 5, upsample 8, window 14.
+Per file (`pytest --collect-only -q`): analysis 15, axis 9, convtranspose 161, fuzz 24, model_zoo 93, pretrained 3, receptive_field_reference 18, registry 10, report 4, rnn 15, smoke 2, sync 5, upsample 8, window 14.
 
 ### 3.2 The instructive tests, replayed by hand
 
@@ -310,10 +287,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so
-`N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]`
-clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). The same script
-also shows the sync surplus of `c(x) + x` (`test_analysis.py:49`) and the oracle's chunking for `L = 70, H = 2`:
+Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). The same script also shows the sync surplus of `c(x) + x` (`test_analysis.py:49`) and the oracle's chunking for `L = 70, H = 2`:
 
 ```
 sync_surplus c[:9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]  x[:9] = [0, 1, 1, 1, 1, 1, 1, 1, 1]
@@ -321,19 +295,13 @@ hops = [1, 2, 3, 4, 23, 70]
 random chunking (seed 0): [6, 6, 0, 4, 8, 7, 6, 4, 7, 5, 3, 8, 1, 2, 1, 0, 2] sum = 70 | empty chunks: 2
 ```
 
-The identity branch `x` is one frame ahead of the conv branch as soon as one frame has arrived (`surplus = 1`
-from `T = 1` on), so the `add` gets a 1-frame delay line (`steady_frames == 1`, as the test asserts). And the
-seed-0 random chunking really contains two empty chunks.
+The identity branch `x` is one frame ahead of the conv branch as soon as one frame has arrived (`surplus = 1` from `T = 1` on), so the `add` gets a 1-frame delay line (`steady_frames == 1`, as the test asserts). And the seed-0 random chunking really contains two empty chunks.
 
 ### 3.3 How to add a model
 
-1. Pick the feature the corpus does not yet cover and write the module in the matching `model_zoo/*.py` (or a new
-   file imported at `model_zoo/__init__.py:66`). Use `Seq` when tests will need stable node names.
-2. Decorate it with `@register(name, example_input_factory, time_dim=..., tags={...})`. Add `batch_dim=None` for
-   unbatched inputs, `hops=[...]` if the default set would be slow, `length_step=P` if the model only accepts
-   `L0 + k·P`, and raise `ZooUnavailable` from `build()` if weights must be downloaded.
-3. Run the oracle on it directly before running the suite. Here is a new combination — a gated causal conv,
-   an `AvgPool1d(3, stride=3)` and a GRU — checked from a scratch file:
+1. Pick the feature the corpus does not yet cover and write the module in the matching `model_zoo/*.py` (or a new file imported at `model_zoo/__init__.py:66`). Use `Seq` when tests will need stable node names.
+2. Decorate it with `@register(name, example_input_factory, time_dim=..., tags={...})`. Add `batch_dim=None` for unbatched inputs, `hops=[...]` if the default set would be slow, `length_step=P` if the model only accepts `L0 + k·P`, and raise `ZooUnavailable` from `build()` if weights must be downloaded.
+3. Run the oracle on it directly before running the suite. Here is a new combination — a gated causal conv, an `AvgPool1d(3, stride=3)` and a GRU — checked from a scratch file:
 
 ```python
 import sys; sys.path.insert(0, "tests")
@@ -373,54 +341,33 @@ worst |stream - offline| = 2.98e-08
 states: [('pad', 'fifo', 0), ('f', 'fifo', 6), ('g', 'fifo', 6), ('pool', 'fifo', 0), ('gru', 'h', 0)]
 ```
 
-Sanity-check the numbers with ch10/ch11 before trusting them: the pool has `k = s = 3`, so `min_hop = 3` and the
-lookahead is `k − 1 = 2` (the causal conv contributes none); the two convs keep `pl = 6` frames of FIFO each; the
-`pad` and `pool` FIFOs are empty at steady state (`k_fwd = s`); the GRU carries `h`. The model passed all six
-hops and two random chunkings at `3e-8`.
+Sanity-check the numbers with ch10/ch11 before trusting them: the pool has `k = s = 3`, so `min_hop = 3` and the lookahead is `k − 1 = 2` (the causal conv contributes none); the two convs keep `pl = 6` frames of FIFO each; the `pad` and `pool` FIFOs are empty at steady state (`k_fwd = s`); the GRU carries `h`. The model passed all six hops and two random chunkings at `3e-8`.
 
-4. Registering it (`@register("gated_causal_pool_gru", randn(2, 3, 60), tags={"conv", "pool", "rnn", "causal"})`)
-   makes `tests/test_model_zoo.py` pick it up automatically — no test code to write. Run
-   `.venv/bin/python -m pytest -q -p no:logging -p no:warnings -k gated_causal` to see it alone. (The scratch
-   module above was **not** added to the repository; it is the recipe.)
+4. Registering it (`@register("gated_causal_pool_gru", randn(2, 3, 60), tags={"conv", "pool", "rnn", "causal"})`) makes `tests/test_model_zoo.py` pick it up automatically — no test code to write. Run `.venv/bin/python -m pytest -q -p no:logging -p no:warnings -k gated_causal` to see it alone. (The scratch module above was **not** added to the repository; it is the recipe.)
 
 ## 4. Exercises
 
-**E1.** `test_zoo_model_streams_exactly` passes `n_random=1 if entry.hops else 2`. Why fewer random chunkings when
-`hops` is given, and what does the oracle do with `hops=[32, 64]` for `resnet_v1_200`?
+**E1.** `test_zoo_model_streams_exactly` passes `n_random=1 if entry.hops else 2`. Why fewer random chunkings when `hops` is given, and what does the oracle do with `hops=[32, 64]` for `resnet_v1_200`?
 
 <details><summary>Answer</summary>
 
-`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random
-chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}`
-is skipped entirely (`conftest.py:19-20`), so `resnet_v1_200` is streamed at its minimal hop, at twice it, and
-once with random chunk sizes in `[0, 3·32 + 2]`.
+`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:19-20`), so `resnet_v1_200` is streamed at its minimal hop, at twice it, and once with random chunk sizes in `[0, 3·32 + 2]`.
 </details>
 
-**E2.** In `test_convtranspose.py:10-11` the grid filter is `op < s and op < d·(k−1)+1 or op == 0`. Which PyTorch
-rule does it encode, and why does the test still wrap the offline call in `try / except RuntimeError`?
+**E2.** In `test_convtranspose.py:10-11` the grid filter is `op < s and op < d·(k−1)+1 or op == 0`. Which PyTorch rule does it encode, and why does the test still wrap the offline call in `try / except RuntimeError`?
 
 <details><summary>Answer</summary>
 
-`output_padding` must be smaller than either the stride or the effective kernel (`d·(k−1)+1`) — PyTorch's own
-constraint for `ConvTranspose1d`; the filter leaves 159 configurations. The `try / except` is defensive: a
-combination whose output length `(L−1)s − 2p + k_eff + op` is non-positive would raise offline and be skipped as
-"invalid offline configuration" instead of failing. For the 23-frame input none of the 159 is skipped (checked
-by building each one); together with the two non-grid tests the file collects 161 tests.
+`output_padding` must be smaller than either the stride or the effective kernel (`d·(k−1)+1`) — PyTorch's own constraint for `ConvTranspose1d`; the filter leaves 159 configurations. The `try / except` is defensive: a combination whose output length `(L−1)s − 2p + k_eff + op` is non-positive would raise offline and be skipped as "invalid offline configuration" instead of failing. For the 23-frame input none of the 159 is skipped (checked by building each one); together with the two non-grid tests the file collects 161 tests.
 </details>
 
-**E3.** Replace the `AvgPool1d(3, stride=3)` in `GatedCausalPoolGRU` by `AvgPool1d(4, stride=3)` and predict
-`min_hop`, `lookahead` and the pool's steady FIFO frames before running.
+**E3.** Replace the `AvgPool1d(3, stride=3)` in `GatedCausalPoolGRU` by `AvgPool1d(4, stride=3)` and predict `min_hop`, `lookahead` and the pool's steady FIFO frames before running.
 
 <details><summary>Answer</summary>
 
-`min_hop` stays 3 (`S = 3`); lookahead becomes `k − 1 = 3` frames. The pool FIFO: with `k_fwd = 4`, `s = 3`,
-`pl = 0` the WINDOW rule of ch11 gives `N(T) = max(0, (T − 4)//3 + 1)` and `frames = T − 3·N`; at the steady
-points `T = 3m` this is `N = m − 1` and `frames = 3` (not `k − s = 1`, which is the value at `T = 3m + 1`).
-Running the variant prints `min_hop = 3 | lookahead = 3.0` and `('pool', 'fifo', 3)`; the convs are unchanged
-(`6` frames each).
+`min_hop` stays 3 (`S = 3`); lookahead becomes `k − 1 = 3` frames. The pool FIFO: with `k_fwd = 4`, `s = 3`, `pl = 0` the WINDOW rule of ch11 gives `N(T) = max(0, (T − 4)//3 + 1)` and `frames = T − 3·N`; at the steady points `T = 3m` this is `N = m − 1` and `frames = 3` (not `k − s = 1`, which is the value at `T = 3m + 1`). Running the variant prints `min_hop = 3 | lookahead = 3.0` and `('pool', 'fifo', 3)`; the convs are unchanged (`6` frames each).
 </details>
 
 ## Next
 
-[Chapter 16 — Case study: pre-trained Demucs dns48](ch16_case_study_demucs_dns48.md): the adapter pattern on a
-real 18.9 M-parameter model, `length_step`, and the reported latency, buffers and SNR.
+[Chapter 16 — Case study: pre-trained Demucs dns48](ch16_case_study_demucs_dns48.md): the adapter pattern on a real 18.9 M-parameter model, `length_step`, and the reported latency, buffers and SNR.

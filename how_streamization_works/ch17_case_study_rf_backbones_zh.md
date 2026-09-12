@@ -4,11 +4,9 @@
 
 ## 目標
 
-* 為第 3/10 章的 receptive-field 算術找一個 **外部參考**：`google-research/receptive_field`（同一篇 Distill
-  文章的官方實作）公布的表格。
+* 為第 3/10 章的 receptive-field 算術找一個 **外部參考**：`google-research/receptive_field`（同一篇 Distill 文章的官方實作）公布的表格。
 * 對照兩套詞彙（receptive field / effective stride / effective padding ↔ `rf = b − a + 1` / `S` / `−a`）。
-* 忠實重現兩種「SAME」padding 慣例 —— TF `padding='SAME'` 與 slim `conv2d_same` —— 並看到它們改變 effective
-  padding 但不改變 receptive field。
+* 忠實重現兩種「SAME」padding 慣例 —— TF `padding='SAME'` 與 slim `conv2d_same` —— 並看到它們改變 effective padding 但不改變 receptive field。
 * 把 `NCHW` 影像的 `H` 軸當「時間」，逐層手算 `alexnet_v2`。
 
 先備知識：第 3 章（Distill 式 1–10）、第 10 章（`_pass_rf` 規則）、第 15 章（zoo 註冊）。
@@ -17,16 +15,11 @@
 
 ### 1.1 為什麼影像 CNN 是串流 library 的有效測試
 
-Receptive-field 算術不在乎那個軸代表什麼。kernel `(kH, kW)`、stride `(sH, sW)` 的 2-d conv 沿 `H` 看就是
-`k = kH, s = sH` 的 window op —— 正是第 10 章 WINDOW 規則透過 `kernel_index`（第 9 章）處理的東西。參考表裡的
-backbone 在 `H` 與 `W` 上對稱，所以只分析 `H` 軸（`NCHW` 的 `time_dim=2`）就得到公布的數字。而因為它們註冊在
-zoo 裡，同一批模型也會被逐 row *串流*（`hops=[32, 64]`），這是對 builder 在深且有分支的 graph 上（ResNet-200
-有 66 個 bottleneck）很強的端到端檢查。
+Receptive-field 算術不在乎那個軸代表什麼。kernel `(kH, kW)`、stride `(sH, sW)` 的 2-d conv 沿 `H` 看就是 `k = kH, s = sH` 的 window op —— 正是第 10 章 WINDOW 規則透過 `kernel_index`（第 9 章）處理的東西。參考表裡的 backbone 在 `H` 與 `W` 上對稱，所以只分析 `H` 軸（`NCHW` 的 `time_dim=2`）就得到公布的數字。而因為它們註冊在 zoo 裡，同一批模型也會被逐 row *串流*（`hops=[32, 64]`），這是對 builder 在深且有分支的 graph 上（ResNet-200 有 66 個 bottleneck）很強的端到端檢查。
 
 ### 1.2 詞彙對照
 
-參考實作把輸出 `j` 描述成讀取輸入 `[j·S − padding, j·S − padding + rf − 1]`；本 repo 說的是 `[j·S + a, j·S + b]`。
-因此（README「Validation against google-research/receptive_field」、`rf_backbones.py:9-14`）：
+參考實作把輸出 `j` 描述成讀取輸入 `[j·S − padding, j·S − padding + rf − 1]`；本 repo 說的是 `[j·S + a, j·S + b]`。因此（README「Validation against google-research/receptive_field」、`rf_backbones.py:9-14`）：
 
 | 參考實作 | streamization | `Report` 屬性 |
 |---|---|---|
@@ -40,24 +33,18 @@ zoo 裡，同一批模型也會被逐 row *串流*（`hops=[32, 64]`），這是
 
 兩種慣例都讓輸出長度為 `ceil(L / s)`，但 padding 的拆法不同，而*左側*那部分決定 `a`（第 3 章：`a' = a − pl·S`）：
 
-* **TF `padding='SAME'`**（alexnet、vgg、mobilenet）：`pad_total = max(k − s, 0)`、`pad_left = pad_total // 2`。
-  3×3 stride-2 的層 `pad_total = 1` → `(pad_left, pad_right) = (0, 1)`。
-* **slim `resnet_utils.conv2d_same`**（resnet_v1）：`pad_total = k − 1`，*與 stride 無關*，`pad_beg = pad_total // 2`，
-  然後做 VALID conv。同樣的 3×3 stride-2 層得到 `(1, 1)`；7×7 stride-2 的 stem 得到 `(3, 3)`。
+* **TF `padding='SAME'`**（alexnet、vgg、mobilenet）：`pad_total = max(k − s, 0)`、`pad_left = pad_total // 2`。3×3 stride-2 的層 `pad_total = 1` → `(pad_left, pad_right) = (0, 1)`。
+* **slim `resnet_utils.conv2d_same`**（resnet_v1）：`pad_total = k − 1`，*與 stride 無關*，`pad_beg = pad_total // 2`，然後做 VALID conv。同樣的 3×3 stride-2 層得到 `(1, 1)`；7×7 stride-2 的 stem 得到 `(3, 3)`。
 
-Receptive field 只依賴 `k, s, d`（Distill 式 2），所以兩者 `rf` 相同；effective padding `−a = Σ pl·S` 不同。
-`slim.max_pool2d` 預設 `VALID` —— 完全不 padding。
+Receptive field 只依賴 `k, s, d`（Distill 式 2），所以兩者 `rf` 相同；effective padding `−a = Σ pl·S` 不同。`slim.max_pool2d` 預設 `VALID` —— 完全不 padding。
 
 ### 1.4 移植必須做對的細節
 
 slim graph 有三個細節會影響數字，也很容易弄錯：
 
 1. `resnet_v1` 的 block stride 落在每個 block 的 **最後一個** unit（`block_stride if i == n − 1 else 1`）。
-2. slim 的 `subsample()` 是 `max_pool2d([1, 1], stride)`：`k = 1` 帶 stride、無 padding 的視窗。用 strided slice
-   `x[:, :, ::2]` 會被 registry 拒絕（第 18 章），而 `MaxPool2d(1, stride)` 本來就是同一個視窗
-   （`rf_backbones.py:200-203`）。
-3. Channel 寬度不影響 `rf / S / a`，所以每個模型都以 `1/WIDTH_DIV = 1/16` 的寬度建構（`_w`），讓 `test_model_zoo`
-   跑得快。
+2. slim 的 `subsample()` 是 `max_pool2d([1, 1], stride)`：`k = 1` 帶 stride、無 padding 的視窗。用 strided slice `x[:, :, ::2]` 會被 registry 拒絕（第 18 章），而 `MaxPool2d(1, stride)` 本來就是同一個視窗（`rf_backbones.py:200-203`）。
+3. Channel 寬度不影響 `rf / S / a`，所以每個模型都以 `1/WIDTH_DIV = 1/16` 的寬度建構（`_w`），讓 `test_model_zoo` 跑得快。
 
 ## 2. 程式碼在哪裡
 
@@ -101,8 +88,7 @@ class Conv2dSame(nn.Module):
         self.conv = nn.Conv2d(ci, co, k, stride=stride, bias=not bn)
 ```
 
-兩個 module 都明確呼叫 `F.pad` 再做 VALID conv，所以 trace 出來的 graph 裡每個 conv 前面都有一個 `pad` WINDOW
-node（`k = 1, s = 1, pl, pr`）—— 這就是 `resnet_v1_50` 的報表裡 `pad_i` 與 `_i_conv` 列交錯出現的原因。
+兩個 module 都明確呼叫 `F.pad` 再做 VALID conv，所以 trace 出來的 graph 裡每個 conv 前面都有一個 `pad` WINDOW node（`k = 1, s = 1, pl, pr`）—— 這就是 `resnet_v1_50` 的報表裡 `pad_i` 與 `_i_conv` 列交錯出現的原因。
 
 Bottleneck 與 shortcut 的選擇：
 
@@ -182,8 +168,7 @@ rows = (x.grad.abs().sum(dim=(0, 1, 3)) > 0).nonzero().flatten().tolist()
 assert (min(rows), max(rows)) == (j * S + a, j * S + b)
 ```
 
-最後一個是整個套件裡最強的敘述：對 `resnet_v1_50`，autograd 找到的中間輸出 row 所依賴的輸入 row *恰好*是
-`[j·S + a, j·S + b]` —— 不是 superset，因為所有路徑都是整數 stride。
+最後一個是整個套件裡最強的敘述：對 `resnet_v1_50`，autograd 找到的中間輸出 row 所依賴的輸入 row *恰好*是 `[j·S + a, j·S + b]` —— 不是 superset，因為所有路徑都是整數 stride。
 
 ## 3. 手算範例
 
@@ -206,15 +191,11 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 8/8 models match the reference table; worst streaming error vs the offline model: 6.7e-08
 ```
 
-"stream err" 是沿 `H` 以 hop `[32, 64]` 跑 `verify_equivalence` —— 影像一次餵 32 個 row，串流出的 feature map
-與 offline 相等。（mobilenet 的 `1e-19` 誤差來自 1/16 寬度、預設權重的 BatchNorm 產生極小的 activation；比較仍是
-`allclose`。）
+"stream err" 是沿 `H` 以 hop `[32, 64]` 跑 `verify_equivalence` —— 影像一次餵 32 個 row，串流出的 feature map 與 offline 相等。（mobilenet 的 `1e-19` 誤差來自 1/16 寬度、預設權重的 BatchNorm 產生極小的 activation；比較仍是 `allclose`。）
 
 ### 3.2 手算 `alexnet_v2`
 
-移植的定義（`rf_backbones.py:128-140`）：`Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)` →
-`MaxPool(3, s2)` → 三個 `SameConv2d(3)` → `MaxPool(3, s2)`。每個 `SameConv2d` trace 成一個 `pad` node 加一個 VALID
-conv。從 placeholder `(S, a, b) = (1, 0, 0)` 起套第 10 章的 WINDOW 規則 `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S`：
+移植的定義（`rf_backbones.py:128-140`）：`Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)` → `MaxPool(3, s2)` → 三個 `SameConv2d(3)` → `MaxPool(3, s2)`。每個 `SameConv2d` trace 成一個 `pad` node 加一個 VALID conv。從 placeholder `(S, a, b) = (1, 0, 0)` 起套第 10 章的 WINDOW 規則 `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S`：
 
 | node | op | `S` | `a` | `b` | `rf` |
 |---|---|---|---|---|---|
@@ -229,8 +210,7 @@ conv。從 placeholder `(S, a, b) = (1, 0, 0)` 起套第 10 章的 WINDOW 規則
 | `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 後印出 `by_name("alexnet_v2")`
-逐 node 的 `S, a, b` 驗證（scratchpad 腳本；`pad` 列是 `k = 1` 的視窗）：
+`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 後印出 `by_name("alexnet_v2")` 逐 node 的 `S, a, b` 驗證（scratchpad 腳本；`pad` 列是 `k = 1` 的視窗）：
 
 ```
 node           kind         k  s  pl  pr   S     a     b   rf
@@ -255,8 +235,7 @@ _8             window       3  2   0   0  32   -64   130  195
 summary: 195 32 64
 ```
 
-注意 `pad` node 會*降低* `b`（它把錨點往後移 `pl` 幀但不加寬視窗），接下來的 VALID conv 再把它抬高 `(k − 1)·S`；
-兩者合起來就是第 3 章的「帶 padding 的 conv」。
+注意 `pad` node 會*降低* `b`（它把錨點往後移 `pl` 幀但不加寬視窗），接下來的 VALID conv 再把它抬高 `(k − 1)·S`；兩者合起來就是第 3 章的「帶 padding 的 conv」。
 
 ### 3.3 兩層小模型上的 TF SAME 與 `conv2d_same`
 
@@ -278,10 +257,7 @@ TF SAME      first layer pad (l,r,t,b) = (0, 1, 0, 1)  ->  rf=7  S=2  eff.paddin
 conv2d_same  first layer pad (l,r,t,b) = (1, 1, 1, 1)  ->  rf=7  S=2  eff.padding(-a)=3  b=3
 ```
 
-手算 —— TF SAME：第 1 層 `pl = 0`：`a = 0, b = 2, S = 2`；第 2 層 `pl = 1`：`a = −2, b = 2 + 1·2 = 4`。
-`conv2d_same`：第 1 層 `pl = 1`：`a = −1, b = 1`；第 2 層：`a = −3, b = 3`。同樣 `rf = 7`、`S = 2`，effective padding
-2 對 3，而 —— 串流上的後果 —— lookahead 4 對 3：TF 慣例把視窗往未來推了一個 row。這就是 `alexnet_v2` 的 64 與
-`k − 1` 慣例會給出的數字之間的全部差別。
+手算 —— TF SAME：第 1 層 `pl = 0`：`a = 0, b = 2, S = 2`；第 2 層 `pl = 1`：`a = −2, b = 2 + 1·2 = 4`。`conv2d_same`：第 1 層 `pl = 1`：`a = −1, b = 1`；第 2 層：`a = −3, b = 3`。同樣 `rf = 7`、`S = 2`，effective padding 2 對 3，而 —— 串流上的後果 —— lookahead 4 對 3：TF 慣例把視窗往未來推了一個 row。這就是 `alexnet_v2` 的 64 與 `k − 1` 慣例會給出的數字之間的全部差別。
 
 ### 3.4 讀 `resnet_v1_50` 的列
 
@@ -295,42 +271,31 @@ _4_conv2_conv     window    3 2 0  0  8  1/8  -15  19  35  19  ...      # the bl
 add_2             sync      - - -  -  8  1/8  -15  19  35  19  ...      # residual merge: a = min, b = max
 ```
 
-以及摘要 `min hop = 32 frames ... receptive field = 483 input frames; lookahead = 243`（第 266 行）——
-`243 = −239 + 483 − 1`，即第二個測試 assert 的 `b = −pad + rf − 1`。
+以及摘要 `min hop = 32 frames ... receptive field = 483 input frames; lookahead = 243`（第 266 行）—— `243 = −239 + 483 − 1`，即第二個測試 assert 的 `b = −pad + rf − 1`。
 
 ## 4. 練習
 
-**E1.** `vgg_16` 是五個 stage 的 `SameConv2d(3)`（各 2、2、3、3、3 個），每個 stage 後接 `MaxPool2d(2, 2)`。
-用閉式解算它的 `rf`、`S` 與 effective padding，對照 `(212, 32, 90)`。
+**E1.** `vgg_16` 是五個 stage 的 `SameConv2d(3)`（各 2、2、3、3、3 個），每個 stage 後接 `MaxPool2d(2, 2)`。用閉式解算它的 `rf`、`S` 與 effective padding，對照 `(212, 32, 90)`。
 
 <details><summary>參考解答</summary>
 
-每個 3×3 stride-1 SAME conv 有 `pl = 1`；每個 pool 是 `k = s = 2, pl = 0`。`S` 在每個 pool 後加倍（五個 stage
-期間為 1、2、4、8、16）：`rf − 1 = Σ (k − 1)·S = 2·(2·1 + 2·2 + 3·4 + 3·8 + 3·16) + 1·(1 + 2 + 4 + 8 + 16) = 2·90 + 31 = 211`
-→ `rf = 212`；`S = 32`；`−a = Σ pl·S = 2·1 + 2·2 + 3·4 + 3·8 + 3·16 = 90`。
+每個 3×3 stride-1 SAME conv 有 `pl = 1`；每個 pool 是 `k = s = 2, pl = 0`。`S` 在每個 pool 後加倍（五個 stage 期間為 1、2、4、8、16）：`rf − 1 = Σ (k − 1)·S = 2·(2·1 + 2·2 + 3·4 + 3·8 + 3·16) + 1·(1 + 2 + 4 + 8 + 16) = 2·90 + 31 = 211` → `rf = 212`；`S = 32`；`−a = Σ pl·S = 2·1 + 2·2 + 3·4 + 3·8 + 3·16 = 90`。
 </details>
 
 **E2.** 為什麼 `EXAMPLE_INPUT` 裡 `W` 選成 32 的倍數，而 `H`（「時間」軸）只需要夠大？
 
 <details><summary>參考解答</summary>
 
-`same_pad` 推導的是「長度為 stride 倍數」時的 TF SAME padding（`rf_backbones.py:52-53`）；沿 `W` 移植版套用的是
-這個固定 padding，所以 `W` 在每個 stage 都必須滿足假設（總 stride 32 對應 `96 = 3·32`、`32`、`8`）。沿 `H` 的
-padding 也是固定的，但分析只需要模型能在 `H` 與 `2H` 跑（第 8 章）—— 任何大約 `H ≥ rf` 的值都行，而串流測試
-一次餵 32 個 row。
+`same_pad` 推導的是「長度為 stride 倍數」時的 TF SAME padding（`rf_backbones.py:52-53`）；沿 `W` 移植版套用的是這個固定 padding，所以 `W` 在每個 stage 都必須滿足假設（總 stride 32 對應 `96 = 3·32`、`32`、`8`）。沿 `H` 的 padding 也是固定的，但分析只需要模型能在 `H` 與 `2H` 跑（第 8 章）—— 任何大約 `H ≥ rf` 的值都行，而串流測試一次餵 32 個 row。
 </details>
 
-**E3.** 在 `Bottleneck` 的暫存副本裡把 shortcut `nn.MaxPool2d(1, stride=stride)` 換成 `x[:, :, ::stride, ::stride]`。
-`streamize` 會說什麼？參考數字會變嗎？
+**E3.** 在 `Bottleneck` 的暫存副本裡把 shortcut `nn.MaxPool2d(1, stride=stride)` 換成 `x[:, :, ::stride, ::stride]`。`streamize` 會說什麼？參考數字會變嗎？
 
 <details><summary>參考解答</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry.py:565-566`，
-第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的
-`MaxPool2d(1, stride)` 的原因。
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry.py:565-566`，第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的 `MaxPool2d(1, stride)` 的原因。
 </details>
 
 ## 下一章
 
-[第 18 章 — 限制、roadmap 與擴充方式](ch18_limitations_roadmap_and_extending_zh.md)：為什麼每個被拒絕的 op 會破壞
-串流、roadmap 各項需要什麼，以及如何新增 handler 或 `Kind`。
+[第 18 章 — 限制、roadmap 與擴充方式](ch18_limitations_roadmap_and_extending_zh.md)：為什麼每個被拒絕的 op 會破壞串流、roadmap 各項需要什麼，以及如何新增 handler 或 `Kind`。

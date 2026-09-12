@@ -2,10 +2,7 @@
 
 [← Table of contents](table_of_content.md) · 中文版：[appendix_b_glossary_zh.md](appendix_b_glossary_zh.md) · Next: [Table of contents](table_of_content.md)
 
-Every term of the course, alphabetically (symbols are sorted by their letter: `a`/`b` under A, `S` under S,
-`tau` under T). Definitions use the notation of the chapters and of [Appendix A](appendix_a_formula_cheatsheet.md);
-the last column links to the chapter that explains the term. Source locations are `file:line` in
-`streamization/` unless another directory is given.
+Every term of the course, alphabetically (symbols are sorted by their letter: `a`/`b` under A, `S` under S, `tau` under T). Definitions use the notation of the chapters and of [Appendix A](appendix_a_formula_cheatsheet.md); the last column links to the chapter that explains the term. Source locations are `file:line` in `streamization/` unless another directory is given.
 
 ## B.1 Reading the report: column index
 
@@ -183,5 +180,4 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 ## Next
 
-[← Table of contents](table_of_content.md) — the end of the course. For the formulas behind these terms see
-[Appendix A](appendix_a_formula_cheatsheet.md).
+[← Table of contents](table_of_content.md) — the end of the course. For the formulas behind these terms see [Appendix A](appendix_a_formula_cheatsheet.md).

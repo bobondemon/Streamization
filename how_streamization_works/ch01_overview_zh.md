@@ -14,8 +14,7 @@
 
 ### 1.1 Offline 與 streaming
 
-**Offline** 序列模型一次看到整條序列：`y = model(x)`，`x` 例如是 `(B, C, T)`。**Streaming** 模型則是分段
-（chunk）收到序列，每收一段就要輸出「已經可以確定」的那部分 `y`，並在呼叫之間攜帶一些 **state**。
+**Offline** 序列模型一次看到整條序列：`y = model(x)`，`x` 例如是 `(B, C, T)`。**Streaming** 模型則是分段（chunk）收到序列，每收一段就要輸出「已經可以確定」的那部分 `y`，並在呼叫之間攜帶一些 **state**。
 
 本 repo 把前者「自動且精確地」轉成後者：不論 `x` 怎麼切塊，
 
@@ -27,17 +26,14 @@ torch.cat([y_1, ..., y_n, y_tail], time)  ==  model(x)      （allclose，rtol=1
 
 ### 1.2 為什麼「天真做法」會錯
 
-以兩層 kernel 3、`padding=1` 的卷積為例。若直接把 offline 模型套在每 3 幀的 chunk 上再串起來，每個 chunk 邊界
-都會被補零，而 offline 模型從來沒有這樣做：
+以兩層 kernel 3、`padding=1` 的卷積為例。若直接把 offline 模型套在每 3 幀的 chunk 上再串起來，每個 chunk 邊界都會被補零，而 offline 模型從來沒有這樣做：
 
 ```python
 naive = torch.cat([m(x[..., i:i+3]) for i in range(0, 12, 3)], -1)
 (naive - m(x)).abs().max()          # 0.2009...  → 錯了
 ```
 
-每個邊界都壞掉兩件事：這一層看不到前一個 chunk 的最後幾幀（**context，上下文**），也看不到下一個 chunk 的前幾幀
-（**lookahead，前瞻**）。修法正是這個 library 幫你建的東西：每個有視窗的層都保留一小段過去輸入幀的 FIFO，並且
-只吐出「已經完全確定」的輸出幀；需要未來輸入的幀先扣住，等下一次呼叫，或等串流結束時的 `flush()`。
+每個邊界都壞掉兩件事：這一層看不到前一個 chunk 的最後幾幀（**context，上下文**），也看不到下一個 chunk 的前幾幀（**lookahead，前瞻**）。修法正是這個 library 幫你建的東西：每個有視窗的層都保留一小段過去輸入幀的 FIFO，並且只吐出「已經完全確定」的輸出幀；需要未來輸入的幀先扣住，等下一次呼叫，或等串流結束時的 `flush()`。
 
 ### 1.3 十行 API
 
@@ -139,8 +135,7 @@ def flush(self, last=None):
 .venv/bin/python examples/crnn.py
 ```
 
-模型（`examples/crnn.py:17-31`）是 Conv1d(k5, s2, p2) → ReLU → Conv1d(k3, p1) → ReLU → residual add →
-MaxPool1d(2) → GRU → Linear。輸出（`examples/output/crnn/report.txt`）開頭是每個 node 一列的表格：
+模型（`examples/crnn.py:17-31`）是 Conv1d(k5, s2, p2) → ReLU → Conv1d(k3, p1) → ReLU → residual add → MaxPool1d(2) → GRU → Linear。輸出（`examples/output/crnn/report.txt`）開頭是每個 node 一列的表格：
 
 ```
 node      kind      k s pl pr S rate a    b rf  lookahead in/call out/call state_frames keeping_bytes live_bytes
@@ -170,15 +165,13 @@ working buffer = 576 bytes (peak at node 'c2__stream')
 * `in/call=4, out/call=2` — 以最小 hop（每次 4 個輸入幀）呼叫時，這個 node 吃 4 幀、吐 2 幀。
 * `state_frames=4, keeping_bytes=16` — 它的 FIFO 在 steady state 保存 4 幀的 `(1, 1, T)` 輸入。
 
-摘要行的意思：請以 **4** 幀的倍數餵網路（MaxPool 把 conv 的減半再減半）；輸出是 1/4 的幀率；GRU 讓 receptive
-field 往過去方向 **無限**；整個網路要先看到 **6** 個未來輸入幀才能吐出第一個輸出幀。接著腳本逐 chunk 串流並印出
+摘要行的意思：請以 **4** 幀的倍數餵網路（MaxPool 把 conv 的減半再減半）；輸出是 1/4 的幀率；GRU 讓 receptive field 往過去方向 **無限**；整個網路要先看到 **6** 個未來輸入幀才能吐出第一個輸出幀。接著腳本逐 chunk 串流並印出
 
 ```
 hop = 4 frames; per-call output frames: [0, 1, 1, 1, 1, 1, 1, 1] ... ; max |stream - offline| = 5.96e-08
 ```
 
-第一次呼叫吐 **0** 幀（lookahead 6 > 只餵了 4 幀），之後每次吐 1 幀（4 個輸入幀 / `S_out = 4`），而串流結果與
-offline 相等到浮點精度。
+第一次呼叫吐 **0** 幀（lookahead 6 > 只餵了 4 幀），之後每次吐 1 幀（4 個輸入幀 / `S_out = 4`），而串流結果與 offline 相等到浮點精度。
 
 ### 一個更小、可以玩的模型
 
@@ -196,8 +189,7 @@ print([o.shape[-1] for o in outs], tail.shape[-1])                       # [1, 3
 print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6))   # True
 ```
 
-兩層 `padding=1` 的 conv 各有 1 幀 lookahead，合計 2：第一個 3 幀的呼叫只能吐 1 幀，最後 2 幀要等 `flush()`，
-它會依序注入每一層的 right zero padding。
+兩層 `padding=1` 的 conv 各有 1 幀 lookahead，合計 2：第一個 3 幀的呼叫只能吐 1 幀，最後 2 幀要等 `flush()`，它會依序注入每一層的 right zero padding。
 
 ## 4. 練習
 
@@ -205,27 +197,21 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 
 <details><summary>參考解答</summary>
 
-`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。
-`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:338-343`。）
+`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:338-343`。）
 </details>
 
-**E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。
-先預測每次呼叫吐幾幀，再驗證。
+**E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。先預測每次呼叫吐幾幀，再驗證。
 
 <details><summary>參考解答</summary>
 
-lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：
-`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的
-（測試套件刻意會餵空 chunk，`tests/conftest.py:23-29`）。
+lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的（測試套件刻意會餵空 chunk，`tests/conftest.py:23-29`）。
 </details>
 
-**E3.** 把 `examples/crnn.py` 的 `MaxPool1d(2)` 改成 `MaxPool1d(3)`（改在暫存副本上）再跑一次。`min hop`
-變成多少？為什麼？
+**E3.** 把 `examples/crnn.py` 的 `MaxPool1d(2)` 改成 `MaxPool1d(3)`（改在暫存副本上）再跑一次。`min hop` 變成多少？為什麼？
 
 <details><summary>參考解答</summary>
 
-`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的
-`lcm`（`analysis.py:305-310`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
+`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的 `lcm`（`analysis.py:305-310`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
 </details>
 
 **E4.** 跑完整測試套件與 receptive-field 範例：
@@ -239,8 +225,7 @@ lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累�
 
 <details><summary>參考解答</summary>
 
-`tests/test_model_zoo.py`（27 行）呼叫 `tests/conftest.py:11` 的 `assert_streams_equal`，它對每個模型試
-`{1, H, 2H, H+1, L//3, L}` 這些 hop，外加兩組隨機切塊（含 0 長度 chunk）。第 15 章。
+`tests/test_model_zoo.py`（27 行）呼叫 `tests/conftest.py:11` 的 `assert_streams_equal`，它對每個模型試 `{1, H, 2H, H+1, L//3, L}` 這些 hop，外加兩組隨機切塊（含 0 長度 chunk）。第 15 章。
 </details>
 
 ## 下一章

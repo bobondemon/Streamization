@@ -4,13 +4,10 @@
 
 ## 目標
 
-* 在真實模型上看 **adapter（轉接器）模式**：研究用 `forward()` 裡哪些部分是 utterance-level 的黏合碼（glue），
-  以及每一種要怎麼搬出去或改寫，讓可串流的核心留下來。
-* 理解 sinc 重取樣的改寫 —— 為什麼 zero-stuffing + interpolation *就是* 一個固定 kernel 的 stride-2
-  `ConvTranspose1d`，而 decimation 是 stride-2 的 `Conv1d`。
+* 在真實模型上看 **adapter（轉接器）模式**：研究用 `forward()` 裡哪些部分是 utterance-level 的黏合碼（glue），以及每一種要怎麼搬出去或改寫，讓可串流的核心留下來。
+* 理解 sinc 重取樣的改寫 —— 為什麼 zero-stuffing + interpolation *就是* 一個固定 kernel 的 stride-2 `ConvTranspose1d`，而 decimation 是 stride-2 的 `Conv1d`。
 * 知道 `length_step` 對「只接受 `L0 + k·P` 長度」的模型做了什麼。
-* 讀懂報表數字（min hop 16 ms、lookahead 47.7 ms、keeping 187 KiB、working 701 KiB、SNR 109 dB），
-  並理解為什麼作者手寫的 streamer 對同一個 offline 模型只有 7.7 dB。
+* 讀懂報表數字（min hop 16 ms、lookahead 47.7 ms、keeping 187 KiB、working 701 KiB、SNR 109 dB），並理解為什麼作者手寫的 streamer 對同一個 offline 模型只有 7.7 dB。
 
 先備知識：第 5 章（分數 rate、`min_hop`）、第 8 章（`length_step`）、第 10–11 章（CONVT / WINDOW 規則、delay line）、第 15 章。
 
@@ -18,8 +15,7 @@
 
 ### 1.1 Adapter：把可串流的核心從 utterance-level 黏合碼分離出來
 
-`streamize()` 接受任何 `nn.Module`，但研究用的 `forward()` 幾乎總是把可串流的網路包在需要*整段* utterance 的程式碼裡。
-README「Streamizing your own backbone」列出四種黏合碼與對應的修法：
+`streamize()` 接受任何 `nn.Module`，但研究用的 `forward()` 幾乎總是把可串流的網路包在需要*整段* utterance 的程式碼裡。README「Streamizing your own backbone」列出四種黏合碼與對應的修法：
 
 | 原始 `forward` 裡的黏合碼 | 為什麼無法串流 | 修法 |
 |---|---|---|
@@ -28,44 +24,28 @@ README「Streamizing your own backbone」列出四種黏合碼與對應的修法
 | 用 `stack` / strided view 寫的重取樣 | `x[..., ::2]` 這類 strided 時間切片被拒絕 | 改寫成等價的固定 kernel `ConvTranspose1d` / `Conv1d` |
 | `skip[..., :x.shape[-1]]` 動態切片 | 動態時間邊界 | 長度合法後直接 `x + skip` |
 
-Demucs dns48 四種都有。`DemucsStreamable` 把 pre-trained 的 encoder、LSTM、decoder module *原封不動*留著
-（是引用，不是複製），把 `upsample2` / `downsample2` 換成固定 kernel 的 conv module，並把 `normalise()` 提供給
-呼叫端當 helper。在 valid length 上，adapter 與原始 `Demucs.forward` 相等到 `1e-4`（`tests/test_pretrained_demucs_dns48.py:28`）。
+Demucs dns48 四種都有。`DemucsStreamable` 把 pre-trained 的 encoder、LSTM、decoder module *原封不動*留著（是引用，不是複製），把 `upsample2` / `downsample2` 換成固定 kernel 的 conv module，並把 `normalise()` 提供給呼叫端當 helper。在 valid length 上，adapter 與原始 `Demucs.forward` 相等到 `1e-4`（`tests/test_pretrained_demucs_dns48.py:28`）。
 
 ### 1.2 把 sinc 重取樣寫成（transposed）convolution
 
-`denoiser.resample.upsample2` 把訊號內插 2 倍：偶數輸出樣本是原始樣本，奇數樣本是鄰居的 windowed-sinc 內插
-（每側 `zeros = 56` 個 tap，112-tap 的 kernel `w`）。Zero-stuffing 再接 FIR 正好就是 **stride 2 的 transposed
-convolution**：輸出 `y[n]` 收到 `x[i]·wt[n − 2i + p]`。取 kernel 長度 `K = 4·zeros − 1 = 223`、padding `p = 111`，並令
+`denoiser.resample.upsample2` 把訊號內插 2 倍：偶數輸出樣本是原始樣本，奇數樣本是鄰居的 windowed-sinc 內插（每側 `zeros = 56` 個 tap，112-tap 的 kernel `w`）。Zero-stuffing 再接 FIR 正好就是 **stride 2 的 transposed convolution**：輸出 `y[n]` 收到 `x[i]·wt[n − 2i + p]`。取 kernel 長度 `K = 4·zeros − 1 = 223`、padding `p = 111`，並令
 
 * `wt[111] = 1.0` —— 偶數輸出 `y[2i]` 唯一碰到的非零 tap 是中心，所以 `y[2i] = x[i]`；
 * `wt[222 − 2k] = w[k]` —— 偶數 kernel tap 放反轉的 sinc；奇數輸出 `y[2i+1]` 只會碰到這些。
 
-`output_padding = 1` 讓輸出長度恰好是 `2L`。`downsample2` 是鏡像：同樣 `K = 223`、`p = 111` 的 stride-2 `Conv1d`，
-中心 tap `0.5`、偶數 tap `0.5·w` —— 「偶數樣本加上 sinc 濾波後的奇數樣本，乘 0.5」。兩者都與 `denoiser` 原版
-驗證到 `~1e-6`。
+`output_padding = 1` 讓輸出長度恰好是 `2L`。`downsample2` 是鏡像：同樣 `K = 223`、`p = 111` 的 stride-2 `Conv1d`，中心 tap `0.5`、偶數 tap `0.5·w` —— 「偶數樣本加上 sinc 濾波後的奇數樣本，乘 0.5」。兩者都與 `denoiser` 原版驗證到 `~1e-6`。
 
-一旦變成 convolution，第 10 章的分析就適用：upsampler 是 `k_eff = 223, s = 2, p = 111` 的 CONVT，所以 `S' = S/2`、
-`a' = a + (111 − 223 + 1)/2·S = a − 111/2·S`、`b' = b + 111/2·S` —— 一個 ±55.5 個輸入樣本的對稱視窗。這個對稱
-sinc 是整個模型 **唯一** 的 lookahead 來源；因果的 encoder / decoder conv 沒有 padding，LSTM 是單向的。
+一旦變成 convolution，第 10 章的分析就適用：upsampler 是 `k_eff = 223, s = 2, p = 111` 的 CONVT，所以 `S' = S/2`、`a' = a + (111 − 223 + 1)/2·S = a − 111/2·S`、`b' = b + 111/2·S` —— 一個 ±55.5 個輸入樣本的對稱視窗。這個對稱 sinc 是整個模型 **唯一** 的 lookahead 來源；因果的 encoder / decoder conv 沒有 padding，LSTM 是單向的。
 
 ### 1.3 Valid length 與 `length_step`
 
-Encoder 的五層無 padding `Conv1d(k=8, s=4)` 只有在（4 倍上取樣後的）長度符合 `85 + 256k` 時才會剛好吃完輸入；
-原始 `forward` 先 pad 到 `valid_length(L)` 再把輸出 trim 回去。Adapter 把兩者都刪了，所以必須在 valid length
-`L = 85 + 256·k` 下*呼叫*（`valid_length(80000) = 80213`、`valid_length(800) = 853`）。
+Encoder 的五層無 padding `Conv1d(k=8, s=4)` 只有在（4 倍上取樣後的）長度符合 `85 + 256k` 時才會剛好吃完輸入；原始 `forward` 先 pad 到 `valid_length(L)` 再把輸出 trim 回去。Adapter 把兩者都刪了，所以必須在 valid length `L = 85 + 256·k` 下*呼叫*（`valid_length(80000) = 80213`、`valid_length(800) = 853`）。
 
-這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，
-在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:136` 會嘗試一串步長：有給 `length_step` 就用它，
-否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
+這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:136` 會嘗試一串步長：有給 `length_step` 就用它，否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
 
 ### 1.4 Offline 模型的 lookahead 對 latency 的意義
 
-Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：輸出樣本 `j` 依賴輸入直到 `j + 763.25`。
-任何精確的 streamer 都必須等 763 個未來樣本（16 kHz 下 47.7 ms）；以最小 hop 256 樣本計，演算法 latency 是
-`lookahead + hop = 63.7 ms`。作者的 `DemucsStreamer` 報 41.3 ms 總延遲 —— 它*不是*精確的：它把 sinc 的 lookahead
-截到 64 個樣本，並用 std 的 running 估計而不是 utterance std 做正規化，這就是它對 offline 模型只有 7.7 dB SNR、
-而 streamize 後的 adapter 有 109 dB 的原因。
+Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：輸出樣本 `j` 依賴輸入直到 `j + 763.25`。任何精確的 streamer 都必須等 763 個未來樣本（16 kHz 下 47.7 ms）；以最小 hop 256 樣本計，演算法 latency 是 `lookahead + hop = 63.7 ms`。作者的 `DemucsStreamer` 報 41.3 ms 總延遲 —— 它*不是*精確的：它把 sinc 的 lookahead 截到 64 個樣本，並用 std 的 running 估計而不是 utterance std 做正規化，這就是它對 offline 模型只有 7.7 dB SNR、而 streamize 後的 adapter 有 109 dB 的原因。
 
 ## 2. 程式碼在哪裡
 
@@ -177,8 +157,7 @@ if length_step is None and d != L:
 
 ### 3.1 單獨檢查重取樣器
 
-這個 `.venv` 裝了 `denoiser`，權重與音檔也已快取，所以各個零件可以直接跑（scratchpad 腳本；範例腳本本身**沒有**重跑，
-以免動到 `examples/output/demucs_dns48/report.txt`）：
+這個 `.venv` 裝了 `denoiser`，權重與音檔也已快取，所以各個零件可以直接跑（scratchpad 腳本；範例腳本本身**沒有**重跑，以免動到 `examples/output/demucs_dns48/report.txt`）：
 
 ```python
 from model_zoo.pretrained_demucs import valid_length, _sinc_kernel, SincUpsample2, SincDownsample2
@@ -207,8 +186,7 @@ SincUpsample2 alone: S = 1/2 a = -111/2 b = 111/2 rf = 112.0 min_hop = 1
 SincDownsample2 alone: S = 2 a = -111 b = 111 rf = 223.0 min_hop = 2
 ```
 
-這組 `S, a, b` 是第 10 章的 CONVT 規則以 `k_eff = 223, s = 2, p = 111` 套在 placeholder（`S = 1, a = b = 0`）上：
-`S' = 1/2`、`a' = (111 − 223 + 1)/2 = −111/2`、`b' = 111/2`。
+這組 `S, a, b` 是第 10 章的 CONVT 規則以 `k_eff = 223, s = 2, p = 111` 套在 placeholder（`S = 1, a = b = 0`）上：`S' = 1/2`、`a' = (111 − 223 + 1)/2 = −111/2`、`b' = 111/2`。
 
 ### 3.2 讀存檔的報表
 
@@ -231,10 +209,8 @@ down_1_conv  window    223 2 111 111 1   1     -inf   3053/4 inf    763.25    51
 用第 10 章的規則沿著 graph 追 `b`（lookahead）：
 
 * `up_1_conv`：`S = 1/2` 上的 CONVT：`b = 111/2 + 111/2·(1/2) = 333/4`；`S = 1/4`。
-* `encoder_0_0`：`S = 1/4` 上的 WINDOW `k = 8, s = 4, pl = 0`：`b = 333/4 + 7·(1/4) = 85`；`S = 1`。
-  之後每層 encoder 加 `7·S`：`85 + 7 = 92`、`92 + 28 = 120`、`120 + 112 = 232`、`232 + 448 = 680`。
-* `lstm_lstm`：`a = −inf`（receptive field 往過去無界），`b` 不變。下面回報的 buffer 仍然精確：state 需要持有多少
-  取決於 LSTM 之後仍然有限的 `b`，而非 `a`。
+* `encoder_0_0`：`S = 1/4` 上的 WINDOW `k = 8, s = 4, pl = 0`：`b = 333/4 + 7·(1/4) = 85`；`S = 1`。之後每層 encoder 加 `7·S`：`85 + 7 = 92`、`92 + 28 = 120`、`120 + 112 = 232`、`232 + 448 = 680`。
+* `lstm_lstm`：`a = −inf`（receptive field 往過去無界），`b` 不變。下面回報的 buffer 仍然精確：state 需要持有多少取決於 LSTM 之後仍然有限的 `b`，而非 `a`。
 * decoder 的 `ConvTranspose1d(k=8, s=4, p=0)`：每一個都 `b' = b + 0 = 680`（CONVT 加的是 `p/s·S = 0`）。
 * `down_0_conv`：`S = 1/4` 上的 WINDOW `k = 223, s = 2, pl = 111`：`b = 680 + (222 − 111)·(1/4) = 707.75`。
 * `down_1_conv`：`S = 1/2` 上：`b = 707.75 + 111·(1/2) = 763.25` —— 模型的 lookahead。
@@ -263,10 +239,7 @@ Keeping buffer 主要來自 U-Net 的 skip connection（報表第 64-69 行）�
   add_4: decoder_3_3 [-inf, 680] centre=- delay=0 | encoder_0_3 [-333/4, 85] centre=7/8 delay=427 (max 595)  -> aligned
 ```
 
-每個 encoder 輸出都遠早於對應的 decoder 輸出就緒（後者要等完整的 encoder lookahead 680 個樣本），所以被延遲：
-以各自的 rate 計為 5、25、105、427 幀 —— `add_4` 的 427 幀 48-channel float tensor 是 `427 × 48 × 4 = 81 984`
-bytes，最大的單一 state（表格第 53 行）。沒有任何分支被標 `MISALIGNED`：LSTM 分支沒有中心，判準自然成立，
-而這些 delay 純粹是 lookahead 的記帳，不是不對稱的 padding。
+每個 encoder 輸出都遠早於對應的 decoder 輸出就緒（後者要等完整的 encoder lookahead 680 個樣本），所以被延遲：以各自的 rate 計為 5、25、105、427 幀 —— `add_4` 的 427 幀 48-channel float tensor 是 `427 × 48 × 4 = 81 984` bytes，最大的單一 state（表格第 53 行）。沒有任何分支被標 `MISALIGNED`：LSTM 分支沒有中心，判準自然成立，而這些 delay 純粹是 lookahead 的記帳，不是不對稱的 padding。
 
 ### 3.3 串流音檔，以及官方 streamer
 
@@ -284,27 +257,18 @@ official DemucsStreamer: frame_length=597, total_length=661, resample_lookahead=
 official vs offline SNR = 7.7 dB
 ```
 
-* 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node
-  FIFO 模擬，不是第 15 章的閉式解（閉式解只對整數 stride 的鏈成立）。之後每次 256 幀。
+* 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node FIFO 模擬，不是第 15 章的閉式解（閉式解只對整數 stride 的鏈成立）。之後每次 256 幀。
 * `7.02e-08` / `109.2 dB` 與存檔報表完全一致（報表第 77-79 行）。
-* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:147`）—— 結果相同，多一個警告和幾次
-  `ShapeProp`。
-* 官方 streamer 以 597 樣本的 frame（37.3 ms）工作，resample lookahead 64 樣本（總計 41.3 ms），也就是它*近似*了
-  sinc，並用 running std 做正規化；對同一個 offline 輸出量測只有 7.7 dB。我們的串流之所以精確，是因為正規化在 graph
-  外面、用的是 offline 模型同一個 `std` —— 這也是誠實的但書：實際部署必須選一個*因果的*正規化，而 adapter 正好指出
-  這個選擇住在哪裡（`normalise`，一行）。
+* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:147`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
+* 官方 streamer 以 597 樣本的 frame（37.3 ms）工作，resample lookahead 64 樣本（總計 41.3 ms），也就是它*近似*了 sinc，並用 running std 做正規化；對同一個 offline 輸出量測只有 7.7 dB。我們的串流之所以精確，是因為正規化在 graph 外面、用的是 offline 模型同一個 `std` —— 這也是誠實的但書：實際部署必須選一個*因果的*正規化，而 adapter 正好指出這個選擇住在哪裡（`normalise`，一行）。
 
 ### 3.4 三個測試
 
-`tests/test_pretrained_demucs_dns48.py` 在 `denoiser` 無法 import 時整個跳過（`:9` `importorskip`），權重載不到時
-逐測試跳過（`:21-25`，`ZooUnavailable` → `pytest.skip`）：
+`tests/test_pretrained_demucs_dns48.py` 在 `denoiser` 無法 import 時整個跳過（`:9` `importorskip`），權重載不到時逐測試跳過（`:21-25`，`ZooUnavailable` → `pytest.skip`）：
 
-1. `test_conv_resample_matches_denoiser`（`:12`）—— `SincUpsample2` / `SincDownsample2` 與 `upsample2` / `downsample2`
-   在 `atol=1e-5` 下相等。
-2. `test_adapter_equals_original_forward`（`:28`）—— `std · adapter(normalise(x))` 與 `Demucs.forward(x)` 在
-   `valid_length(3000) = 3157` 個樣本上 `atol=1e-4` 相等。
-3. `test_dns48_streams_exactly`（`:40`）—— `assert_streams_equal`，`hops=[256, 768, L]`、`length_step=256`、
-   一組隨機切塊、`atol=1e-4`；並 assert `min_hop == 256`。
+1. `test_conv_resample_matches_denoiser`（`:12`）—— `SincUpsample2` / `SincDownsample2` 與 `upsample2` / `downsample2` 在 `atol=1e-5` 下相等。
+2. `test_adapter_equals_original_forward`（`:28`）—— `std · adapter(normalise(x))` 與 `Demucs.forward(x)` 在 `valid_length(3000) = 3157` 個樣本上 `atol=1e-4` 相等。
+3. `test_dns48_streams_exactly`（`:40`）—— `assert_streams_equal`，`hops=[256, 768, L]`、`length_step=256`、一組隨機切塊、`atol=1e-4`；並 assert `min_hop == 256`。
 
 ## 4. 練習
 
@@ -312,43 +276,30 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>參考解答</summary>
 
-`up_0_conv` 有 `S = 1/2, a = −111/2, b = 111/2`。`k_eff = 223, s = 2, p = 111` 的 CONVT：
-`S' = 1/4`、`a' = −111/2 + (111 − 223 + 1)/2 · (1/2) = −111/2 − 111/4 = −333/4`、
-`b' = 111/2 + (111/2)·(1/2) = 333/4`。接著 `S = 1/4` 上的 WINDOW `k = 8, s = 4, pl = 0`：
-`b = 333/4 + (8 − 1 − 0)·(1/4) = 340/4 = 85`，`a` 不變，`S = 1`。與報表第 8-9 行相符。
+`up_0_conv` 有 `S = 1/2, a = −111/2, b = 111/2`。`k_eff = 223, s = 2, p = 111` 的 CONVT：`S' = 1/4`、`a' = −111/2 + (111 − 223 + 1)/2 · (1/2) = −111/2 − 111/4 = −333/4`、`b' = 111/2 + (111/2)·(1/2) = 333/4`。接著 `S = 1/4` 上的 WINDOW `k = 8, s = 4, pl = 0`：`b = 333/4 + (8 − 1 − 0)·(1/4) = 340/4 = 85`，`a` 不變，`S = 1`。與報表第 8-9 行相符。
 </details>
 
-**E2.** 如果把 `x = x / (self.floor + x.mean(1, keepdim=True).std(-1, keepdim=True))` 放*進* `DemucsStreamable.forward`
-會怎樣？錯誤訊息點名哪個 node？哪個 zoo 模型示範同樣的拒絕？
+**E2.** 如果把 `x = x / (self.floor + x.mean(1, keepdim=True).std(-1, keepdim=True))` 放*進* `DemucsStreamable.forward` 會怎樣？錯誤訊息點名哪個 node？哪個 zoo 模型示範同樣的拒絕？
 
 <details><summary>參考解答</summary>
 
-`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry.py:648-649`）丟出
-`UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23`
-的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。
+`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry.py:648-649`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。
 </details>
 
 **E3.** 範例以 `hop = 256` 串流。`hop = 512` 會改變報表的什麼？`hop = 300` 又會怎樣？
 
 <details><summary>參考解答</summary>
 
-`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法
-latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），
-working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:313-315`），結果仍精確，但 shape 會以
-`lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
+`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:313-315`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
 </details>
 
-**E4.** 驗算 `add_4` 的 keeping bytes：`encoder_0_3` 輸出的 427 幀。channel 數是多少？為什麼 warm-up 期間的最大值
-（595 幀）會超過 steady 值？
+**E4.** 驗算 `add_4` 的 keeping bytes：`encoder_0_3` 輸出的 427 幀。channel 數是多少？為什麼 warm-up 期間的最大值（595 幀）會超過 steady 值？
 
 <details><summary>參考解答</summary>
 
-`81 984 / (427 × 4) = 48` 個 channel（dns48 的第一層 hidden 寬度）。Warm-up 期間 decoder 分支在整個 680 樣本的
-encoder lookahead 到齊前什麼都不吐，而 encoder 分支持續產出，所以 surplus 在 595 幀達到峰值，之後兩側每次呼叫各前進
-256 幀，就穩定在 427 —— 第 11 章 `max_frames > steady_frames` 的 `sync` state。
+`81 984 / (427 × 4) = 48` 個 channel（dns48 的第一層 hidden 寬度）。Warm-up 期間 decoder 分支在整個 680 樣本的 encoder lookahead 到齊前什麼都不吐，而 encoder 分支持續產出，所以 surplus 在 595 幀達到峰值，之後兩側每次呼叫各前進 256 幀，就穩定在 427 —— 第 11 章 `max_frames > steady_frames` 的 `sync` state。
 </details>
 
 ## 下一章
 
-[第 17 章 — 案例：影像 backbone 對照 `google-research/receptive_field`](ch17_case_study_rf_backbones_zh.md)：
-在八個 TF-slim backbone 上對 receptive-field 算術做外部驗證，以及兩種 `SAME` 慣例。
+[第 17 章 — 案例：影像 backbone 對照 `google-research/receptive_field`](ch17_case_study_rf_backbones_zh.md)：在八個 TF-slim backbone 上對 receptive-field 算術做外部驗證，以及兩種 `SAME` 慣例。

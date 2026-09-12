@@ -5,20 +5,16 @@
 ## Goal
 
 * Read `streamize()` line by line and know which stage produces which object.
-* Know every dataclass of `streamization/temporal.py` field by field: `Kind`, `TemporalSpec`, `StateSpec`,
-  `NodeInfo`, `StreamizeResult` — and which later module consumes each field.
+* Know every dataclass of `streamization/temporal.py` field by field: `Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult` — and which later module consumes each field.
 * Know the three exceptions of `errors.py` and which stage raises them.
 
-Prerequisites: [ch01](ch01_overview.md) (the six stages), [ch02](ch02_torch_fx_primer.md) (`Node`, `GraphModule`),
-and the vocabulary of ch03–ch06 (`S`, `a`, `b`, lookahead, FIFO, `N(T)`). This chapter is a map; chapters 8–14
-are the territory.
+Prerequisites: [ch01](ch01_overview.md) (the six stages), [ch02](ch02_torch_fx_primer.md) (`Node`, `GraphModule`), and the vocabulary of ch03–ch06 (`S`, `a`, `b`, lookahead, FIFO, `N(T)`). This chapter is a map; chapters 8–14 are the territory.
 
 ## 1. Concept
 
 ### 1.1 One dictionary flows through the pipeline
 
-The whole library is organised around a single dictionary `infos: {node_name: NodeInfo}`, created by stage 1
-and *enriched in place* by every later stage:
+The whole library is organised around a single dictionary `infos: {node_name: NodeInfo}`, created by stage 1 and *enriched in place* by every later stage:
 
 ```
 classify_graph   fills   NodeInfo.spec (a TemporalSpec), time_dim, shape, dtype, batch_dim
@@ -28,14 +24,11 @@ build_graphs     reads   spec.kind / spec.compute / info.states  to emit the str
 Report           fills   NodeInfo.live_bytes_here     (working-buffer measurement, ch14)
 ```
 
-So a `NodeInfo` is "everything we know about one node of the original graph", and a `TemporalSpec` inside it is
-"how that node behaves along the time axis". The carried tensors of the streaming graph are described by a
-parallel list of `StateSpec`s, and everything is bundled into a `StreamizeResult`.
+So a `NodeInfo` is "everything we know about one node of the original graph", and a `TemporalSpec` inside it is "how that node behaves along the time axis". The carried tensors of the streaming graph are described by a parallel list of `StateSpec`s, and everything is bundled into a `StreamizeResult`.
 
 ### 1.2 The ten kinds
 
-Every node gets exactly one `Kind` (`temporal.py:14-24`). The kind decides which receptive-field rule (ch10),
-which frame-count rule (ch11) and which builder recipe (ch12–13) apply:
+Every node gets exactly one `Kind` (`temporal.py:14-24`). The kind decides which receptive-field rule (ch10), which frame-count rule (ch11) and which builder recipe (ch12–13) apply:
 
 | `Kind` | meaning | example op |
 |---|---|---|
@@ -52,9 +45,7 @@ which frame-count rule (ch11) and which builder recipe (ch12–13) apply:
 
 ### 1.3 Two kinds of "shape" symbols
 
-State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels, some number of frames".
-`'T'` is filled by a frame count (`init_frames`, `steady_frames`, …), `'B'` by the batch size you pass to
-`init_state()`. This is what lets one analysis serve any batch size.
+State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels, some number of frames". `'T'` is filled by a frame count (`init_frames`, `steady_frames`, …), `'B'` by the batch size you pass to `init_state()`. This is what lets one analysis serve any batch size.
 
 ## 2. Where it lives in the code
 
@@ -80,9 +71,7 @@ an = analyze(gm, infos, hop=hop, time_dim=time_dim)                             
 fwd, fls = build_graphs(gm, an)                                                   # stage 3: two GraphModules (ch12, ch13)
 ```
 
-Lines 31–34 find the time dim of every *output* of the graph. `out_node.args[0]` may be a tensor, a tuple, or
-a nested structure, so `tree_map` walks it and replaces every `Node` by its `out_time_dim` (and non-nodes by
-`None`):
+Lines 31–34 find the time dim of every *output* of the graph. `out_node.args[0]` may be a tensor, a tuple, or a nested structure, so `tree_map` walks it and replaces every `Node` by its `out_time_dim` (and non-nodes by `None`):
 
 ```python
 # streamization/__init__.py:31-34
@@ -92,13 +81,9 @@ out_node = next(n for n in gm.graph.nodes if n.op == "output")
 out_tds = tree_map(lambda n: infos[n.name].out_time_dim if isinstance(n, Node) else None, out_node.args[0])
 ```
 
-For the CRNN this is the plain int `1`; for a model returning `(y, h)` from a GRU it is `(1, None)`
-(the final hidden state has no time axis). `runner.concat_outputs` (`runner.py:64-76`) uses exactly this tree to
-know along which dim to concatenate each output, and to keep only the *last* chunk's value for `None` entries.
+For the CRNN this is the plain int `1`; for a model returning `(y, h)` from a GRU it is `(1, None)` (the final hidden state has no time axis). `runner.concat_outputs` (`runner.py:64-76`) uses exactly this tree to know along which dim to concatenate each output, and to keep only the *last* chunk's value for `None` entries.
 
-Lines 35–41 assemble the result. Note the two-step construction: `Report.from_analysis(an, res)` needs the
-result (it runs the streaming graph to measure the working buffer, ch14), so `analysis=None` is passed first and
-filled afterwards:
+Lines 35–41 assemble the result. Note the two-step construction: `Report.from_analysis(an, res)` needs the result (it runs the streaming graph to measure the working buffer, ch14), so `analysis=None` is passed first and filled afterwards:
 
 ```python
 # streamization/__init__.py:35-41
@@ -111,9 +96,7 @@ res.output_time_dims = out_tds
 res.analysis = Report.from_analysis(an, res)
 ```
 
-`input_shape` / `input_dtype` / `batch_dim` are what `StreamRunner` needs to build an empty last chunk for
-`flush()` (`runner.py:15-19`) and what `measure_working_buffer` needs to build a steady-state chunk
-(`report.py:44-46`).
+`input_shape` / `input_dtype` / `batch_dim` are what `StreamRunner` needs to build an empty last chunk for `flush()` (`runner.py:15-19`) and what `measure_working_buffer` needs to build a steady-state chunk (`report.py:44-46`).
 
 ### 2.2 `TemporalSpec` (`temporal.py:27-51`)
 
@@ -139,15 +122,11 @@ extra: dict = field(default_factory=dict)
 
 Field by field:
 
-* `time_dim` is the time dim of the **input** tensor, `out_time_dim` that of the output. They differ only for
-  `LAYOUT` nodes (`transpose` in the CRNN: 2 → 1) and are both `None` for `CONST`.
-* `k_eff, s, pl, pr, pad_value` are the window parameters of ch03 (`WINDOW` only). `k_eff = d(k−1)+1` already
-  folds in the dilation; the raw `k` and `d` are kept in `extra["k"]`, `extra["d"]`.
+* `time_dim` is the time dim of the **input** tensor, `out_time_dim` that of the output. They differ only for `LAYOUT` nodes (`transpose` in the CRNN: 2 → 1) and are both `None` for `CONST`.
+* `k_eff, s, pl, pr, pad_value` are the window parameters of ch03 (`WINDOW` only). `k_eff = d(k−1)+1` already folds in the dilation; the raw `k` and `d` are kept in `extra["k"]`, `extra["d"]`.
 * `f` (`UPSAMPLE`), `p`, `op` (`CONVT`), `crop` (`CROP_*`) are the one-number parameters of the other kinds.
-* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the
-  right entry of the padding tuple (`builder.py:380`, `:479`).
-* `compute` is a small dict the builder reads (`{"type": "conv_module", "nd": 1, "target": "c1"}`, …). The
-  registry decides *what* the op is; the builder decides *how* to re-emit it.
+* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of the padding tuple (`builder.py:380`, `:479`).
+* `compute` is a small dict the builder reads (`{"type": "conv_module", "nd": 1, "target": "c1"}`, …). The registry decides *what* the op is; the builder decides *how* to re-emit it.
 * `extra` is a bag of flags; the keys used across the code base are:
 
 | key | set by | read by | meaning |
@@ -175,12 +154,7 @@ def k_fwd(self) -> int:
     return max(self.k_eff, self.s)
 ```
 
-Why: with `k < s` (say `MaxPool1d(2, stride=3)`) the offline layer produces `(L−2)//3 + 1` frames. If the
-stream emitted an output as soon as 2 frames were present, it would then have to *skip* one frame that has not
-arrived yet — the FIFO would need a negative length. Counting with `k_fwd = 3` in forward calls means "emit only
-when the whole stride cell is here"; `flush()` counts with the true `k_eff` so the last partial cell still yields
-the offline's final frame (`builder.py:367`: `k_cnt = spec.k_eff if self.final else spec.k_fwd`). Running that
-pool through `analyze` gives `counts[:8] = [0, 0, 0, 1, 1, 1, 2, 2]`: the first frame appears at `T = 3`, not 2.
+Why: with `k < s` (say `MaxPool1d(2, stride=3)`) the offline layer produces `(L−2)//3 + 1` frames. If the stream emitted an output as soon as 2 frames were present, it would then have to *skip* one frame that has not arrived yet — the FIFO would need a negative length. Counting with `k_fwd = 3` in forward calls means "emit only when the whole stride cell is here"; `flush()` counts with the true `k_eff` so the last partial cell still yields the offline's final frame (`builder.py:367`: `k_cnt = spec.k_eff if self.final else spec.k_fwd`). Running that pool through `analyze` gives `counts[:8] = [0, 0, 0, 1, 1, 1, 2, 2]`: the first frame appears at `T = 3`, not 2.
 
 ### 2.3 `StateSpec` (`temporal.py:54-104`)
 
@@ -223,9 +197,7 @@ def bytes_max(self) -> int:
     return self.max_frames * self.frame_numel * self.itemsize if self.time_dim is not None else self._fixed_bytes()
 ```
 
-For time-bearing states bytes = frames × `frame_numel` × itemsize; for RNN states (`time_dim=None`)
-`_fixed_bytes` multiplies the concrete entries of `shape`, substituting `example_batch` for `'B'`.
-`concrete_shape(frames, batch_size)` (`:93-104`) substitutes both symbols and is what `init_state()` calls.
+For time-bearing states bytes = frames × `frame_numel` × itemsize; for RNN states (`time_dim=None`) `_fixed_bytes` multiplies the concrete entries of `shape`, substituting `example_batch` for `'B'`. `concrete_shape(frames, batch_size)` (`:93-104`) substitutes both symbols and is what `init_state()` calls.
 
 ### 2.4 `NodeInfo` (`temporal.py:107-149`)
 
@@ -248,11 +220,7 @@ out_bytes_per_call: int = 0
 live_bytes_here: int = 0
 ```
 
-`S, a, b` are `Fraction`s (ch05); `a` is `-inf` (a float) after an RNN. The derived properties are exactly the
-report columns: `rate = 1/S`, `rf = b − a + 1` (or `inf`), `lookahead = max(b, 0)` (`:135-149`).
-`counts` is the `N(T)` array of ch06/ch11; `states` is the sub-list of `StateSpec`s owned by this node
-(`analysis.py:271`); `sync_surplus` maps each input branch to its surplus array (ch11). `live_bytes_here` is
-the only field written *after* analysis, by the report (`report.py:107`).
+`S, a, b` are `Fraction`s (ch05); `a` is `-inf` (a float) after an RNN. The derived properties are exactly the report columns: `rate = 1/S`, `rf = b − a + 1` (or `inf`), `lookahead = max(b, 0)` (`:135-149`). `counts` is the `N(T)` array of ch06/ch11; `states` is the sub-list of `StateSpec`s owned by this node (`analysis.py:271`); `sync_surplus` maps each input branch to its surplus array (ch11). `live_bytes_here` is the only field written *after* analysis, by the report (`report.py:107`).
 
 ### 2.5 `StreamizeResult` (`temporal.py:152-181`)
 
@@ -270,10 +238,7 @@ def init_state(self, batch_size=None, device=None, dtype=None) -> list:
         ...
 ```
 
-Each state starts as `init_frames` frames filled with `init_value` — a conv's left zero padding, a max-pool's
-`-inf`, an empty delay line — unless it is an RNN state with a constant `h0`, in which case the stored tensor is
-cloned as is (its batch size is then fixed; README "Notes / limitations"). `runner()` wraps the result in a
-`StreamRunner` (ch14).
+Each state starts as `init_frames` frames filled with `init_value` — a conv's left zero padding, a max-pool's `-inf`, an empty delay line — unless it is an RNN state with a constant `h0`, in which case the stored tensor is cloned as is (its batch size is then fixed; README "Notes / limitations"). `runner()` wraps the result in a `StreamRunner` (ch14).
 
 ### 2.6 `errors.py`
 
@@ -315,8 +280,7 @@ getitem  op=call_function  time_dim=1 out_time_dim=1 shape=(1, 64, 16) kind=layo
 fc       op=call_module    time_dim=1 out_time_dim=1 shape=(1, 64, 4) kind=pointwise k_eff=1 s=1 pl=0 pr=0 pad_value=0.0 S=None extra_keys=['time_inputs']
 ```
 
-Note `gru.shape` is a *tuple of shapes* (its result is `(y, h)`), `gru.spec.extra["outputs"] == [1, None]`, and
-`getitem` (the `y` of `y, _ = self.gru(...)`) is a `LAYOUT` with time on dim 1. `pool` has `pad_value=-inf`.
+Note `gru.shape` is a *tuple of shapes* (its result is `(y, h)`), `gru.spec.extra["outputs"] == [1, None]`, and `getitem` (the `y` of `y, _ = self.gru(...)`) is a `LAYOUT` with time on dim 1. `pool` has `pad_value=-inf`.
 
 Now the full pipeline, then the same nodes and the states:
 
@@ -355,12 +319,7 @@ s3_pool_fifo         (3, 8, 0) torch.float32
 s4_gru_h             (1, 3, 16) torch.float32
 ```
 
-Every number of the report table in ch01 is one of these fields: the `state_frames` column is
-`steady_frames` summed over the node's time-bearing states (or `fixed` for RNN states), `keeping_bytes` is the
-sum of `bytes_steady` (`report.py:164-165`); `keeping buffer = 176 bytes (steady), 208 (max)` is
-`16+64+32+0+64` and `16+64+32+32+64`. `init_state(3)` turned every `'B'` into 3 and every `'T'` into
-`init_frames`: `c1`'s FIFO starts with its 2 left-padding zeros, `c2`'s with 1, the delay line and the pool FIFO
-start empty, the GRU state is `(num_layers=1, B, 16)` zeros.
+Every number of the report table in ch01 is one of these fields: the `state_frames` column is `steady_frames` summed over the node's time-bearing states (or `fixed` for RNN states), `keeping_bytes` is the sum of `bytes_steady` (`report.py:164-165`); `keeping buffer = 176 bytes (steady), 208 (max)` is `16+64+32+0+64` and `16+64+32+32+64`. `init_state(3)` turned every `'B'` into 3 and every `'T'` into `init_frames`: `c1`'s FIFO starts with its 2 left-padding zeros, `c2`'s with 1, the delay line and the pool FIFO start empty, the GRU state is `(num_layers=1, B, 16)` zeros.
 
 Finally the result's extra attributes and the errors:
 
@@ -391,54 +350,34 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 ## 4. Exercises
 
-**E1.** `s3_pool_fifo` has `init=0, steady=0, max=1` and `init_value=-inf`. Explain each of the four numbers
-from the `TemporalSpec` of `pool` (`k_eff=2, s=2, pl=0, pad_value=-inf`).
+**E1.** `s3_pool_fifo` has `init=0, steady=0, max=1` and `init_value=-inf`. Explain each of the four numbers from the `TemporalSpec` of `pool` (`k_eff=2, s=2, pl=0, pad_value=-inf`).
 
 <details><summary>Answer</summary>
 
-`init_frames = pl = 0` (`analysis.py:221-222` passes `spec.pl` as `init_frames`), and its value is the layer's
-`pad_value`, `-inf` for max-pooling. At steady state the pool receives `in/call = 2` frames per call and, with
-`k = s = 2`, consumes both, leaving 0 in the FIFO. During warm-up the count of frames that have reached the pool
-can be odd (the conv chain in front has lookahead), so one frame waits in the FIFO: `max = 1`, and that is why
-`keeping bytes (max)` is 32 bytes larger than the steady value.
+`init_frames = pl = 0` (`analysis.py:221-222` passes `spec.pl` as `init_frames`), and its value is the layer's `pad_value`, `-inf` for max-pooling. At steady state the pool receives `in/call = 2` frames per call and, with `k = s = 2`, consumes both, leaving 0 in the FIFO. During warm-up the count of frames that have reached the pool can be odd (the conv chain in front has lookahead), so one frame waits in the FIFO: `max = 1`, and that is why `keeping bytes (max)` is 32 bytes larger than the steady value.
 </details>
 
-**E2.** A model returns `y, h = self.gru(x)` (both). What is `result.output_time_dims`, and what does
-`concat_outputs` do with the second entry? Check with `streamize(M(), torch.randn(2, 20, 3), time_dim=1)`.
+**E2.** A model returns `y, h = self.gru(x)` (both). What is `result.output_time_dims`, and what does `concat_outputs` do with the second entry? Check with `streamize(M(), torch.randn(2, 20, 3), time_dim=1)`.
 
 <details><summary>Answer</summary>
 
-`(1, None)`: `tree_map` at `__init__.py:34` maps the `getitem` node for `y` to its `out_time_dim` 1 and the
-`getitem_1` node for `h` (a `CONST` with `extra["final_state"]`) to `None`. `concat_outputs`
-(`runner.py:70-75`) concatenates the `y` chunks along dim 1 and keeps only the *last* chunk's `h`
-(`items[-1]`), which is exactly the offline final state.
+`(1, None)`: `tree_map` at `__init__.py:34` maps the `getitem` node for `y` to its `out_time_dim` 1 and the `getitem_1` node for `h` (a `CONST` with `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:70-75`) concatenates the `y` chunks along dim 1 and keeps only the *last* chunk's `h` (`items[-1]`), which is exactly the offline final state.
 </details>
 
-**E3.** Give a model with a constant initial state, `self.g(x, self.h0)` with `h0 = nn.Parameter(torch.randn(1, 2, 4))`,
-and call `result.init_state(5)`. What shape does the state have, and which `StateSpec` field explains it?
+**E3.** Give a model with a constant initial state, `self.g(x, self.h0)` with `h0 = nn.Parameter(torch.randn(1, 2, 4))`, and call `result.init_state(5)`. What shape does the state have, and which `StateSpec` field explains it?
 
 <details><summary>Answer</summary>
 
-`(1, 2, 4)` — the batch size 5 is ignored. `init_state` (`temporal.py:167-168`) clones `spec.init_tensor` when
-it is set, and `analysis.py:262,267` sets it from `extra["h0_value"]` (the `get_attr` tensor resolved at
-`analysis.py:300`). This is the documented limitation "`init_state` with a different batch size when the model
-carries a constant `h0`" in the README roadmap.
+`(1, 2, 4)` — the batch size 5 is ignored. `init_state` (`temporal.py:167-168`) clones `spec.init_tensor` when it is set, and `analysis.py:262,267` sets it from `extra["h0_value"]` (the `get_attr` tensor resolved at `analysis.py:300`). This is the documented limitation "`init_state` with a different batch size when the model carries a constant `h0`" in the README roadmap.
 </details>
 
-**E4.** Which stage, which function and which line reject `x.flatten(1)` on a `(B, C, T)` input, and why is the
-message "time length 20 -> 40 does not match the layout rule" rather than "time axis entangled"?
+**E4.** Which stage, which function and which line reject `x.flatten(1)` on a `(B, C, T)` input, and why is the message "time length 20 -> 40 does not match the layout rule" rather than "time axis entangled"?
 
 <details><summary>Answer</summary>
 
-Stage 1, `axis.py:_check` line 257. `x.flatten(1)` maps `(1, 2, 20) → (1, 40)` and `(1, 2, 40) → (1, 80)`: only
-one dim varies with `L`, so `_varying_dim` happily reports dim 1 as "time" and there is no entangled-dims error.
-The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:214-215`) is
-`L_out == L_in`; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers this
-check in detail.
+Stage 1, `axis.py:_check` line 257. `x.flatten(1)` maps `(1, 2, 20) → (1, 40)` and `(1, 2, 40) → (1, 80)`: only one dim varies with `L`, so `_varying_dim` happily reports dim 1 as "time" and there is no entangled-dims error. The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:214-215`) is `L_out == L_in`; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers this check in detail.
 </details>
 
 ## Next
 
-[Chapter 8 — Time-axis tracking](ch08_axis_tracking.md): how `classify_graph` finds the time dim of every node
-by running `ShapeProp` three times, and every consistency rule it applies before a handler's `TemporalSpec` is
-accepted.
+[Chapter 8 — Time-axis tracking](ch08_axis_tracking.md): how `classify_graph` finds the time dim of every node by running `ShapeProp` three times, and every consistency rule it applies before a handler's `TemporalSpec` is accepted.

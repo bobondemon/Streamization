@@ -2,16 +2,11 @@
 
 [← 回大綱](table_of_content_zh.md) · English: [appendix_a_formula_cheatsheet.md](appendix_a_formula_cheatsheet.md) · 下一頁：[附錄 B — 名詞表](appendix_b_glossary_zh.md)
 
-全書公式一頁看完，記號與各章相同（`S`、`a`、`b`、`k_eff`、`k_fwd`、`pl`、`pr`、`tau`、`D`、`h`、`N(T)`、`T_max`）。
-每一列都連到推導它的章節，並標出實作它的程式碼行號（`檔名:行號`，已對照目前的原始碼核對）。「Distill」指
-Araujo et al. 2019, [*Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)。
-附錄沒有練習——它是查表用的。
+全書公式一頁看完，記號與各章相同（`S`、`a`、`b`、`k_eff`、`k_fwd`、`pl`、`pr`、`tau`、`D`、`h`、`N(T)`、`T_max`）。每一列都連到推導它的章節，並標出實作它的程式碼行號（`檔名:行號`，已對照目前的原始碼核對）。「Distill」指 Araujo et al. 2019, [*Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)。附錄沒有練習——它是查表用的。
 
 ## A.1 Distill：單一路徑的算術與分支對齊
 
-一條鏈的第 `l = 1..L` 層有 kernel `k_l`、stride `s_l`、left padding（左填補）`p_l`、right padding（右填補）`q_l`；
-`f_0` 是網路輸入，`f_L` 是輸出；`r_l` 是以 `f_l` 為單位量的 receptive field（感受野）大小，`[u_l, v_l]` 是一個輸出
-元素所依賴的 `f_l` 區間。Distill 從 `r_L = 1`、`u_L = v_L = j`、`S_L = 1`、`P_L = 0` 出發 **反向** 走（`l → l−1`）。
+一條鏈的第 `l = 1..L` 層有 kernel `k_l`、stride `s_l`、left padding（左填補）`p_l`、right padding（右填補）`q_l`；`f_0` 是網路輸入，`f_L` 是輸出；`r_l` 是以 `f_l` 為單位量的 receptive field（感受野）大小，`[u_l, v_l]` 是一個輸出元素所依賴的 `f_l` 區間。Distill 從 `r_L = 1`、`u_L = v_L = j`、`S_L = 1`、`P_L = 0` 出發 **反向** 走（`l → l−1`）。
 
 | 式 | 公式 | 意義 | 章節 |
 |---|---|---|---|
@@ -54,8 +49,7 @@ Araujo et al. 2019, [*Computing Receptive Fields of Convolutional Neural Network
 
 ## A.3 各 `Kind` 的正向 receptive-field 規則（`_pass_rf`，`streamization/analysis.py:108-153`）
 
-`(S, a, b)` 是該 node 第一個帶時間軸輸入的三元組；所有規則在 `a = −inf` 時都保持 `a' = −inf`。
-推導模式：若輸出 `j` 讀輸入幀 `[lo(j), hi(j)]`，則它讀網路輸入幀 `[lo(j)·S + a, hi(j)·S + b]`。
+`(S, a, b)` 是該 node 第一個帶時間軸輸入的三元組；所有規則在 `a = −inf` 時都保持 `a' = −inf`。推導模式：若輸出 `j` 讀輸入幀 `[lo(j), hi(j)]`，則它讀網路輸入幀 `[lo(j)·S + a, hi(j)·S + b]`。
 
 | `Kind`（參數） | `lo(j), hi(j)` | `S'` | `a'` | `b'` | 程式碼 | 章節 |
 |---|---|---|---|---|---|---|
@@ -86,9 +80,7 @@ Araujo et al. 2019, [*Computing Receptive Fields of Convolutional Neural Network
 
 ## A.5 吐出幀數 `N(T)` 與 state 大小（`_pass_counts`，`streamization/analysis.py:189-271`）
 
-`T` = 目前已餵入的網路輸入幀數（向量 `0 .. T_max`），`N_in` = 該 node 第一個帶時間軸輸入的幀數向量。
-每個 state 由 `_mk_state`（`analysis.py:181-186`）打包：`init_frames` 由規則給定，`steady_frames = frames[T_steady]`、
-`max_frames = frames.max()`；名稱為 `s{idx}_{node}_{role}`（`:203`），sync state 再加 `_{branch}`。
+`T` = 目前已餵入的網路輸入幀數（向量 `0 .. T_max`），`N_in` = 該 node 第一個帶時間軸輸入的幀數向量。每個 state 由 `_mk_state`（`analysis.py:181-186`）打包：`init_frames` 由規則給定，`steady_frames = frames[T_steady]`、`max_frames = frames.max()`；名稱為 `s{idx}_{node}_{role}`（`:203`），sync state 再加 `_{branch}`。
 
 | `Kind` | `N(T)` | state（role） | 幀數向量 | `init` | 程式碼 | 章節 |
 |---|---|---|---|---|---|---|

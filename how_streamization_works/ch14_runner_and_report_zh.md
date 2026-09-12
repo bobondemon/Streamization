@@ -4,15 +4,12 @@
 
 ## 目標
 
-* 讀懂 `StreamRunner`（`reset / feed / flush / run`）、`_empty_chunk`、`concat_outputs` 與 `verify_equivalence` —
-  驅動 `forward_gm` / `flush_gm` 的薄薄一層，也是所有測試依賴的東西。
-* 讀懂 `Report`：`rows()` 的每一欄如何從 `NodeInfo` / `StateSpec` 推導、`to_dict()` 與 `to_table()` 含什麼、
-  純量屬性 `receptive_field / effective_stride / effective_padding` 與它們在 google-research 詞彙中的對應。
+* 讀懂 `StreamRunner`（`reset / feed / flush / run`）、`_empty_chunk`、`concat_outputs` 與 `verify_equivalence` — 驅動 `forward_gm` / `flush_gm` 的薄薄一層，也是所有測試依賴的東西。
+* 讀懂 `Report`：`rows()` 的每一欄如何從 `NodeInfo` / `StateSpec` 推導、`to_dict()` 與 `to_table()` 含什麼、純量屬性 `receptive_field / effective_stride / effective_padding` 與它們在 google-research 詞彙中的對應。
 * 讀懂 `measure_working_buffer`：一個記錄 tensor storage、計算峰值 liveness（存活量）的 `fx.Interpreter`。
 * 手算重現 CRNN 的 keeping buffer（176 / 208 bytes），並拆解 576 bytes 的 working-buffer 峰值。
 
-先備知識：[第 1 章](ch01_overview_zh.md)（API）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（`StateSpec`）、
-[第 12 章](ch12_builder_window_and_sync_zh.md)（`meta["orig"]`、輸出 tuple）。
+先備知識：[第 1 章](ch01_overview_zh.md)（API）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（`StateSpec`）、[第 12 章](ch12_builder_window_and_sync_zh.md)（`meta["orig"]`、輸出 tuple）。
 
 ## 1. 觀念
 
@@ -22,29 +19,20 @@
 
 * `reset()`：`states = result.init_state(batch_size, device, dtype)`（left padding 的值、零或常數的 RNN state，第 11 章）。
 * `feed(chunk)`：呼叫 `forward_gm`，把 `out[1:]` 留作新 state，把 chunk 記在 `_last`，回傳 `out[0]`。
-* `flush(last=None)`：用 `last` 呼叫 `flush_gm`；沒給就用一個**空 chunk**；然後 `reset()`，回傳 tail。`_empty_chunk`（`:12-19`）
-  把 `_last` narrow 成 0 幀 — 與使用者一直餵的東西有相同 shape、dtype、device — 還沒餵過任何東西時退回 `zeros(input_shape，時間軸 = 0)`。
-* `run(x, hop=None, chunk_sizes=None)`：把 `x` 切成 `hop` 大小的 chunk（預設 `result.hop`，餘數是最後一個較短的 chunk）或明確的
-  `chunk_sizes`（總和必須等於長度 — 否則 `AssertionError`），逐一餵入、flush，再 `concat_outputs`。
+* `flush(last=None)`：用 `last` 呼叫 `flush_gm`；沒給就用一個**空 chunk**；然後 `reset()`，回傳 tail。`_empty_chunk`（`:12-19`）把 `_last` narrow 成 0 幀 — 與使用者一直餵的東西有相同 shape、dtype、device — 還沒餵過任何東西時退回 `zeros(input_shape，時間軸 = 0)`。
+* `run(x, hop=None, chunk_sizes=None)`：把 `x` 切成 `hop` 大小的 chunk（預設 `result.hop`，餘數是最後一個較短的 chunk）或明確的 `chunk_sizes`（總和必須等於長度 — 否則 `AssertionError`），逐一餵入、flush，再 `concat_outputs`。
 
 ### 1.2 `concat_outputs`：輸出是 pytree
 
-模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:34, 40`）：
-同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:64-76`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，
-沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
+模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:34, 40`）：同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:64-76`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
 
 ### 1.3 `verify_equivalence`
 
-`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None)`（`runner.py:79-95`）先算一次
-`ref = gm(x)`，對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**
-（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`
-（`tests/conftest.py:11-30`）用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它。
+`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None)`（`runner.py:79-95`）先算一次 `ref = gm(x)`，對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`（`tests/conftest.py:11-30`）用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它。
 
 ### 1.4 `Report`
 
-`Report`（`report.py:92-212`）包住第 10–11 章的 `Analysis`，加上實測的 `working_bytes` 與 `working_peak_node`。
-`Report.from_analysis(an, result)`（`:98-108`）在 `streamize()` 最後被呼叫（`__init__.py:41`）：把自己存到 result 上、量 working buffer，
-並把每個 node 的峰值複製到 `NodeInfo.live_bytes_here`。
+`Report`（`report.py:92-212`）包住第 10–11 章的 `Analysis`，加上實測的 `working_bytes` 與 `working_peak_node`。`Report.from_analysis(an, result)`（`:98-108`）在 `streamize()` 最後被呼叫（`__init__.py:41`）：把自己存到 result 上、量 working buffer，並把每個 node 的峰值複製到 `NodeInfo.live_bytes_here`。
 
 純量（`:111-146`），對照 README 的 google-research / Distill 詞彙（輸出 `j` 讀輸入 `[j·S − padding, j·S − padding + rf − 1]`）：
 
@@ -68,25 +56,17 @@
 | `keeping_bytes` | 該 node state 的 `bytes_steady` 總和 |
 | `live_bytes` | 下面量到的 `live_bytes_here`，從未存活時是 `-` |
 
-`to_dict()`（`:170-183`）可 JSON 序列化：純量、`states`（每個 `StateSpec` 一項，含幀數與 bytes）、`nodes`（rows，`Fraction` 與 float 經
-`_fmt` 轉字串）、`sync`（`Analysis.sync_details()`：每個多輸入 node 各分支的 `[a, b]`、centre、`delay_steady / delay_max` 與 `misaligned` 旗標）。
-`to_table()`（`:185-209`）就是 `report.txt` 的文字：對齊的欄位、摘要行、branch alignment 區塊；`str(report)` 相同。
+`to_dict()`（`:170-183`）可 JSON 序列化：純量、`states`（每個 `StateSpec` 一項，含幀數與 bytes）、`nodes`（rows，`Fraction` 與 float 經 `_fmt` 轉字串）、`sync`（`Analysis.sync_details()`：每個多輸入 node 各分支的 `[a, b]`、centre、`delay_steady / delay_max` 與 `misaligned` 旗標）。`to_table()`（`:185-209`）就是 `report.txt` 的文字：對齊的欄位、摘要行、branch alignment 區塊；`str(report)` 相同。
 
 ### 1.5 量測 working buffer
 
 `measure_working_buffer(result)`（`report.py:37-75`）回答「一次 steady-state 的 forward 呼叫中，同時存活的 tensor storage 最多有幾 bytes？」：
 
 1. 建一個 `hop` 幀的隨機 chunk，用 `n_warmup = min(64, ceil((floor(lookahead) + 1) / hop) + 2)` 次 feed **暖機**一個 runner，讓 state 達到 steady 大小。
-2. 再用 `_LiveTracker(forward_gm)`（`:18-34`）跑一次：這是個 `fx.Interpreter`，它的 `run_node` 對每個 node 記下輸出 tensor 的
-   **untyped storage** 的 `(data_ptr, nbytes)` 集合（空 tensor 跳過）。記的是 storage 而非 tensor：`narrow` view 加進去的
-   `(ptr, nbytes)` 和它的 base 相同，因此永遠不會重複計算。
-3. Liveness：`last_use[n]` 是最後一個使用 `n` 的 node 索引（`:59-60`）。在第 `i` 步，存活集合是所有 `m ≤ i` 且 `last_use[m] ≥ i`
-   的 node（`output` node 永遠算）的 storage 聯集；總量是該集合的 `nbytes` 總和。對 `i` 取峰值與發生的 node 就是回報的
-   `working_bytes` / `working_peak_node`；每個原始 node（透過 `meta["orig"]`，第 12 章）的最大總量存在 `per_orig` → `live_bytes_here`
-   （placeholder 跳過）。
+2. 再用 `_LiveTracker(forward_gm)`（`:18-34`）跑一次：這是個 `fx.Interpreter`，它的 `run_node` 對每個 node 記下輸出 tensor 的 **untyped storage** 的 `(data_ptr, nbytes)` 集合（空 tensor 跳過）。記的是 storage 而非 tensor：`narrow` view 加進去的 `(ptr, nbytes)` 和它的 base 相同，因此永遠不會重複計算。
+3. Liveness：`last_use[n]` 是最後一個使用 `n` 的 node 索引（`:59-60`）。在第 `i` 步，存活集合是所有 `m ≤ i` 且 `last_use[m] ≥ i` 的 node（`output` node 永遠算）的 storage 聯集；總量是該集合的 `nbytes` 總和。對 `i` 取峰值與發生的 node 就是回報的 `working_bytes` / `working_peak_node`；每個原始 node（透過 `meta["orig"]`，第 12 章）的最大總量存在 `per_orig` → `live_bytes_here`（placeholder 跳過）。
 
-因為算的是 storage，一個是上次呼叫的 `cat` buffer 之 view 的 state 會讓整個 buffer 存活：tracker 對 `s0_c1_fifo` 記到 32 bytes，
-雖然這個 state 只有 4 幀 × 4 bytes = 16。
+因為算的是 storage，一個是上次呼叫的 `cat` buffer 之 view 的 state 會讓整個 buffer 存活：tracker 對 `s0_c1_fifo` 記到 32 bytes，雖然這個 state 只有 4 幀 × 4 bytes = 16。
 
 ## 2. 程式碼在哪裡
 
@@ -190,14 +170,11 @@ print(d["nodes"][1])
 {'node': 'c1', 'kind': 'window', 'k': 5, 's': 2, 'pl': 2, 'pr': 2, 'S': '2', 'rate': '1/2', 'a': '-2', 'b': '2', 'rf': '5', 'lookahead': '2', 'in/call': '4', 'out/call': '2', 'state_frames': 4, 'keeping_bytes': 16, 'live_bytes': 416}
 ```
 
-`sync` 項就是 `report.txt:20` 那行 `branch alignment` 的結構化版本：兩個分支的 centre 都是 0（`aligned`），`relu` 分支被延遲 1 幀 —
-就是 `s2_add_sync_relu` state。純量 `receptive_field` 是 `inf`（GRU），同樣原因 `effective_padding` 是 `None`；第 1 章的兩層 conv
-小模型則是 `rf = 5, S = 1, effective_padding = 2`：輸出 `j` 讀 `[j − 2, j + 2]`。
+`sync` 項就是 `report.txt:20` 那行 `branch alignment` 的結構化版本：兩個分支的 centre 都是 0（`aligned`），`relu` 分支被延遲 1 幀 — 就是 `s2_add_sync_relu` state。純量 `receptive_field` 是 `inf`（GRU），同樣原因 `effective_padding` 是 `None`；第 1 章的兩層 conv 小模型則是 `rf = 5, S = 1, effective_padding = 2`：輸出 `j` 讀 `[j − 2, j + 2]`。
 
 ### 3.2 手算 keeping bytes
 
-時間 state 的 `bytes_steady = steady_frames × frame_numel × itemsize`（`frame_numel` 用範例 batch `B = 1`），固定 shape 的 GRU state 是
-`1 × B × 16` 個 float：
+時間 state 的 `bytes_steady = steady_frames × frame_numel × itemsize`（`frame_numel` 用範例 batch `B = 1`），固定 shape 的 GRU state 是 `1 × B × 16` 個 float：
 
 ```
 s0_c1_fifo        4 幀 × (1·1)  × 4 B =  16
@@ -209,9 +186,7 @@ s4_gru_h          (1·1·16)      × 4 B =  64
 max：pool FIFO 1 幀 → +32           max = 208 B
 ```
 
-`tests/test_report.py:15-25` 用實際狀況檢查 steady 的數字：以 hop 4 餵完整個輸入後，
-`sum(s.numel() * s.element_size() for s in runner.states)` 是 `176`，state 的 shape 是
-`[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]`。
+`tests/test_report.py:15-25` 用實際狀況檢查 steady 的數字：以 hop 4 餵完整個輸入後，`sum(s.numel() * s.element_size() for s in runner.states)` 是 `176`，state 的 shape 是 `[(1, 1, 4), (1, 8, 2), (1, 8, 1), (1, 8, 0), (1, 1, 16)]`。
 
 ### 3.3 576 bytes 的 working-buffer 峰值
 
@@ -237,11 +212,7 @@ s2_add_sync_relu   [96]
 s4_gru_h           [64]
 ```
 
-在 `c2__stream` 這七個 storage 同時存活：conv 輸出（2 幀 × 8 ch × 4 B）、`cat_1`（4 幀的 `c2` buffer，新 state 還需要它）、
-`narrow_1`（新的 `c1` state — 一個 view，讓 8 幀、32 B 的 `cat` storage 存活）、`pad_1`（一份全新的 128 B 複本：`F.pad` 即使是
-`[0, 0]` 也會配置）、`relu`（sync 區塊稍後要用）、進來的 sync state（96 B — 上次呼叫 3 幀 `cat_2` 的 view）、以及 `s4_gru_h`：
-`64 + 128 + 32 + 128 + 64 + 96 + 64 = 576`。`per_orig` 把這個最大值歸給 `c2`（表格中 `live_bytes = 576`），而
-`tests/test_report.py:28-40` 用 `chunk + keeping + 最寬的中間值` 給峰值一個下界。
+在 `c2__stream` 這七個 storage 同時存活：conv 輸出（2 幀 × 8 ch × 4 B）、`cat_1`（4 幀的 `c2` buffer，新 state 還需要它）、`narrow_1`（新的 `c1` state — 一個 view，讓 8 幀、32 B 的 `cat` storage 存活）、`pad_1`（一份全新的 128 B 複本：`F.pad` 即使是 `[0, 0]` 也會配置）、`relu`（sync 區塊稍後要用）、進來的 sync state（96 B — 上次呼叫 3 幀 `cat_2` 的 view）、以及 `s4_gru_h`：`64 + 128 + 32 + 128 + 64 + 96 + 64 = 576`。`per_orig` 把這個最大值歸給 `c2`（表格中 `live_bytes = 576`），而 `tests/test_report.py:28-40` 用 `chunk + keeping + 最寬的中間值` 給峰值一個下界。
 
 ### 3.4 `verify_equivalence` 與明確 chunk 大小的 `run`
 
@@ -263,8 +234,7 @@ except AssertionError as e:
 AssertionError: chunk_sizes must sum to the sequence length
 ```
 
-同一趟裡有空 chunk（`0`）也有 143 幀的 chunk，結果與 offline 相差 `3e-8`；`hops=(1, 4, 12, 64)` 就是 `examples/crnn.py:62` 印出的
-`max err over several hops`。
+同一趟裡有空 chunk（`0`）也有 143 幀的 chunk，結果與 offline 相差 `3e-8`；`hops=(1, 4, 12, 64)` 就是 `examples/crnn.py:62` 印出的 `max err over several hops`。
 
 ## 4. 練習
 
@@ -272,40 +242,30 @@ AssertionError: chunk_sizes must sum to the sequence length
 
 <details><summary>參考解答</summary>
 
-實測總量是 `352 = 2 × 176`。每個 state 都有 `'B'` 項，而 `bytes_steady` 代入的是 `example_batch = 1`
-（`temporal.py:76-91`、`analysis.py:345-348`）；報表是以範例 batch 計，runner 則透過 `concrete_shape(frames, batch_size)` 配置真實的 batch。
+實測總量是 `352 = 2 × 176`。每個 state 都有 `'B'` 項，而 `bytes_steady` 代入的是 `example_batch = 1`（`temporal.py:76-91`、`analysis.py:345-348`）；報表是以範例 batch 計，runner 則透過 `concrete_shape(frames, batch_size)` 配置真實的 batch。
 </details>
 
-**E2.** 以每 5 幀串流 `lstm_returns_state_tuple`（`model_zoo/rnn.py:42-52`，回傳 `y * 2, (h, c)`）並 `concat_outputs`。
-`result.output_time_dims` 是什麼？`h`、`c` 來自哪個 chunk？和 offline 一致嗎？
+**E2.** 以每 5 幀串流 `lstm_returns_state_tuple`（`model_zoo/rnn.py:42-52`，回傳 `y * 2, (h, c)`）並 `concat_outputs`。`result.output_time_dims` 是什麼？`h`、`c` 來自哪個 chunk？和 offline 一致嗎？
 
 <details><summary>參考解答</summary>
 
-`output_time_dims == (1, (None, None))`：`y` 沿 dim 1 串接，`h` 與 `c` 取 `outs` 的**最後一個**元素 — `flush()` 的輸出，其 gate 過的
-state 等於最後一個真實 chunk 之後的值（`runner.py:73`）。`y (1, 30, 4)`、`h (1, 1, 4)`，三者的 `allclose` 都是 `True`；
-`outs[0][1][0]`（chunk 0 之後的 `h`）與最終 `h` 不同。
+`output_time_dims == (1, (None, None))`：`y` 沿 dim 1 串接，`h` 與 `c` 取 `outs` 的**最後一個**元素 — `flush()` 的輸出，其 gate 過的 state 等於最後一個真實 chunk 之後的值（`runner.py:73`）。`y (1, 30, 4)`、`h (1, 1, 4)`，三者的 `allclose` 都是 `True`；`outs[0][1][0]`（chunk 0 之後的 `h`）與最終 `h` 不同。
 </details>
 
-**E3.** 對第 1 章的兩層 conv 小模型（`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`），從報表讀出 `receptive_field`、
-`effective_stride`、`effective_padding`、`lookahead`，並用 google-research 的形式寫出輸出幀 `j` 的輸入區間。
+**E3.** 對第 1 章的兩層 conv 小模型（`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`），從報表讀出 `receptive_field`、`effective_stride`、`effective_padding`、`lookahead`，並用 google-research 的形式寫出輸出幀 `j` 的輸入區間。
 
 <details><summary>參考解答</summary>
 
-`rf = 5`、`S = 1`、`effective_padding = 2`、`lookahead = 2`（`a = −2`、`b = 2`）。輸出 `j` 讀
-`[j·S − padding, j·S − padding + rf − 1] = [j − 2, j + 2]`，與 `[j·S + a, j·S + b]` 是同一個區間。表格另外顯示
-`working buffer = 124 bytes (peak at node 'cat_1')` 與 `keeping buffer = 40 bytes`。
+`rf = 5`、`S = 1`、`effective_padding = 2`、`lookahead = 2`（`a = −2`、`b = 2`）。輸出 `j` 讀 `[j·S − padding, j·S − padding + rf − 1] = [j − 2, j + 2]`，與 `[j·S + a, j·S + b]` 是同一個區間。表格另外顯示 `working buffer = 124 bytes (peak at node 'cat_1')` 與 `keeping buffer = 40 bytes`。
 </details>
 
 **E4.** `_LiveTracker` 對 placeholder `s0_c1_fifo` 記到 32 bytes，但這個 state 只有 4 幀、每幀一個 float（16 bytes）。另外 16 bytes 從哪來？峰值仍然是公平的量測嗎？
 
 <details><summary>參考解答</summary>
 
-上次呼叫回傳的 state 是 `narrow_1 = cat.narrow(2, mul, sub_2)` — 8 幀 `cat` buffer（4 幀 FIFO + 4 幀新資料 = 32 B）的 view。
-Tracker 記的是 `untyped_storage().nbytes()`，也就是這個 view 讓整個 buffer 存活的量，這正是行程真正持有的記憶體。它是公平（雖然保守）的
-存活記憶體量測；想要剛好 16 B 的部署可以對 state 做 `.clone()`，或跑 README roadmap 裡的靜態 shape graph。
+上次呼叫回傳的 state 是 `narrow_1 = cat.narrow(2, mul, sub_2)` — 8 幀 `cat` buffer（4 幀 FIFO + 4 幀新資料 = 32 B）的 view。Tracker 記的是 `untyped_storage().nbytes()`，也就是這個 view 讓整個 buffer 存活的量，這正是行程真正持有的記憶體。它是公平（雖然保守）的存活記憶體量測；想要剛好 16 B 的部署可以對 state 做 `.clone()`，或跑 README roadmap 裡的靜態 shape graph。
 </details>
 
 ## 下一章
 
-[第 15 章 — Model zoo 與測試套件](ch15_model_zoo_and_tests_zh.md)：`assert_streams_equal`、閉式解 / autograd 檢查與 fuzzer
-如何在 93 個模型上鍛鍊第 7 到 14 章的每一件事。
+[第 15 章 — Model zoo 與測試套件](ch15_model_zoo_and_tests_zh.md)：`assert_streams_equal`、閉式解 / autograd 檢查與 fuzzer 如何在 93 個模型上鍛鍊第 7 到 14 章的每一件事。

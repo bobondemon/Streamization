@@ -2,18 +2,11 @@
 
 [← Table of contents](table_of_content.md) · 中文版：[appendix_a_formula_cheatsheet_zh.md](appendix_a_formula_cheatsheet_zh.md) · Next: [Appendix B — Glossary](appendix_b_glossary.md)
 
-Every formula of the course on one page, in the notation of the chapters (`S`, `a`, `b`, `k_eff`, `k_fwd`, `pl`,
-`pr`, `tau`, `D`, `h`, `N(T)`, `T_max`). Each row links to the chapter that derives it and cites the line that
-implements it (`file:line`, checked against the current source). "Distill" is Araujo et al. 2019,
-[*Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/).
-No exercises here — the appendix is a lookup table.
+Every formula of the course on one page, in the notation of the chapters (`S`, `a`, `b`, `k_eff`, `k_fwd`, `pl`, `pr`, `tau`, `D`, `h`, `N(T)`, `T_max`). Each row links to the chapter that derives it and cites the line that implements it (`file:line`, checked against the current source). "Distill" is Araujo et al. 2019, [*Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/). No exercises here — the appendix is a lookup table.
 
 ## A.1 Distill: single-path arithmetic and branch alignment
 
-Layer `l = 1..L` of a chain has kernel `k_l`, stride `s_l`, left padding `p_l`, right padding `q_l`; `f_0` is the
-network input, `f_L` the output; `r_l` is the receptive-field size measured in `f_l`, `[u_l, v_l]` the region of
-`f_l` that one output element depends on. Distill walks **backward** (`l → l−1`) from `r_L = 1`, `u_L = v_L = j`,
-`S_L = 1`, `P_L = 0`.
+Layer `l = 1..L` of a chain has kernel `k_l`, stride `s_l`, left padding `p_l`, right padding `q_l`; `f_0` is the network input, `f_L` the output; `r_l` is the receptive-field size measured in `f_l`, `[u_l, v_l]` the region of `f_l` that one output element depends on. Distill walks **backward** (`l → l−1`) from `r_L = 1`, `u_L = v_L = j`, `S_L = 1`, `P_L = 0`.
 
 | Eq. | formula | meaning | chapter |
 |---|---|---|---|
@@ -56,8 +49,7 @@ The repo walks **forward** in topological order from the input (`S = 1, a = b = 
 
 ## A.3 Forward receptive-field rules per `Kind` (`_pass_rf`, `streamization/analysis.py:108-153`)
 
-`(S, a, b)` is the triple of the node's first time-bearing input; every rule keeps `a' = −inf` when `a = −inf`.
-Derivation pattern: if output `j` reads input frames `[lo(j), hi(j)]`, it reads net-input `[lo(j)·S + a, hi(j)·S + b]`.
+`(S, a, b)` is the triple of the node's first time-bearing input; every rule keeps `a' = −inf` when `a = −inf`. Derivation pattern: if output `j` reads input frames `[lo(j), hi(j)]`, it reads net-input `[lo(j)·S + a, hi(j)·S + b]`.
 
 | `Kind` (parameters) | `lo(j), hi(j)` | `S'` | `a'` | `b'` | code | chapter |
 |---|---|---|---|---|---|---|
@@ -72,8 +64,7 @@ Derivation pattern: if output `j` reads input frames `[lo(j), hi(j)]`, it reads 
 | `SYNC` (inputs `i`) | all inputs | `S` — all `S_i` equal, else `AlignmentError` | `min_i a_i` | `max_i b_i` | `analysis.py:123-129` | [ch04 §1.2](ch04_multipath_alignment.md) |
 | `CONST`, `output` | skipped (`S = None`) | | | | `analysis.py:111-112` | [ch10 §2.2](ch10_analysis_rf_pass.md) |
 
-Consequences per window layer: `rf' = rf + (k_eff − 1)·S` (Eq. 2 one term at a time) and `−a' = −a + pl·S`
-(Eq. 9 read forward).
+Consequences per window layer: `rf' = rf + (k_eff − 1)·S` (Eq. 2 one term at a time) and `−a' = −a + pl·S` (Eq. 9 read forward).
 
 ## A.4 Offline output-length rules (`_expected_out_len`, `streamization/axis.py:212-224`)
 
@@ -89,10 +80,7 @@ Used by stage 1 to check every handler's `TemporalSpec` against the traced shape
 
 ## A.5 Emitted-frame counts `N(T)` and state sizes (`_pass_counts`, `streamization/analysis.py:189-271`)
 
-`T` = net-input frames fed so far (vector `0 .. T_max`), `N_in` = count vector of the node's first time-bearing
-input. Every state is packed by `_mk_state` (`analysis.py:181-186`): `init_frames` from the rule,
-`steady_frames = frames[T_steady]`, `max_frames = frames.max()`; names are `s{idx}_{node}_{role}` (`:203`), sync
-states add `_{branch}`.
+`T` = net-input frames fed so far (vector `0 .. T_max`), `N_in` = count vector of the node's first time-bearing input. Every state is packed by `_mk_state` (`analysis.py:181-186`): `init_frames` from the rule, `steady_frames = frames[T_steady]`, `max_frames = frames.max()`; names are `s{idx}_{node}_{role}` (`:203`), sync states add `_{branch}`.
 
 | `Kind` | `N(T)` | state (role) | frames vector | `init` | code | chapter |
 |---|---|---|---|---|---|---|
@@ -160,5 +148,4 @@ Closed form for a chain of windows (`tests/test_analysis.py:45`; [ch06 §1.2](ch
 
 ## Next
 
-[Appendix B — Glossary](appendix_b_glossary.md): every term used above, alphabetically, with the chapter that
-explains it.
+[Appendix B — Glossary](appendix_b_glossary.md): every term used above, alphabetically, with the chapter that explains it.

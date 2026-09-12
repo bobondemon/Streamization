@@ -1,10 +1,6 @@
 # Streamization 是怎麼運作的 — 學習大綱
 
-這是一份針對本 repo 的「由淺入深」課程：**如何把 offline 的 `torch.fx.GraphModule` 轉成逐 chunk 處理、且結果完全一致
-（exact）的 streaming `GraphModule`，以及 receptive field（感受野）/ frame rate（幀率）/ padding / buffer 記憶體
-是怎麼算出來的。** 每一章都先講「觀念」（來源：`README.md` 與 Distill 文章
-[Araujo et al. 2019, *Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)），
-再指出「本 repo 的哪一段程式碼（`檔名:行號`）」實作了這個觀念，接著手算一個數值範例，最後附動手練習與參考解答。
+這是一份針對本 repo 的「由淺入深」課程：**如何把 offline 的 `torch.fx.GraphModule` 轉成逐 chunk 處理、且結果完全一致（exact）的 streaming `GraphModule`，以及 receptive field（感受野）/ frame rate（幀率）/ padding / buffer 記憶體是怎麼算出來的。** 每一章都先講「觀念」（來源：`README.md` 與 Distill 文章 [Araujo et al. 2019, *Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/)），再指出「本 repo 的哪一段程式碼（`檔名:行號`）」實作了這個觀念，接著手算一個數值範例，最後附動手練習與參考解答。
 
 English version: [table_of_content.md](table_of_content.md)（每章皆有對應的英文 `*.md`）。
 
@@ -13,8 +9,7 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 * 先照 `README.md` 建好環境（`uv sync --all-extras`），之後所有片段都在 repo 根目錄用 `.venv/bin/python` 執行。
 * 依序閱讀。Part I 只需要會用公開 API；Part II 依 pipeline 順序逐檔讀原始碼；Part III 講驗證方法與真實模型案例。
 * 每章格式固定：**目標 → 觀念 → 程式碼在哪裡 → 手算範例 → 練習（含解答）→ 下一章**。
-* 把 `examples/output/crnn/report.txt` 開在旁邊：它是全書共用的範例（Conv → residual → MaxPool → GRU → Linear），
-  好幾章會手算重現裡面的數字。
+* 把 `examples/output/crnn/report.txt` 開在旁邊：它是全書共用的範例（Conv → residual → MaxPool → GRU → Linear），好幾章會手算重現裡面的數字。
 
 ## Part I — 觀念篇
 

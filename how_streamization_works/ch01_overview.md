@@ -14,9 +14,7 @@ Prerequisites: PyTorch basics (`nn.Conv1d`, padding, stride). No `torch.fx` know
 
 ### 1.1 Offline vs streaming
 
-An **offline** sequence model sees the whole sequence at once: `y = model(x)` with `x` of shape, say,
-`(B, C, T)`. A **streaming** model receives the sequence in pieces (chunks) and must produce, after each chunk,
-the part of `y` that is already determined, while carrying some **state** between calls.
+An **offline** sequence model sees the whole sequence at once: `y = model(x)` with `x` of shape, say, `(B, C, T)`. A **streaming** model receives the sequence in pieces (chunks) and must produce, after each chunk, the part of `y` that is already determined, while carrying some **state** between calls.
 
 This repo turns the former into the latter *automatically* and *exactly*: for any way of cutting `x` into chunks,
 
@@ -24,24 +22,18 @@ This repo turns the former into the latter *automatically* and *exactly*: for an
 torch.cat([y_1, ..., y_n, y_tail], time)  ==  model(x)      (allclose, rtol=1e-5, atol=1e-6)
 ```
 
-The only things you provide are the model (as an `nn.Module` or a traced `fx.GraphModule`), one example input,
-and which axis is time.
+The only things you provide are the model (as an `nn.Module` or a traced `fx.GraphModule`), one example input, and which axis is time.
 
 ### 1.2 Why the naive approach fails
 
-Take a two-layer convolution with kernel 3 and `padding=1`. If you simply call the offline model on each
-3-frame chunk and concatenate, every chunk boundary is zero-padded, which the offline model never did:
+Take a two-layer convolution with kernel 3 and `padding=1`. If you simply call the offline model on each 3-frame chunk and concatenate, every chunk boundary is zero-padded, which the offline model never did:
 
 ```python
 naive = torch.cat([m(x[..., i:i+3]) for i in range(0, 12, 3)], -1)
 (naive - m(x)).abs().max()          # 0.2009...  → wrong
 ```
 
-Two things go wrong at every boundary: the layer cannot see the previous chunk's last frames (**context**), and it
-cannot see the next chunk's first frames (**lookahead**). The fix is exactly what the library builds for you:
-every windowed layer keeps a small FIFO of past input frames, and only emits the output frames that are fully
-determined. Frames that need future input are held back until the next call, or until `flush()` at the end of
-the stream.
+Two things go wrong at every boundary: the layer cannot see the previous chunk's last frames (**context**), and it cannot see the next chunk's first frames (**lookahead**). The fix is exactly what the library builds for you: every windowed layer keeps a small FIFO of past input frames, and only emits the output frames that are fully determined. Frames that need future input are held back until the next call, or until `flush()` at the end of the stream.
 
 ### 1.3 The API in ten lines
 
@@ -95,8 +87,7 @@ nn.Module ──symbolic_trace──▶ fx.GraphModule
 | (3) graph building | `streamization/builder.py` | [ch12](ch12_builder_window_and_sync.md), [ch13](ch13_builder_rnn_convt_upsample_crop.md) |
 | (4) report, (5) runner | `streamization/report.py`, `streamization/runner.py` | [ch14](ch14_runner_and_report.md) |
 
-The *concepts* the analysis stage relies on (receptive field, alignment, fractional rates, FIFO semantics) are
-chapters 3–6; read those before diving into the code.
+The *concepts* the analysis stage relies on (receptive field, alignment, fractional rates, FIFO semantics) are chapters 3–6; read those before diving into the code.
 
 ## 2. Where it lives in the code
 
@@ -144,8 +135,7 @@ Run it once:
 .venv/bin/python examples/crnn.py
 ```
 
-The model (`examples/crnn.py:17-31`) is Conv1d(k5, s2, p2) → ReLU → Conv1d(k3, p1) → ReLU → residual add →
-MaxPool1d(2) → GRU → Linear. The output (`examples/output/crnn/report.txt`) starts with the per-node table:
+The model (`examples/crnn.py:17-31`) is Conv1d(k5, s2, p2) → ReLU → Conv1d(k3, p1) → ReLU → residual add → MaxPool1d(2) → GRU → Linear. The output (`examples/output/crnn/report.txt`) starts with the per-node table:
 
 ```
 node      kind      k s pl pr S rate a    b rf  lookahead in/call out/call state_frames keeping_bytes live_bytes
@@ -175,16 +165,13 @@ How to read one row, `c1`:
 * `in/call=4, out/call=2` — at the minimal hop (4 input frames per call) this node consumes 4 and emits 2.
 * `state_frames=4, keeping_bytes=16` — its FIFO holds 4 frames of the `(1, 1, T)` input at steady state.
 
-The summary lines say: feed the network in multiples of **4** frames (the MaxPool halves the conv's halving);
-the output is at rate 1/4; the GRU makes the receptive field **infinite** into the past; the whole network needs
-**6** future input frames before it can emit an output frame. Then the script streams the input and reports
+The summary lines say: feed the network in multiples of **4** frames (the MaxPool halves the conv's halving); the output is at rate 1/4; the GRU makes the receptive field **infinite** into the past; the whole network needs **6** future input frames before it can emit an output frame. Then the script streams the input and reports
 
 ```
 hop = 4 frames; per-call output frames: [0, 1, 1, 1, 1, 1, 1, 1] ... ; max |stream - offline| = 5.96e-08
 ```
 
-The very first call emits **0** frames (lookahead 6 > 4 frames fed), every later call emits 1 frame (4 input
-frames / `S_out = 4`), and the streamed result equals the offline one to float precision.
+The very first call emits **0** frames (lookahead 6 > 4 frames fed), every later call emits 1 frame (4 input frames / `S_out = 4`), and the streamed result equals the offline one to float precision.
 
 ### A smaller model to play with
 
@@ -202,8 +189,7 @@ print([o.shape[-1] for o in outs], tail.shape[-1])                       # [1, 3
 print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6))   # True
 ```
 
-Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame call can only emit 1 frame, the
-last 2 frames wait for `flush()`, which injects each layer's right zero padding in turn.
+Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame call can only emit 1 frame, the last 2 frames wait for `flush()`, which injects each layer's right zero padding in turn.
 
 ## 4. Exercises
 
@@ -211,28 +197,21 @@ last 2 frames wait for `flush()`, which injects each layer's right zero padding 
 
 <details><summary>Answer</summary>
 
-`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it
-receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:338-343`.)
+`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:338-343`.)
 </details>
 
-**E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in
-the middle!) and then `flush()`. Predict the number of frames emitted per call, then check.
+**E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in the middle!) and then `flush()`. Predict the number of frames emitted per call, then check.
 
 <details><summary>Answer</summary>
 
-Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total:
-`6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and
-`allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:23-29`).
+Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total: `6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and `allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:23-29`).
 </details>
 
-**E3.** Change `MaxPool1d(2)` in `examples/crnn.py` to `MaxPool1d(3)` (in a scratch copy) and re-run. What
-happens to `min hop` and why?
+**E3.** Change `MaxPool1d(2)` in `examples/crnn.py` to `MaxPool1d(3)` (in a scratch copy) and re-run. What happens to `min hop` and why?
 
 <details><summary>Answer</summary>
 
-`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the
-`lcm` of the numerators of all cumulative strides (`analysis.py:305-310`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5
-explains this rule, including the fractional case.
+`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the `lcm` of the numerators of all cumulative strides (`analysis.py:305-310`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5 explains this rule, including the fractional case.
 </details>
 
 **E4.** Run the whole test-suite and the receptive-field example:
@@ -246,11 +225,9 @@ Which test file drives every model of the zoo, and how many hops does it try per
 
 <details><summary>Answer</summary>
 
-`tests/test_model_zoo.py` (27 lines) calls `assert_streams_equal` from `tests/conftest.py:11`, which tries hops
-`{1, H, 2H, H+1, L//3, L}` plus two random chunkings (including zero-length chunks) per model. Chapter 15.
+`tests/test_model_zoo.py` (27 lines) calls `assert_streams_equal` from `tests/conftest.py:11`, which tries hops `{1, H, 2H, H+1, L//3, L}` plus two random chunkings (including zero-length chunks) per model. Chapter 15.
 </details>
 
 ## Next
 
-[Chapter 2 — A `torch.fx` primer](ch02_torch_fx_primer.md): the little bit of `torch.fx` you need to read the
-rest of the code.
+[Chapter 2 — A `torch.fx` primer](ch02_torch_fx_primer.md): the little bit of `torch.fx` you need to read the rest of the code.

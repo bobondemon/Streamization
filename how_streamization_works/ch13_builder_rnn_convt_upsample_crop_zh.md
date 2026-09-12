@@ -5,24 +5,17 @@
 ## 目標
 
 * 讀懂 `emit_rnn`：`pad_to_≥1` 技巧、空 chunk 的 gate `h' = h + (h1 − h)·(n > 0)`，以及原始的 `getitem` node 如何拆開 `(y, h)` tuple。
-* 逐步讀懂 `emit_convt` — overlap-add（重疊相加）進 `tail`、`drop` 計數器、`hold` 緩衝、flush 路徑 — 並理解*為什麼* bias 最後才加、
-  *為什麼* drop state 是只有長度的 `int8` tensor。
+* 逐步讀懂 `emit_convt` — overlap-add（重疊相加）進 `tail`、`drop` 計數器、`hold` 緩衝、flush 路徑 — 並理解*為什麼* bias 最後才加、*為什麼* drop state 是只有長度的 `int8` tensor。
 * 讀懂 `emit_upsample`、`emit_crop_head` / `emit_crop_tail` 與 `_rest_index`。
 * 走一遍 `convt_basic` 產生的程式碼、逐次呼叫追蹤大 padding transposed conv 的 state，並觀察 GRU 的 hidden state 不被空 chunk 改動。
 
-先備知識：[第 11 章](ch11_analysis_counts_and_states_zh.md)（`tau`、`D`、`h`、state 角色）與
-[第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制）。
+先備知識：[第 11 章](ch11_analysis_counts_and_states_zh.md)（`tau`、`D`、`h`、state 角色）與 [第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制）。
 
 ## 1. 觀念
 
 ### 1.1 為什麼三個 emitter 都以 `pad_to_≥1` 開頭
 
-`nn.GRU`、`ConvTranspose1d`、`nn.Upsample` 都拒絕長度為 0 的時間軸
-（`Expected sequence length to be larger than 0 in RNN`、`Only zero batch or zero channel inputs are supported`、
-`Input and output sizes should be greater than 0`）。但空 chunk 是合法的 — 測試套件刻意會餵，而 RNN 前面的 valid conv 在前幾次呼叫
-會送 0 幀給它（`model_zoo/rnn.py:94-107`）。所以 `emit_rnn`、`emit_convt`、`emit_upsample` 都先算 `nfr = size(x, t)`，把 kernel 套在
-`x1 = pad(x, right = max(0, 1 − nfr))` 上 — chunk 為空時多一個全零的假幀 — 然後確保這個假幀沒有任何影響：輸出 narrow 到 `nfr` 幀
-（或 `nfr·s`、`nfr·f`），攜帶的 state 則用 gate 保護。
+`nn.GRU`、`ConvTranspose1d`、`nn.Upsample` 都拒絕長度為 0 的時間軸（`Expected sequence length to be larger than 0 in RNN`、`Only zero batch or zero channel inputs are supported`、`Input and output sizes should be greater than 0`）。但空 chunk 是合法的 — 測試套件刻意會餵，而 RNN 前面的 valid conv 在前幾次呼叫會送 0 幀給它（`model_zoo/rnn.py:94-107`）。所以 `emit_rnn`、`emit_convt`、`emit_upsample` 都先算 `nfr = size(x, t)`，把 kernel 套在 `x1 = pad(x, right = max(0, 1 − nfr))` 上 — chunk 為空時多一個全零的假幀 — 然後確保這個假幀沒有任何影響：輸出 narrow 到 `nfr` 幀（或 `nfr·s`、`nfr·f`），攜帶的 state 則用 gate 保護。
 
 ### 1.2 `emit_rnn`：空 chunk 的 gate
 
@@ -39,13 +32,9 @@ h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
 
-遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。
-`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`:54`）。
-用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
+遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`:54`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
 
-`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple
-值的 `getitem` 解掉（`builder.py:259-261`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state
-placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`:458-463`）。
+`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple 值的 `getitem` 解掉（`builder.py:259-261`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`:458-463`）。
 
 ### 1.3 `emit_convt`：帶 tail、drop、hold 的 overlap-add
 
@@ -68,26 +57,18 @@ out  = _AddBias(y)                                 # bias 在這裡加、只加�
 
 兩個設計決定值得說明*為什麼*：
 
-* **Bias 在 overlap-add 之後加。** `ConvTranspose` 每個輸出幀只加一次 bias。重疊區裡兩段貢獻相加；若每段都帶 bias，重疊的幀會加到兩次。
-  幀也會跨呼叫留在 `tail` 裡，bias 得先減再加。所以 `_StreamConvT`（`builder.py:90-102`）用 `bias=None` 呼叫 `F.conv_transpose*d`，
-  tail 不含 bias，`_AddBias`（`:119-131`）在吐出的幀上恰好加一次 `b.view(1, C, 1, …)`。`tests/test_convtranspose.py:26-33` 把每個
-  bias 設成 3.0 來抓重複相加。
-* **Drop 是只有長度的 `int8` tensor。** Graph 是純函數：每一份 state 都必須是「送出去、再收回來」的 tensor。「還剩幾幀要丟」唯一需要的
-  資訊是一個整數，所以它被存成 shape `(T,)`、dtype `int8` 的 tensor 的*長度* — `size(drop, 0)` 讀它、`narrow(drop, 0, 0, L − d)` 遞減它，
-  每個待丟的幀花 1 byte（steady state 時是 0，第 11 章 §3.3）。`emit_crop_head` 用同樣的手法。
+* **Bias 在 overlap-add 之後加。** `ConvTranspose` 每個輸出幀只加一次 bias。重疊區裡兩段貢獻相加；若每段都帶 bias，重疊的幀會加到兩次。幀也會跨呼叫留在 `tail` 裡，bias 得先減再加。所以 `_StreamConvT`（`builder.py:90-102`）用 `bias=None` 呼叫 `F.conv_transpose*d`，tail 不含 bias，`_AddBias`（`:119-131`）在吐出的幀上恰好加一次 `b.view(1, C, 1, …)`。`tests/test_convtranspose.py:26-33` 把每個 bias 設成 3.0 來抓重複相加。
+* **Drop 是只有長度的 `int8` tensor。** Graph 是純函數：每一份 state 都必須是「送出去、再收回來」的 tensor。「還剩幾幀要丟」唯一需要的資訊是一個整數，所以它被存成 shape `(T,)`、dtype `int8` 的 tensor 的*長度* — `size(drop, 0)` 讀它、`narrow(drop, 0, 0, L − d)` 遞減它，每個待丟的幀花 1 byte（steady state 時是 0，第 11 章 §3.3）。`emit_crop_head` 用同樣的手法。
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample`（`builder.py:541-554`）：`x1 = pad_to_≥1(x)`，套用原始的 `nn.Upsample` module 或把 `x1` 代入 functional 呼叫，
-再 `narrow(y, t, 0, nfr·f)`。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
+`emit_upsample`（`builder.py:541-554`）：`x1 = pad_to_≥1(x)`，套用原始的 `nn.Upsample` module 或把 `x1` 代入 functional 呼叫，再 `narrow(y, t, 0, nfr·f)`。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
 * `emit_crop_head`（`builder.py:557-568`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
-* `emit_crop_tail`（`:576-586`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph
-  永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
-* `_rest_index`（`:570-574`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`
-  （`registry.py:557`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
+* `emit_crop_tail`（`:576-586`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
+* `_rest_index`（`:570-574`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry.py:557`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
 
 ## 2. 程式碼在哪裡
 
@@ -158,8 +139,7 @@ if "drop" in states:
 
 ### 3.1 `convt_basic`：產生的 forward
 
-`model_zoo/upsample.py:9-11`：ConvTranspose1d(2, 3, k4, s2, p1) → ReLU → ConvTranspose1d(3, 1, k3, s1, p1)。
-兩層都是 `tau = 2, D = 1, h = 0`（`4 − 2 = 2`、`p = 1`、`1 − 2 − 0 < 0`），所以各有 `tail` 與 `drop`，沒有 `hold`：
+`model_zoo/upsample.py:9-11`：ConvTranspose1d(2, 3, k4, s2, p1) → ReLU → ConvTranspose1d(3, 1, k3, s1, p1)。兩層都是 `tau = 2, D = 1, h = 0`（`4 − 2 = 2`、`p = 1`、`1 − 2 − 0 < 0`），所以各有 `tail` 與 `drop`，沒有 `hold`：
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -219,14 +199,11 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
     return (body_2__bias, narrow_4, narrow_6, narrow_11, narrow_13)
 ```
 
-注意 `add_2 = 2 + mul_2`：`tau` 是 Python int，所以 `add(tau, ns)` 把常數摺疊了，只有動態的 `ns` 變成 node（第 12 章 §1.4）。
-以 `hop = 1` 串流 30 幀，從第一次呼叫起每次吐 `2` 幀（`out/call = hop / S = 1 / (1/2) = 2`），`allclose == True`；state 的 shape 保持
-`[(1, 3, 2), (0,), (1, 1, 2), (0,)]` — 兩個 drop 計數器在第一幀之後就空了。
+注意 `add_2 = 2 + mul_2`：`tau` 是 Python int，所以 `add(tau, ns)` 把常數摺疊了，只有動態的 `ns` 變成 node（第 12 章 §1.4）。以 `hop = 1` 串流 30 幀，從第一次呼叫起每次吐 `2` 幀（`out/call = hop / S = 1 / (1/2) = 2`），`allclose == True`；state 的 shape 保持 `[(1, 3, 2), (0,), (1, 1, 2), (0,)]` — 兩個 drop 計數器在第一幀之後就空了。
 
 ### 3.2 大 padding：逐次呼叫看 tail、drop、hold
 
-`Seq(nn.ConvTranspose1d(2, 2, 4, stride=2, padding=3))` — `tests/test_convtranspose.py:36-41` 的模型，`tau = 2, D = 3, h = 1`。
-一次餵一幀，看 state `(tail, drop, hold)`：
+`Seq(nn.ConvTranspose1d(2, 2, 4, stride=2, padding=3))` — `tests/test_convtranspose.py:36-41` 的模型，`tau = 2, D = 3, h = 1`。一次餵一幀，看 state `(tail, drop, hold)`：
 
 ```python
 m2 = Seq(nn.ConvTranspose1d(2, 2, 4, stride=2, padding=3)).eval(); x2 = torch.randn(1, 2, 30)
@@ -246,18 +223,13 @@ call 3: out 2 states [(1, 2, 2), (0,), (1, 2, 1)]
 flush out 52 offline 56
 ```
 
-呼叫 0：累加器吐 `n·s = 2` 幀，drop 計數器（init 3）吞掉兩幀、縮到 1。呼叫 1：再 2 幀，1 幀被丟、1 幀進 `hold`（`h = 1`），沒有輸出。
-從呼叫 2 起：2 進、2 出，經過 hold 緩衝。這就是第 11 章的 `N1 = 2T, N2 = max(0, 2T − 3), N = max(0, N2 − 1)` — `0, 0, 2, 4, …`。
-flush 收到剩下的 26 幀，釋放 tail、補 `op = 0` 個零，再從 `cat(hold, e2)` 尾端切掉 `D = 3` 幀：總共 `4 + 52 = 56 = (30 − 1)·2 − 6 + 4`
-個 offline 幀。
+呼叫 0：累加器吐 `n·s = 2` 幀，drop 計數器（init 3）吞掉兩幀、縮到 1。呼叫 1：再 2 幀，1 幀被丟、1 幀進 `hold`（`h = 1`），沒有輸出。從呼叫 2 起：2 進、2 出，經過 hold 緩衝。這就是第 11 章的 `N1 = 2T, N2 = max(0, 2T − 3), N = max(0, N2 − 1)` — `0, 0, 2, 4, …`。flush 收到剩下的 26 幀，釋放 tail、補 `op = 0` 個零，再從 `cat(hold, e2)` 尾端切掉 `D = 3` 幀：總共 `4 + 52 = 56 = (30 − 1)·2 − 6 + 4` 個 offline 幀。
 
-flush graph 裡看得到兩個差異：`narrow_3 = cat.narrow(2, 0, 0)`（新 tail 是空的；`e1` 是整個累加器）與 `sub_5 = size_3 - 3`
-（`keep = D = 3` 而不是 `h = 1`）。
+flush graph 裡看得到兩個差異：`narrow_3 = cat.narrow(2, 0, 0)`（新 tail 是空的；`e1` 是整個累加器）與 `sub_5 = size_3 - 3`（`keep = D = 3` 而不是 `h = 1`）。
 
 ### 3.3 `gru_after_valid_conv_warmup`：hidden state 無視空 chunk
 
-`model_zoo/rnn.py:94-107`：Conv1d(2, 3, k5, s2)（無 padding）→ permute 成 `(T, B, C)` → GRU。`hop = 2`、lookahead 4：
-用 1 幀的 chunk 時，前四次呼叫 GRU 什麼都收不到。
+`model_zoo/rnn.py:94-107`：Conv1d(2, 3, k5, s2)（無 padding）→ permute 成 `(T, B, C)` → GRU。`hop = 2`、lookahead 4：用 1 幀的 chunk 時，前四次呼叫 GRU 什麼都收不到。
 
 ```python
 e = by_name("gru_after_valid_conv_warmup"); m, x = e.build(), e.example_input(); r = streamize(m, x)
@@ -298,9 +270,7 @@ empty chunk: out 0 h unchanged: True
     return (narrow_2, narrow_1, add_1)
 ```
 
-若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、
-`getitem_3 = getitem_1[1]`（builder 發出，`:459`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` —
-原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
+若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、`getitem_3 = getitem_1[1]`（builder 發出，`:459`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` — 原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
 
 ## 4. 練習
 
@@ -308,39 +278,30 @@ empty chunk: out 0 h unchanged: True
 
 <details><summary>參考解答</summary>
 
-照第 11 章的幀數追：第 1 層（`s = 2, p = 1, h = 0`）`N = max(0, 2T − 1)`，即 `[0, 1, 3, 5, …]` — 第一幀之後累加器吐 `n·s = 2` 幀，
-drop 計數器丟 1 幀，**1** 幀到達 ReLU 與第 2 層。第 2 層（`s = 1, p = 1, h = 0`）`N = max(0, N_in − 1) = [0, 0, 2, 4, …]`：它自己的
-drop 計數器（init 1）吞掉那唯一的一幀，所以模型吐 0。從第二次呼叫起兩個 drop 都空了，每層每次過 2 幀。只串流第 1 層印出 `[1, 2, 2, 2]`；
-兩層一起印出 `[0, 2, 2, 2]`（`an.infos["body_0"].counts[:5] = [0, 1, 3, 5, 7]`、`body_2 = [0, 0, 2, 4, 6]`）。
+照第 11 章的幀數追：第 1 層（`s = 2, p = 1, h = 0`）`N = max(0, 2T − 1)`，即 `[0, 1, 3, 5, …]` — 第一幀之後累加器吐 `n·s = 2` 幀，drop 計數器丟 1 幀，**1** 幀到達 ReLU 與第 2 層。第 2 層（`s = 1, p = 1, h = 0`）`N = max(0, N_in − 1) = [0, 0, 2, 4, …]`：它自己的 drop 計數器（init 1）吞掉那唯一的一幀，所以模型吐 0。從第二次呼叫起兩個 drop 都空了，每層每次過 2 幀。只串流第 1 層印出 `[1, 2, 2, 2]`；兩層一起印出 `[0, 2, 2, 2]`（`an.infos["body_0"].counts[:5] = [0, 1, 3, 5, 7]`、`body_2 = [0, 0, 2, 4, 6]`）。
 </details>
 
 **E2.** 用 `_AddBias.forward`（`builder.py:125-131`）解釋：時間在寬度軸的 2d transposed conv，bias 會被 view 成什麼 shape？為什麼同一個 module 對 `nd = 1` 與 `nd = 2` 都能用？
 
 <details><summary>參考解答</summary>
 
-`shape = [1] * y.dim()`，`shape[y.dim() − nd − 1] = -1`：`y` 是 `(B, C, H, W)`、`nd = 2` 時索引是 `4 − 2 − 1 = 1`，bias 變成 `(1, C, 1, 1)`；
-`nd = 1`、`(B, C, T)` 時變成 `(1, C, 1)`。不論哪一軸是時間，channel 軸永遠在倒數第 `nd + 1` 個位置，所以 module 只需要 `nd`。
+`shape = [1] * y.dim()`，`shape[y.dim() − nd − 1] = -1`：`y` 是 `(B, C, H, W)`、`nd = 2` 時索引是 `4 − 2 − 1 = 1`，bias 變成 `(1, C, 1, 1)`；`nd = 1`、`(B, C, T)` 時變成 `(1, C, 1)`。不論哪一軸是時間，channel 軸永遠在倒數第 `nd + 1` 個位置，所以 module 只需要 `nd`。
 </details>
 
 **E3.** 對 `Conv1d(k3, p2)` 之後的 `x[..., 2:][..., :-1]`（`tests/test_analysis.py:144-150` 的 `_Crop` 模型），列出 state、預測 20 幀輸入總共吐幾幀，並說最後一幀去了哪裡。
 
 <details><summary>參考解答</summary>
 
-State：`s0_c_fifo`（fifo，init 2）、`s1_getitem_drop`（drop，init 2，`int8`）、`s2_getitem_1_hold`（hold，steady 1）。`p = 2` 的 conv
-offline 產生 `20 + 2 = 22` 幀；兩個 crop 剩 `22 − 2 − 1 = 19`。串流總共吐 19 幀（2 幀被計數器丟一次、1 幀永久留在 hold 緩衝）；最後一幀
-留在 `flush_gm` 回傳的殘餘 `hold` state 裡、永遠不輸出 — 正是 `[..., :-1]` 丟掉的那一幀。
+State：`s0_c_fifo`（fifo，init 2）、`s1_getitem_drop`（drop，init 2，`int8`）、`s2_getitem_1_hold`（hold，steady 1）。`p = 2` 的 conv offline 產生 `20 + 2 = 22` 幀；兩個 crop 剩 `22 − 2 − 1 = 19`。串流總共吐 19 幀（2 幀被計數器丟一次、1 幀永久留在 hold 緩衝）；最後一幀留在 `flush_gm` 回傳的殘餘 `hold` state 裡、永遠不輸出 — 正是 `[..., :-1]` 丟掉的那一幀。
 </details>
 
 **E4.** 為什麼 flush graph 可以把新的 `tail` 設成 `narrow(acc, t, 0, 0)`（空的）而不是 `tau` 幀？
 
 <details><summary>參考解答</summary>
 
-flush 時沒有下一個輸入幀，所以累加器最後 `tau` 幀已經是最終值：不會再有東西加上去。`e1 = pad(acc, right = op)` 釋放整個累加器
-（加上 output padding），接著 `keep = D` 的切割移除 offline `padding=p` 會從尾端移除的幀。空的 tail 讓輸出 tuple 的長度固定
-（`(y_tail, *residual_states)`），`StreamRunner.flush` 依賴這一點。
+flush 時沒有下一個輸入幀，所以累加器最後 `tau` 幀已經是最終值：不會再有東西加上去。`e1 = pad(acc, right = op)` 釋放整個累加器（加上 output padding），接著 `keep = D` 的切割移除 offline `padding=p` 會從尾端移除的幀。空的 tail 讓輸出 tuple 的長度固定（`(y_tail, *residual_states)`），`StreamRunner.flush` 依賴這一點。
 </details>
 
 ## 下一章
 
-[第 14 章 — Runner 與 report](ch14_runner_and_report_zh.md)：驅動 `forward_gm` / `flush_gm` 的薄薄一層 `StreamRunner`、
-`verify_equivalence`，以及 `Report` 表格、`to_dict()` 與實測 working buffer 是怎麼產生的。
+[第 14 章 — Runner 與 report](ch14_runner_and_report_zh.md)：驅動 `forward_gm` / `flush_gm` 的薄薄一層 `StreamRunner`、`verify_equivalence`，以及 `Report` 表格、`to_dict()` 與實測 working buffer 是怎麼產生的。
