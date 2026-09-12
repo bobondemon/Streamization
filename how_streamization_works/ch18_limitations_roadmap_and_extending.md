@@ -69,7 +69,7 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | stage | code | rejects |
 |---|---|---|
 | shape probe | `axis.py:33-40` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
-| time-axis inference | `axis.py:88-97` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
+| time-axis inference | `axis.py:88-98` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
 | dynamic ints | `axis.py:258-259`, `:274-284` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
 | final RNN state | `axis.py:285-288` | any consumer of `h_n` / `c_n` except `output` |
 | length check | `axis.py:210-222` `_expected_out_len`, `:225-255` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |

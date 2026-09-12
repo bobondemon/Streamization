@@ -69,7 +69,7 @@
 | 階段 | 程式碼 | 拒絕什麼 |
 |---|---|---|
 | shape 探測 | `axis.py:33-40` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
-| 時間軸推斷 | `axis.py:88-97` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
+| 時間軸推斷 | `axis.py:88-98` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
 | 動態整數 | `axis.py:258-259`、`:274-284` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
 | RNN 最終 state | `axis.py:285-288` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
 | 長度檢查 | `axis.py:210-222` `_expected_out_len`、`:225-255` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
