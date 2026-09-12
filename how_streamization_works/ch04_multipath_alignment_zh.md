@@ -4,64 +4,63 @@
 
 ## 目標
 
-* 掌握 Distill 對多路徑網路的對齊（alignment）準則（Eq. 11-12：相同 effective stride、相同 centre），以及為什麼只有在它成立時 `rf = max over paths` 才有意義。
-* 看本 repo 如何處理合流 node：`SYNC` 分類、`S` 不等時的 `AlignmentError`、`a = min / b = max`、報表裡的 `MISALIGNED` 標記。
+* 掌握 Distill 對多路徑網路的對齊（alignment）準則（Eq. 11–12：相同 effective stride、相同 centre），以及為什麼只有在它成立時「$\mathrm{rf}$ = 各路徑取最大」才有意義。
+* 看本 repo 如何處理合流 node：`SYNC` 分類、$S$ 不等時的 `AlignmentError`、$a = \min,\ b = \max$、報表裡的 `MISALIGNED` 標記。
 * 理解串流才有的第二個問題：lookahead 不同的分支在不同時間吐出幀，合流點需要每分支一條 delay line（延遲線）。
 * 手算兩個例子：README 的 misaligned 網路，以及 CRNN 的 residual `add`（對齊了，但仍需要 1 幀的 delay line）。
 
-先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（`S, a, b`、錨點、lookahead、Eq. 10 的 centre）。
+先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（$S, a, b$、錨點、lookahead、Eq. 10 的 centre）。
 
 ## 1. 觀念
 
-到目前為止網路都是一條鏈。但真實模型常有 **合流**：residual `y = f(x) + x`、channel 方向的 `cat([x, f(x)])`、gating `f(x) * g(x)`。合流 node 有好幾個帶時間軸的輸入，每個輸入都帶著自己的 `(S, a, b)`。本章回答兩個問題：合流 node 的 `(S, a, b)` 是什麼（§1.1–1.2），以及串流時合流 node 要怎麼等齊各分支（§1.3–1.4）。
+到目前為止網路都是一條鏈。但真實模型常有 **合流**：residual `y = f(x) + x`、channel 方向的 `cat([x, f(x)])`、gating `f(x) * g(x)`。合流 node 有好幾個帶時間軸的輸入，每個輸入都帶著自己的 $(S, a, b)$。本章回答兩個問題：合流 node 的 $(S, a, b)$ 是什麼（§1.1–1.2），以及串流時合流 node 要怎麼等齊各分支（§1.3–1.4）。
 
 ### 1.1 Distill：兩條路徑何時可以合併？
 
-Distill 的演算法從輸出 **反向** 走（第 3 章），所以走到合流點時，每條路徑 `i` 各自帶著算好的 effective stride `S^{(i)}`、effective padding `P^{(i)}` 與大小 `r^{(i)}`。文章要求每一對路徑 `i, j` 滿足：
+Distill 的演算法從輸出 **反向** 走（第 3 章），所以走到合流點時，每條路徑 $i$ 各自帶著算好的 effective stride $S^{(i)}$、effective padding $P^{(i)}$ 與大小 $r^{(i)}$。文章要求每一對路徑 $i, j$ 有相同的 effective stride，以及相同的 receptive-field centre：
 
-```
-Eq.(11)   S^{(i)} = S^{(j)}                                            （相同 effective stride）
-Eq.(12)   −P^{(i)} + (r^{(i)} − 1)/2  =  −P^{(j)} + (r^{(j)} − 1)/2     （相同 receptive-field centre）
-```
+$$S^{(i)} = S^{(j)} \tag{11}$$
 
-Eq.(12) 就是第 3 章的 Eq.(10) 拿掉 `u_L·S_0` 那一項（Eq.(11) 成立時兩條路徑的這一項相同）。兩者都成立時，各路徑的 receptive field 以同一個中心套在一起，合流 node 的 receptive field 就是其中 **最大** 的那個：`r = max_i r^{(i)}`。
+$$-P^{(i)} + \frac{r^{(i)} - 1}{2} = -P^{(j)} + \frac{r^{(j)} - 1}{2} \tag{12}$$
+
+Eq.(12) 就是第 3 章的 Eq.(10) 拿掉 $u_L \cdot S_0$ 那一項（Eq.(11) 成立時兩條路徑的這一項相同）。兩者都成立時，各路徑的 receptive field 以同一個中心套在一起，合流 node 的 receptive field 就是其中 **最大** 的那個：$r = \max_i r^{(i)}$。
 
 兩個條件各自防止什麼：
 
-* **Eq.(11) 不成立**：一條分支的輸出幀 `j` 對應輸入位置 `j·S1`，另一條對應 `j·S2`。逐元素相加會把不同輸入位置的特徵加在一起，而且 `j` 越大錯得越遠。這不是一個有意義的時間序列運算。
-* **Eq.(12) 不成立**：兩條分支的視窗錯開一個固定距離。例如一條讀 `[j, j + 2]`、另一條讀 `[j − 1, j + 1]`：合併後的輸出依賴兩者的聯集 `[j − 1, j + 2]`，共 **4** 幀，而不是 `max(3, 3) = 3` 幀，而且這個視窗不再以錨點為中心。這樣的模型仍然是定義良好的函數，只是「`rf = max`」會低估它（§3.1 會用 autograd 看到）。
+* **Eq.(11) 不成立**：一條分支的輸出幀 $j$ 對應輸入位置 $j \cdot S_1$，另一條對應 $j \cdot S_2$。逐元素相加會把不同輸入位置的特徵加在一起，而且 $j$ 越大錯得越遠。這不是一個有意義的時間序列運算。
+* **Eq.(12) 不成立**：兩條分支的視窗錯開一個固定距離。例如一條讀 $[j, j + 2]$、另一條讀 $[j - 1, j + 1]$：合併後的輸出依賴兩者的聯集 $[j - 1, j + 2]$，共 **4** 幀，而不是 $\max(3, 3) = 3$ 幀，而且這個視窗不再以錨點為中心。這樣的模型仍然是定義良好的函數，只是「$\mathrm{rf} = \max$」會低估它（§3.1 會用 autograd 看到）。
 
-所以文章建議檢查這兩個條件，並且只對兩者都成立的網路報告「`rf = max`」。
+所以文章建議檢查這兩個條件，並且只對兩者都成立的網路報告「$\mathrm{rf} = \max$」。
 
 ### 1.2 本 repo：`SYNC` node
 
 **哪些 node 是 `SYNC`。** 逐元素的 op（`add`、`mul`、`cat` 沿 channel 方向 …）若有 **兩個以上不同的** 帶時間軸輸入，就被分類為 `SYNC`；只有一個帶時間軸輸入的（例如 `x * 0.5`、`x + bias`）仍是 `POINTWISE`。
 
-Repo 用 `(S, a, b)` *正向* 做同樣的記帳（第 3 章），所以到達 `SYNC` node 時每個輸入已帶著自己的三元組：
+Repo 用 $(S, a, b)$ *正向* 做同樣的記帳（第 3 章），所以到達 `SYNC` node 時每個輸入已帶著自己的三元組：
 
-* **Eq.(11)** 變成：所有帶時間軸的輸入必須有相同的 `S`，否則丟出 `AlignmentError`。實務上這個錯誤幾乎碰不到：`S` 不同的兩條分支對同一個輸入會產生 *不同長度* 的輸出，offline 模型自己在逐元素運算時就會報錯（§3.3），streamization 在分析前試跑模型時就會抓到。`AlignmentError` 是最後一道防線。
-* **Eq.(12)** 變成：各輸入的中心 `(a_i + b_i)/2` 應該相等（第 3 章：`−P + (r − 1)/2 = (a + b)/2`）。若不相等，offline 模型仍是定義良好的函數，所以 repo **不** 拒絕它，而是在報表把該 node *標記* 為 `MISALIGNED`。
-* 無論是否對齊，合流 node 的偏移都是 **聯集區間**：`a = min_i a_i`、`b = max_i b_i`。中心一致時它就退化成 Distill 的 `rf = max`；不一致時它比 `max` 大，正是 §1.1 的例子。
+* **Eq.(11)** 變成：所有帶時間軸的輸入必須有相同的 $S$，否則丟出 `AlignmentError`。實務上這個錯誤幾乎碰不到：$S$ 不同的兩條分支對同一個輸入會產生 *不同長度* 的輸出，offline 模型自己在逐元素運算時就會報錯（§3.3），streamization 在分析前試跑模型時就會抓到。`AlignmentError` 是最後一道防線。
+* **Eq.(12)** 變成：各輸入的中心 $(a_i + b_i)/2$ 應該相等（第 3 章：$-P + (r - 1)/2 = (a + b)/2$）。若不相等，offline 模型仍是定義良好的函數，所以 repo **不** 拒絕它，而是在報表把該 node *標記* 為 `MISALIGNED`。
+* 無論是否對齊，合流 node 的偏移都是 **聯集區間**：$a = \min_i a_i$、$b = \max_i b_i$。中心一致時它就退化成 Distill 的 $\mathrm{rf} = \max$；不一致時它比 $\max$ 大，正是 §1.1 的例子。
 
 ### 1.3 Delay line
 
 串流帶來 offline 算術沒有的第二個問題：**各分支吐出幀的時間不同**。
 
-第 3 章說過：一個 node 要算出輸出幀 `j`，輸入必須到達 `j·S + b`。所以 `b` 較大的分支要等比較久。用 `N_i(T)` 表示「餵了 `T` 個輸入幀後，分支 `i` 已經吐出的幀數」。以 CRNN 的 residual `add = relu_1 + relu` 為例（兩者都是 `S = 2`）：
+第 3 章說過：一個 node 要算出輸出幀 $j$，輸入必須到達 $j \cdot S + b$。所以 $b$ 較大的分支要等比較久。用 $N_i(T)$ 表示「餵了 $T$ 個輸入幀後，分支 $i$ 已經吐出的幀數」。以 CRNN 的 residual `add = relu_1 + relu` 為例（兩者都是 $S = 2$）：
 
-* `relu` 的 `b = 2`：它的第 `j` 幀在輸入到達 `2j + 2` 時就能算出來。
-* `relu_1` 多經過一層 `c2`，`b = 4`：它的第 `j` 幀要等輸入到達 `2j + 4`。
+* `relu` 的 $b = 2$：它的第 $j$ 幀在輸入到達 $2j + 2$ 時就能算出來。
+* `relu_1` 多經過一層 `c2`，$b = 4$：它的第 $j$ 幀要等輸入到達 $2j + 4$。
 
-所以同樣餵了 `T` 幀，`relu` 總是比 `relu_1` 多吐出 1 幀（`(4 − 2)/S = 1`）。但 `add` 的第 `j` 幀需要 *兩個* 分支的第 `j` 幀，只能跟著慢的那條走：
+所以同樣餵了 $T$ 幀，`relu` 總是比 `relu_1` 多吐出 1 幀（$(4 - 2)/S = 1$）。但 `add` 的第 $j$ 幀需要 *兩個* 分支的第 $j$ 幀，只能跟著慢的那條走：
 
-* 合流點吐出 `N(T) = min_i N_i(T)` 幀；
-* 快的分支多出來的 `N_i(T) − N(T)` 幀（稱為 **surplus**）先存在一個小 FIFO 裡，等慢的分支追上。這個 FIFO 就是 **delay line**，在 state 表裡的角色是 `sync`。
+* 合流點吐出 $N(T) = \min_i N_i(T)$ 幀；
+* 快的分支多出來的 $N_i(T) - N(T)$ 幀（稱為 **surplus**）先存在一個小 FIFO 裡，等慢的分支追上。這個 FIFO 就是 **delay line**，在 state 表裡的角色是 `sync`。
 
 幾個要點：
 
-* 延遲以 *該分支自己* 的幀為單位；steady state 時大約是 `(b_max − b_i)/S` 幀（整除時恰好是它）。Library 不用這個近似公式，而是對 `T = 0, 1, 2, …` 逐一模擬 `N_i(T)` 得到精確值（第 6、11 章會詳細說明模擬）。
-* **Misalignment 與 delay 是兩回事。** 標記說的是 *offline* receptive field 的中心；delay line 說的是 *串流時的先後順序*，只取決於各 `b`。CRNN 的 `add` 兩條分支 `[-4, 4]` 與 `[-2, 2]` 中心都是 0（對齊），卻需要 1 幀延遲（§3.2）；反過來，兩條 `b` 相同但中心不同的分支被標記 `MISALIGNED`，卻完全不需要 delay line（練習 E1 的 causal 區塊）。
-* 所有分支的 `b` 都相同時沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。
+* 延遲以 *該分支自己* 的幀為單位；steady state 時大約是 $(b_{\max} - b_i)/S$ 幀（整除時恰好是它）。Library 不用這個近似公式，而是對 $T = 0, 1, 2, \dots$ 逐一模擬 $N_i(T)$ 得到精確值（第 6、11 章會詳細說明模擬）。
+* **Misalignment 與 delay 是兩回事。** 標記說的是 *offline* receptive field 的中心；delay line 說的是 *串流時的先後順序*，只取決於各 $b$。CRNN 的 `add` 兩條分支 $[-4, 4]$ 與 $[-2, 2]$ 中心都是 0（對齊），卻需要 1 幀延遲（§3.2）；反過來，兩條 $b$ 相同但中心不同的分支被標記 `MISALIGNED`，卻完全不需要 delay line（練習 E1 的 causal 區塊）。
+* 所有分支的 $b$ 都相同時沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。
 
 ### 1.4 串流 graph 在 sync node 做什麼
 
@@ -215,12 +214,12 @@ branch alignment (multi-input nodes; offsets in net-input frames, delay in frame
   add_1: add [-1, 2] centre=1/2 delay=0 | x [0, 0] centre=0 delay=2  -> MISALIGNED centres (spread 1/2; re-aligned by delay lines)
 ```
 
-`a + b + x` 被 trace 成兩個二元 `add`：`add = relu + relu_1`、`add_1 = add + x`。手算：
+`a + b + x` 被 trace 成兩個二元 `add`：`add = relu + relu_1`、`add_1 = add + x`。手算（模組名稱 `a`、`b` 用程式碼字體，偏移 $a$、$b$ 用數學字體）：
 
-* 分支 1：`F.pad(x, (0, 2))` 是一個 window `(k1, s1, pl0, pr2)`，`S=1, a=0, b=0`（右 padding 不影響 receptive field，第 3 章 §1.1）；接著無 padding 的 `a = Conv1d(k3)`：`a = 0`、`b = 0 + (3 − 1 − 0) = 2`。
-* 分支 2：`b = Conv1d(k3, p1)`：`a = −1`、`b = 1`。
-* `add`：`S = 1` 相同（Eq. 11 成立）；中心 `(0 + 2)/2 = 1` 對 `(−1 + 1)/2 = 0`（Eq. 12 不成立，spread 1）→ `MISALIGNED`。聯集 `a = min(0, −1) = −1`、`b = max(2, 1) = 2`、`rf = 4`（Distill 的 `rf = max = 3` 在這裡是錯的，§1.1）。
-* `add_1`：`[−1, 2]`（中心 `1/2`）遇上 `x` 的 `[0, 0]`（中心 0）→ 又是 misaligned，spread `1/2`；`rf` 仍是 4，lookahead 2。
+* 分支 1：`F.pad(x, (0, 2))` 是一個 window `(k1, s1, pl0, pr2)`，$S = 1,\ a = 0,\ b = 0$（右 padding 不影響 receptive field，第 3 章 §1.1）；接著無 padding 的模組 `a = Conv1d(k3)`：$a = 0$、$b = 0 + (3 - 1 - 0) = 2$。
+* 分支 2：模組 `b = Conv1d(k3, p1)`：$a = -1$、$b = 1$。
+* `add`：$S = 1$ 相同（Eq. 11 成立）；中心 $(0 + 2)/2 = 1$ 對 $(-1 + 1)/2 = 0$（Eq. 12 不成立，spread 1）→ `MISALIGNED`。聯集 $a = \min(0, -1) = -1$、$b = \max(2, 1) = 2$、$\mathrm{rf} = 4$（Distill 的 $\mathrm{rf} = \max = 3$ 在這裡是錯的，§1.1）。
+* `add_1`：$[-1, 2]$（中心 $1/2$）遇上 `x` 的 $[0, 0]$（中心 0）→ 又是 misaligned，spread $1/2$；$\mathrm{rf}$ 仍是 4，lookahead 2。
 
 `tests/test_report.py:54-77` 用一個等價的模型斷言的正是這些中心、延遲與 spread。
 
@@ -243,7 +242,7 @@ add    [0, 0, 0, 1, 2, 3, 4, 5, 6]
 {'add': [0, 0, 0, 0, 0, 0, 0, 0, 0], 'x': [0, 1, 2, 2, 2, 2, 2, 2, 2]}
 ```
 
-`S = 1` 時第 `j` 幀要等輸入到達 `j + b`，所以 `T` 幀後吐出 `T − b` 幀：`relu`（`b = 2`）是 `T − 2`，`relu_1`（`b = 1`）是 `T − 1`，領先一幀，存在 delay line `s3_add_sync_relu_1`（steady 1）。`x` 已吐出全部 `T` 幀，`add` 只有 `T − 2`，所以 `x` 領先 2 幀：`s4_add_1_sync_x`（steady 2）。
+$S = 1$ 時第 $j$ 幀要等輸入到達 $j + b$，所以 $T$ 幀後吐出 $T - b$ 幀：`relu`（$b = 2$）是 $T - 2$，`relu_1`（$b = 1$）是 $T - 1$，領先一幀，存在 delay line `s3_add_sync_relu_1`（steady 1）。`x` 已吐出全部 $T$ 幀，`add` 只有 $T - 2$，所以 `x` 領先 2 幀：`s4_add_1_sync_x`（steady 2）。
 
 實際一幀一幀餵，看 delay line 在前兩次呼叫填滿、之後固定不變。`res.runner()` 建立一個保存 state 的小物件，`feed(chunk)` 呼叫一次串流 forward 並更新 `run.states`（第 14 章）：
 
@@ -279,9 +278,9 @@ print([(j, sorted(deps[j])) for j in range(5)])
 [(0, [0, 1, 2]), (1, [0, 1, 2, 3]), (2, [1, 2, 3, 4]), (3, [2, 3, 4, 5]), (4, [3, 4, 5, 6])]
 ```
 
-內部的輸出（`j ≥ 1`）都讀 `[j − 1, j + 2]`：有 padding 的分支讀 `[j, j + 2]`，對稱的分支讀 `[j − 1, j + 1]`，聯集 4 幀 — 就是報表的 `rf = 4`，*不是* Distill 的 `max(3, 3) = 3`（`j = 0` 的左端被序列開頭截掉）。
+內部的輸出（$j \ge 1$）都讀 $[j - 1, j + 2]$：有 padding 的分支讀 $[j, j + 2]$，對稱的分支讀 $[j - 1, j + 1]$，聯集 4 幀 — 就是報表的 $\mathrm{rf} = 4$，*不是* Distill 的 $\max(3, 3) = 3$（$j = 0$ 的左端被序列開頭截掉）。
 
-為什麼要去掉 ReLU：ReLU 在輸入為負的地方梯度是 0，autograd 就會「看不到」那些依賴。對同一個 `x` 用原本的 `m`，`j = 0..4` 都少了最右邊那一幀。所以 `tests/test_analysis.py` 的實證檢查只用線性模型（`LINEAR_MODELS`），並且一律只斷言「實際依賴 ⊆ 公式區間」（`tests/test_analysis.py:179`）。
+為什麼要去掉 ReLU：ReLU 在輸入為負的地方梯度是 0，autograd 就會「看不到」那些依賴。對同一個 `x` 用原本的 `m`，$j = 0, \dots, 4$ 都少了最右邊那一幀。所以 `tests/test_analysis.py` 的實證檢查只用線性模型（`LINEAR_MODELS`），並且一律只斷言「實際依賴 ⊆ 公式區間」（`tests/test_analysis.py:179`）。
 
 ### 3.2 CRNN 的 `add`：對齊了，卻仍有延遲
 
@@ -291,7 +290,7 @@ print([(j, sorted(deps[j])) for j in range(5)])
   add: relu_1 [-4, 4] centre=0 delay=0 | relu [-2, 2] centre=0 delay=1  -> aligned
 ```
 
-兩條分支都是 `S = 2`、中心 0（Eq. 11 與 12 都成立），所以聯集 `[-4, 4]` 就是 Distill 的 `rf = max(9, 5) = 9`。但 §1.3 說過 `relu`（`b = 2`）比 `relu_1`（`b = 4`）早吐出一幀：
+兩條分支都是 $S = 2$、中心 0（Eq. 11 與 12 都成立），所以聯集 $[-4, 4]$ 就是 Distill 的 $\mathrm{rf} = \max(9, 5) = 9$。但 §1.3 說過 `relu`（$b = 2$）比 `relu_1`（$b = 4$）早吐出一幀：
 
 ```python
 import sys; sys.path.insert(0, "examples")
@@ -310,7 +309,7 @@ relu_1  [0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
 surplus [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 ```
 
-手算驗證：`relu` 的第 `j` 幀要等輸入到達 `2j + 2`，也就是 `T ≥ 2j + 3`，所以 `T = 3` 時吐出第 0 幀、`T = 5` 時吐出第 1 幀 …；`relu_1` 要等 `2j + 4`，晚 2 個輸入幀，也就是晚它自己的 1 幀。所以從 `T = 3` 起 `s2_add_sync_relu` 保存 1 幀的 `relu`（8 個 channel × 1 幀 × 4 bytes = 32 bytes）— 就是報表 `add` 那列的 `state_frames = 1, keeping_bytes = 32`。它產生的串流程式碼就是 §1.4 那段。
+手算驗證：`relu` 的第 $j$ 幀要等輸入到達 $2j + 2$，也就是 $T \ge 2j + 3$，所以 $T = 3$ 時吐出第 0 幀、$T = 5$ 時吐出第 1 幀 …；`relu_1` 要等 $2j + 4$，晚 2 個輸入幀，也就是晚它自己的 1 幀。所以從 $T = 3$ 起 `s2_add_sync_relu` 保存 1 幀的 `relu`（8 個 channel × 1 幀 × 4 bytes = 32 bytes）— 就是報表 `add` 那列的 `state_frames = 1, keeping_bytes = 32`。它產生的串流程式碼就是 §1.4 那段。
 
 ### 3.3 `S` 不同：在分析之前就被抓到
 
@@ -327,42 +326,46 @@ except Exception as e: print(type(e).__name__, e)
 AxisTrackingError node 'cat': fails when the example input is run (RuntimeError: Sizes of tensors must match except in dimension 1. Expected size 20 but got size 80 for tensor number 1 in the list.)
 ```
 
-一條分支 `S = 2`、另一條 `S = 1/2`，長度分別是 20 與 80：offline 模型連跑都跑不起來。`streamize` 在分析前會先試跑模型（第 8 章），以指名 `cat` 的 `AxisTrackingError` 回報。
+一條分支 $S = 2$、另一條 $S = 1/2$，長度分別是 20 與 80：offline 模型連跑都跑不起來。`streamize` 在分析前會先試跑模型（第 8 章），以指名 `cat` 的 `AxisTrackingError` 回報。
 
-反過來，stride 一致的分支完全沒問題：`Conv1d(k2, s2)` + `AvgPool1d(2)`（`tests/test_analysis.py:89-99`）合流點 `S = 2`，兩條分支的 `b` 相同，不需要 delay line；兩個 `Conv1d(k3, p1)` 分支（`tests/test_sync.py:22-32`）也一樣，沒有 `sync` state，串流 graph 裡就是一個普通的 `add`。
+反過來，stride 一致的分支完全沒問題：`Conv1d(k2, s2)` + `AvgPool1d(2)`（`tests/test_analysis.py:89-99`）合流點 $S = 2$，兩條分支的 $b$ 相同，不需要 delay line；兩個 `Conv1d(k3, p1)` 分支（`tests/test_sync.py:22-32`）也一樣，沒有 `sync` state，串流 graph 裡就是一個普通的 `add`。
 
 ## 4. 練習
 
-**E1.** `model_zoo/residual.py:9-18` 的 `ResBlock(c, k, causal)` 計算 `x + relu(bn(conv(pad(x))))`，causal 時 pad `(k − 1, 0)`，否則 `(k//2, k − 1 − k//2)`。取 `k = 4`、非 causal，算兩條分支的 `[a, b]`、centre spread 與 delay line。這個 node 會被標記嗎？
+**E1.** `model_zoo/residual.py:9-18` 的 `ResBlock(c, k, causal)` 計算 `x + relu(bn(conv(pad(x))))`，causal 時 pad `(k − 1, 0)`，否則 `(k//2, k − 1 − k//2)`。取 $k = 4$、非 causal，算兩條分支的 $[a, b]$、centre spread 與 delay line。這個 node 會被標記嗎？
 
 <details><summary>參考解答</summary>
 
-Padding `(2, 1)`：conv 分支 `a = −2`、`b = 0 + (4 − 1 − 2) = 1`、中心 `−1/2`；identity 分支 `[0, 0]`、中心 0。Spread `1/2` → 標記 `MISALIGNED`（偶數 kernel 永遠無法置中）。identity 分支的 `b = 0` 比 conv 分支的 `1` 小，領先 1 幀：它上面有一個 1 幀的 `sync` state（`streamize(ResBlock(4, 4).eval(), torch.randn(1, 4, 48))` 會得到 `s2_add_sync_x`，steady 1 幀）。
+Padding `(2, 1)`：conv 分支 $a = -2$、$b = 0 + (4 - 1 - 2) = 1$、中心 $-1/2$；identity 分支 $[0, 0]$、中心 0。Spread $1/2$ → 標記 `MISALIGNED`（偶數 kernel 永遠無法置中）。identity 分支的 $b = 0$ 比 conv 分支的 $1$ 小，領先 1 幀：它上面有一個 1 幀的 `sync` state（`streamize(ResBlock(4, 4).eval(), torch.randn(1, 4, 48))` 會得到 `s2_add_sync_x`，steady 1 幀）。
 
-跑 `residual_causal_and_noncausal`（`model_zoo/residual.py:26-28`，區塊為 `k3 causal → k4 → k7 causal`）會印出三個被標記的合流點：`add`（spread 1、delay 0）、`add_1`（`k4` 區塊：`add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`，spread `1/2`）與 `add_2`（spread 3、delay 0）。只有 `k4` 區塊需要 delay line（`s4_add_1_sync_add`，1 幀）：causal 區塊兩條分支的 `b` 相同，所以它們在 *中心* 上 misaligned（`−(k−1)/2` 對 0），但在 *時間* 上從不需要等待 — 這就是 §1.3 說的「misalignment 與 delay 是兩回事」。
+跑 `residual_causal_and_noncausal`（`model_zoo/residual.py:26-28`，區塊為 `k3 causal → k4 → k7 causal`）會印出三個被標記的合流點：`add`（spread 1、delay 0）、`add_1`（`k4` 區塊：`add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`，spread $1/2$）與 `add_2`（spread 3、delay 0）。只有 `k4` 區塊需要 delay line（`s4_add_1_sync_add`，1 幀）：causal 區塊兩條分支的 $b$ 相同，所以它們在 *中心* 上 misaligned（$-(k - 1)/2$ 對 0），但在 *時間* 上從不需要等待 — 這就是 §1.3 說的「misalignment 與 delay 是兩回事」。
 </details>
 
-**E2.** 為什麼報表用 `(a + b)/2` 算中心，而不是 Distill 的 `−P + (r − 1)/2`？
+**E2.** 為什麼報表用 $(a + b)/2$ 算中心，而不是 Distill 的 $-P + (r - 1)/2$？
 
 <details><summary>參考解答</summary>
 
-兩者相等：`−P = a` 且 `r = b − a + 1`，所以 `−P + (r − 1)/2 = a + (b − a)/2 = (a + b)/2`。Repo 的形式對合流 node 本身（聯集區間）也適用，而且在分數幀率的路徑上仍是 `Fraction`。
+兩者相等：$-P = a$ 且 $r = b - a + 1$，所以
+
+$$-P + \frac{r - 1}{2} = a + \frac{b - a}{2} = \frac{a + b}{2}$$
+
+Repo 的形式對合流 node 本身（聯集區間）也適用，而且在分數幀率的路徑上仍是 `Fraction`。
 </details>
 
 **E3.** 在 misaligned 例子裡，`add_1` 顯示 `x` 的 `delay=2`。若把運算元順序換成 `x + relu(...) + relu(...)`，預測各延遲，再驗證。
 
 <details><summary>參考解答</summary>
 
-延遲只取決於 lookahead 的差，與運算元順序無關：第一個 `add`（`x + relu`）得到 `x` delay 2、`relu` delay 0；第二個（`add + relu_1`）得到 `relu_1`（`b = 1`）delay 1。報表印出 `add: x [0, 0] centre=0 delay=2 | relu [0, 2] centre=1 delay=0` 與 `add_1: add [0, 2] centre=1 delay=0 | relu_1 [-1, 1] centre=0 delay=1`；state 為 `s2_add_sync_x`（2 幀）與 `s4_add_1_sync_relu_1`（1 幀）— 同樣 3 幀的延遲，只是掛在不同 node 上。兩個 node 仍都被標記。
+延遲只取決於 lookahead 的差，與運算元順序無關：第一個 `add`（`x + relu`）得到 `x` delay 2、`relu` delay 0；第二個（`add + relu_1`）得到 `relu_1`（$b = 1$）delay 1。報表印出 `add: x [0, 0] centre=0 delay=2 | relu [0, 2] centre=1 delay=0` 與 `add_1: add [0, 2] centre=1 delay=0 | relu_1 [-1, 1] centre=0 delay=1`；state 為 `s2_add_sync_x`（2 幀）與 `s4_add_1_sync_relu_1`（1 幀）— 同樣 3 幀的延遲，只是掛在不同 node 上。兩個 node 仍都被標記。
 </details>
 
 **E4.** `tests/test_sync.py:61-70` 計算 `x * y.unsqueeze(1) + y[0]`，其中 `x` 是 `(B, C, T)`、`y` 是 `(B, T)`，所以三個運算元的形狀是 `(B, C, T)`、`(B, 1, T)`、`(T,)`。(a) 最後的 `add` 是 `SYNC` 還是 `POINTWISE`？(b) `_elementwise` 怎麼確認 `(T,)` 的時間軸和其他運算元對得上？(c) 改成加一個固定長度的常數 `x + torch.ones(1, 1, 30)`（輸入長度也是 30）會怎樣？
 
 <details><summary>參考解答</summary>
 
-(a) `SYNC`：它的兩個輸入 `mul` 與 `getitem`（`y[0]`）都帶時間軸，而且是不同的 node。兩者的 `b` 相同，所以不需要 delay line。
+(a) `SYNC`：它的兩個輸入 `mul` 與 `getitem`（`y[0]`）都帶時間軸，而且是不同的 node。兩者的 $b$ 相同，所以不需要 delay line。
 
-(b) `registry.py:151-155`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 `1 − 0 = 1`，`(B, C, T)` 是 `3 − 2 = 1`，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
+(b) `registry.py:151-155`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 $1 - 0 = 1$，`(B, C, T)` 是 $3 - 2 = 1$，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
 
 (c) offline 在長度 30 時可以跑，但 streamize 用另一個長度試跑模型時就失敗了：
 
@@ -375,4 +378,4 @@ AxisTrackingError node 'add': fails when the sequence length changes (RuntimeErr
 
 ## 下一章
 
-[第 5 章 — 分數幀率與最小 hop](ch05_fractional_rates_and_min_hop_zh.md)：transposed convolution 與 upsampling 讓 `S` 變成分數；這對 `a, b`、hop 與 receptive-field 界限有什麼影響。
+[第 5 章 — 分數幀率與最小 hop](ch05_fractional_rates_and_min_hop_zh.md)：transposed convolution 與 upsampling 讓 $S$ 變成分數；這對 $a, b$、hop 與 receptive-field 界限有什麼影響。
