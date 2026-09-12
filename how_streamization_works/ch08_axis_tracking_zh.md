@@ -31,11 +31,11 @@
 * 累積 stride 很大時（ResNet 的 `S = 32`），多加幾幀可能完全不改變深層的輸出長度，那些 node 會被誤判為沒有時間軸（練習 E2）。加倍一定會改變所有下游長度。
 * 由 stride-`P` 的區塊加 skip connection 組成的模型（U-Net）只在 `L` 是 `P` 的倍數時能跑；若 `L` 本身能跑，`2L` 保留了整除性。
 
-有些模型只接受 `L0 + k·P` 形式的長度（valid conv 加 skip，Demucs 的 `P = 256`，第 16 章），這種模型連 `2L` 也跑不動。`_propagate_all` 接著依序試 `L + d`，`d` 取自 *smooth numbers* `2^a 3^b 5^c`（`≤ 8192` 共 167 個，`axis.py:113-126`），直到有一個能跑，並警告你下次直接傳 `length_step=d`（§3.4）。
+有些模型只接受 `L0 + k·P` 形式的長度（valid conv 加 skip，Demucs 的 `P = 256`，第 16 章），這種模型連 `2L` 也跑不動。`_propagate_all` 接著依序試 `L + d`，`d` 取自 *smooth numbers* `2^a 3^b 5^c`（`≤ 8192` 共 167 個，`axis.py:111-124`），直到有一個能跑，並警告你下次直接傳 `length_step=d`（§3.4）。
 
 ### 1.3 信任但要驗證：各 Kind 的長度檢查
 
-找到時間軸之後，registry 的 handler（第 9 章）會從 module 或呼叫參數讀出 op 的參數（`k, s, pl, pr, …`），給出這個 node 的 `TemporalSpec`。三次 shape run 則是對同一個 op 的「獨立觀察」。`_check`（`axis.py:227-257`）把兩者比對：用 handler 給的 Kind 與參數，從參考輸入的長度 `L_in`「預測」輸出長度；若任一次 run 觀察到的 `L_out` 不同，就代表分類錯了，`AxisTrackingError` 會明說哪裡不符。讀錯的 `kernel_index`、綁錯的 functional 參數、或被誤分類為 `LAYOUT` 的 op（例如把時間軸合併掉的 flatten，第 7 章練習 E4）都會在這裡被抓到，不會默默產生錯的串流。
+找到時間軸之後，registry 的 handler（第 9 章）會從 module 或呼叫參數讀出 op 的參數（`k, s, pl, pr, …`），給出這個 node 的 `TemporalSpec`。三次 shape run 則是對同一個 op 的「獨立觀察」。`_check`（`axis.py:225-255`）把兩者比對：用 handler 給的 Kind 與參數，從參考輸入的長度 `L_in`「預測」輸出長度；若任一次 run 觀察到的 `L_out` 不同，就代表分類錯了，`AxisTrackingError` 會明說哪裡不符。讀錯的 `kernel_index`、綁錯的 functional 參數、或被誤分類為 `LAYOUT` 的 op（例如把時間軸合併掉的 flatten，第 7 章練習 E4）都會在這裡被抓到，不會默默產生錯的串流。
 
 ### 1.4 動態長度
 
@@ -45,22 +45,20 @@
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 包裝過的 `ShapeProp` | `axis.py:28-56` `_Prop` | 點名失敗的 node（第 2 章練習 E4） |
-| meta → shape / dtype 樹 | `axis.py:59-72` `_shape_tree`、`_dtype_tree` | tuple 輸出對應 tuple |
-| 每個 node 的紀錄 | `axis.py:79-87` `ShapeRuns` | `base, longer, batch, dtype, time_dim, batch_dim, error` |
-| 唯一變動維規則 | `axis.py:90-100` `_varying_dim` | 兩個 `AxisTrackingError` 丟出點（94、99） |
-| tuple 輸出 | `axis.py:103-106` `_infer_tree` | 遞迴進入 `(y, h)` 的 shape |
-| 加長輸入 | `axis.py:109-110` `_extend` | 把第 0 幀重複 `n` 次接在後面 |
-| smooth numbers | `axis.py:113-126` `_candidate_steps` | `2^a 3^b 5^c ≤ 8192` |
-| 三次 run | `axis.py:129-159` `_propagate_all` | `L`，再 `2L` 或搜尋，再 `B + 1` |
-| 收集 run | `axis.py:162-204` `run_shape_props` | 推論 `time_dim` / `batch_dim`；延後錯誤 |
-| 各 Kind 的長度規則 | `axis.py:212-224` `_expected_out_len` | |
-| 一致性檢查 | `axis.py:227-257` `_check` | 三個丟出點（230、237、257） |
-| 動態長度規則 | `axis.py:260-261, 277-286` | `_DYN_OK_METHODS`、`_DYN_OK_FUNCTIONS` |
-| 最終 state 規則 | `axis.py:287-290` | |
-| 主迴圈 | `axis.py:269-305` `classify_graph` | 先引數規則，再 handler，再延後錯誤，再 `_check` |
-
-（`ShapeRuns.longer` 的註解寫著「length L + 7」，那是舊版的遺跡；實際的較長長度是 `2L` 或 `L + d`。）
+| 包裝過的 `ShapeProp` | `axis.py:26-54` `_Prop` | 點名失敗的 node（第 2 章練習 E4） |
+| meta → shape / dtype 樹 | `axis.py:57-70` `_shape_tree`、`_dtype_tree` | tuple 輸出對應 tuple |
+| 每個 node 的紀錄 | `axis.py:77-85` `ShapeRuns` | `base, longer, batch, dtype, time_dim, batch_dim, error` |
+| 唯一變動維規則 | `axis.py:88-98` `_varying_dim` | 兩個 `AxisTrackingError` 丟出點（92、97） |
+| tuple 輸出 | `axis.py:101-104` `_infer_tree` | 遞迴進入 `(y, h)` 的 shape |
+| 加長輸入 | `axis.py:107-108` `_extend` | 把第 0 幀重複 `n` 次接在後面 |
+| smooth numbers | `axis.py:111-124` `_candidate_steps` | `2^a 3^b 5^c ≤ 8192` |
+| 三次 run | `axis.py:127-157` `_propagate_all` | `L`，再 `2L` 或搜尋，再 `B + 1` |
+| 收集 run | `axis.py:160-202` `run_shape_props` | 推論 `time_dim` / `batch_dim`；延後錯誤 |
+| 各 Kind 的長度規則 | `axis.py:210-222` `_expected_out_len` | |
+| 一致性檢查 | `axis.py:225-255` `_check` | 三個丟出點（228、235、255） |
+| 動態長度規則 | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`、`_DYN_OK_FUNCTIONS` |
+| 最終 state 規則 | `axis.py:285-288` | |
+| 主迴圈 | `axis.py:267-303` `classify_graph` | 先引數規則，再 handler，再延後錯誤，再 `_check` |
 
 ### 2.1 `_Prop`：會怪對 node 的 `ShapeProp`
 
@@ -76,7 +74,7 @@ def run_node(self, n):
         raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
 ```
 
-第 2 章練習 E4 說明過為什麼要自己寫 `run_node`：內建 `ShapeProp` 遇到例外會印出整段 traceback、再改丟 `RuntimeError`，`_Prop` 則把它轉成一行、指名 node 的 `AxisTrackingError`。`what` 是 `"example input is run"`、`"sequence length changes"`、`"batch size changes"` 之一，所以訊息會說「是哪一次 run」壞掉（§3.2）。接下來的第 43–55 行和內建版本一樣，用 `map_aggregate` 為每個 tensor 存 `TensorMetadata`（回傳 `(y, h)` 的 GRU 因此得到一個 tuple），另外多記一個 `meta["type"]`。`run_shape_props` 在 `:181-182` 用 `from None` 再丟一次錯誤，去掉 Interpreter 附加的「While executing …」雜訊。
+第 2 章練習 E4 說明過為什麼要自己寫 `run_node`：內建 `ShapeProp` 遇到例外會印出整段 traceback、再改丟 `RuntimeError`，`_Prop` 則把它轉成一行、指名 node 的 `AxisTrackingError`。`what` 是 `"example input is run"`、`"sequence length changes"`、`"batch size changes"` 之一，所以訊息會說「是哪一次 run」壞掉（§3.2）。接下來的第 41–53 行和內建版本一樣，用 `map_aggregate` 為每個 tensor 存 `TensorMetadata`（回傳 `(y, h)` 的 GRU 因此得到一個 tuple），另外多記一個 `meta["type"]`。`run_shape_props` 在 `:179-180` 用 `from None` 再丟一次錯誤，去掉 Interpreter 附加的「While executing …」雜訊。
 
 ### 2.2 規則本身
 
@@ -95,7 +93,7 @@ def _varying_dim(s0, s1, name: str, what: str) -> Optional[int]:
     return diff[0]
 ```
 
-`s0`、`s1` 是同一個 node 在兩次 run 的 shape；`diff` 是大小不同的那些維。三個分支就是 §1.1 的三種結果。當 node 的輸出是 tuple 時，`_infer_tree`（`:103-106`）對每個元素分別套用它，例如 GRU 得到 `(1, None)`。同一個函式也用來找 batch 軸（`what = "batch"`），但 batch 的失敗會被吞掉（`run_shape_props:197-202`）— batch 軸只是為了第 7 章的 `'B'` 符號，不是正確性的必要條件。
+`s0`、`s1` 是同一個 node 在兩次 run 的 shape；`diff` 是大小不同的那些維。三個分支就是 §1.1 的三種結果。當 node 的輸出是 tuple 時，`_infer_tree`（`:101-104`）對每個元素分別套用它，例如 GRU 得到 `(1, None)`。同一個函式也用來找 batch 軸（`what = "batch"`），但 batch 的失敗會被吞掉（`run_shape_props:195-200`）— batch 軸只是為了第 7 章的 `'B'` 符號，不是正確性的必要條件。
 
 ### 2.3 三次 run
 
@@ -123,7 +121,7 @@ if length_step is None and d != L:
 * `_extend(x, t, d)` 沿時間軸 `t` 接上 `d` 份第 0 幀，所以第一個候選 `d = L` 正好就是 `2L`；之後才是 smooth numbers。若使用者傳了 `length_step`，就只試那一個。
 * 全部候選都失敗（`for … else`）時，丟出第一次失敗的錯誤 — 那通常是最有意義的一個。
 
-batch run（`:150-157`）是可選的：若失敗，警告會說「batch axis tracking disabled: node '…' …; pass batch_dim=None to silence」，所有 `batch_dim` 變成 `None`（§3.5）。第 158 行最後再用原本的輸入跑一次，讓 `node.meta` 停在 base shape 給後面的階段用。
+batch run（`:148-155`）是可選的：若失敗，警告會說「batch axis tracking disabled: node '…' …; pass batch_dim=None to silence」，所有 `batch_dim` 變成 `None`（§3.5）。第 156 行最後再用原本的輸入跑一次，讓 `node.meta` 停在 base shape 給後面的階段用。
 
 ### 2.4 一致性檢查
 
@@ -144,7 +142,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     return None
 ```
 
-這些就是第 3 章（conv）、第 5 章（transposed conv、upsample、crop）的 offline 輸出長度公式。`_check` 先處理幾種特例：輸出竟然隨長度改變的 `CONST`（`:229-230`，例如對動態長度做 `arange`）、時間軸變成 `None` 的非 `CONST`（`:236-237`，「time axis lost」），以及 placeholder、`output` node、tuple 輸出（直接略過）。然後找參考輸入（`:241-249`：第一個時間維等於 `spec.time_dim` 的輸入 node），對 base 與 longer 兩次 run 各比對一次：
+這些就是第 3 章（conv）、第 5 章（transposed conv、upsample、crop）的 offline 輸出長度公式。`_check` 先處理幾種特例：輸出竟然隨長度改變的 `CONST`（`:227-228`，例如對動態長度做 `arange`）、時間軸變成 `None` 的非 `CONST`（`:234-235`，「time axis lost」），以及 placeholder、`output` node、tuple 輸出（直接略過）。然後找參考輸入（`:239-247`：第一個時間維等於 `spec.time_dim` 的輸入 node），對 base 與 longer 兩次 run 各比對一次：
 
 ```python
 # streamization/axis.py:250-255
@@ -160,7 +158,7 @@ for run in ("base", "longer"):
 
 ### 2.5 主迴圈與延後錯誤
 
-`classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`:277-290`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
+`classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`:275-288`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
 
 ```python
 # streamization/axis.py:289-298
@@ -236,7 +234,7 @@ bad_flatten_time | node = body_1 | reason = fails when the sequence length chang
 bad_linear_over_time | node = body_0 | reason = fails when the sequence length changes (RuntimeError: mat1 and mat2 shapes cannot be multiplied (2x40 and 20x20))
 ```
 
-兩者都來自 `_Prop.run_node`（`axis.py:42`），發生在第二次 run：`Flatten(1) → Linear(40, 3)` 與沿時間軸的 `Linear(20, 20)` 都把序列長度寫死在權重的 shape 裡，在 `2L` 根本跑不動。這種模型永遠過不了 shape run。（單獨一個 `x.flatten(1)` 在 `2L` 是「跑得動」的；它稍後才被 `_check` 抓到，見第 7 章練習 E4。）
+兩者都來自 `_Prop.run_node`（`axis.py:40`），發生在第二次 run：`Flatten(1) → Linear(40, 3)` 與沿時間軸的 `Linear(20, 20)` 都把序列長度寫死在權重的 shape 裡，在 `2L` 根本跑不動。這種模型永遠過不了 shape run。（單獨一個 `x.flatten(1)` 在 `2L` 是「跑得動」的；它稍後才被 `_check` 抓到，見第 7 章練習 E4。）
 
 ### 3.3 延後錯誤：attention
 
@@ -372,18 +370,18 @@ print(inf["transpose"].out_time_dim, inf["transpose"].batch_dim)      # 0 2
 深層的輸出長度大約是 `L/32`；多加 7 個輸入幀很可能讓它完全不變，`_varying_dim` 就找不到任何變動的維，把那些 node 當成沒有時間軸（或讓 `_check` 抱怨）。把 `L` 加倍必定改變所有下游長度，而且對需要 `L ≡ 0 (mod P)` 的 U-Net 類模型保留了整除性。
 </details>
 
-**E3.** `streamize(m, torch.randn(20), time_dim=-1)` — 1-D、沒有 batch 的輸入。`run_shape_props` 怎麼處理 batch 軸（`axis.py:168-171`）？
+**E3.** `streamize(m, torch.randn(20), time_dim=-1)` — 1-D、沒有 batch 的輸入。`run_shape_props` 怎麼處理 batch 軸（`axis.py:166-169`）？
 
 <details><summary>參考解答</summary>
 
-`t = 0` 與 `b = 0`（預設 `batch_dim = 0`）重合，所以第 171 行把 `b` 設成 `None`：batch run 靜靜地跳過，每個 node 的 `batch` 與 `batch_dim` 都是 `None`，所有 state shape 用具體大小而不是 `'B'`。明確傳 `batch_dim=None` 可以直接表達這個意圖。
+`t = 0` 與 `b = 0`（預設 `batch_dim = 0`）重合，所以第 169 行把 `b` 設成 `None`：batch run 靜靜地跳過，每個 node 的 `batch` 與 `batch_dim` 都是 `None`，所有 state shape 用具體大小而不是 `'B'`。明確傳 `batch_dim=None` 可以直接表達這個意圖。
 </details>
 
 **E4.** `x + torch.arange(x.size(-1))` — 哪條規則先拒絕它？訊息是什麼？動手試試（`model_zoo/unsupported.py:77-79`）。
 
 <details><summary>參考解答</summary>
 
-`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry.py:805`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry.py:185-187`），而 `arange` 的引數是整數。更早一步，`axis.py:277-286` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
+`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry.py:805`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry.py:185-187`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
 </details>
 
 ## 下一章
