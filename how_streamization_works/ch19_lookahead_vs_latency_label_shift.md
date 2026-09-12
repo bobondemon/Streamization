@@ -8,13 +8,13 @@
 * See that shifting the training labels by `d` frames gives latency `b − d`, and that `d = b` turns any network into a causal model, exactly equivalent to rewriting every padding as left padding.
 * Understand what is traded away (future context), the boundary subtlety, and what happens when `b` is not a multiple of the output stride `S`.
 
-Prerequisites: [Chapter 3](ch03_receptive_field_single_path.md) (`[j·S + a, j·S + b]`), [Chapter 6](ch06_exact_fifo_semantics.md) (lookahead, warm-up, `flush()`).
+Prerequisites: [Chapter 3](ch03_receptive_field_single_path.md) (`[j·S + a, j·S + b]`, the anchor `j·S`), [Chapter 4](ch04_multipath_alignment.md) (the receptive-field centre `(a + b)/2`), [Chapter 6](ch06_exact_fifo_semantics.md) (lookahead, warm-up, `flush()`, the CRNN of §3.3). Exercise E4 uses the Demucs dns48 of [Chapter 16](ch16_case_study_demucs_dns48.md).
 
 ## 1. Concept
 
 ### 1.1 What the report's `lookahead` does and does not say
 
-`lookahead = max(b, 0)` (`temporal.py:147-149`) is a statement about the *graph*: output frame `j` is a function of net-input frames up to `j·S + b`, so the streaming graph cannot emit it before that input frame has arrived. The analysis knows nothing about what output frame `j` *means*. Whether "output `j`" is the answer for time `j·S`, for time `j·S + b`, or for anything else is decided by the training targets, not by the architecture.
+`lookahead = max(b, 0)` (`temporal.py:146-148`) is a statement about the *graph*: output frame `j` is a function of net-input frames up to `j·S + b`, so the streaming graph cannot emit it before that input frame has arrived. The analysis knows nothing about what output frame `j` *means*. Whether "output `j`" is the answer for time `j·S`, for time `j·S + b`, or for anything else is decided by the training targets, not by the architecture.
 
 Real latency is therefore
 
@@ -22,7 +22,7 @@ Real latency is therefore
 latency (in input frames)  =  b − d          where d = the time the label of output j sits at, relative to the anchor j·S
 ```
 
-plus the buffering of the hop (a frame is only processed when the chunk containing it arrives) and the compute time. The README's Demucs example spells the first part out as *algorithmic latency = lookahead + hop*, with `d = 0`.
+plus the buffering of the hop (a frame is only processed when the chunk containing it arrives) and the compute time. The Demucs example of ch16 §1.4 (the line printed by `examples/demucs_dns48.py:100`) writes it as *algorithmic latency = lookahead + hop*, which is the `d = 0` reading.
 
 ### 1.2 Shifting the labels by `d`
 
@@ -39,7 +39,7 @@ So the answer to "does lookahead 6 mean 6 frames of latency?" is *only if the la
 
 ### 1.3 `d = b` is exactly causal padding
 
-Take a chain of windows with symmetric padding. Relabelling the outputs by `+b` is the same function as replacing every layer's `(pl, pr)` by `(pl + pr, 0)`: for a single conv with kernel `k` and padding `k//2`, output `j` reads `x[j − k//2 … j + k//2]`; a left-padded conv with padding `k − 1` produces, at index `j + k//2`, the very same window. Composing layers composes the shifts, and the total shift is `b`. This is why a "causal TCN" is nothing but a non-causal TCN whose outputs are read `b` frames later.
+Take a chain of windows with symmetric padding. Relabelling the outputs by `+b` is the same function as replacing every layer's `(pl, pr)` by `(pl + pr, 0)`: for a single conv with kernel `k` and padding `k//2`, output `j` reads `x[j − k//2 … j + k//2]`; a left-padded conv with padding `k − 1` produces, at index `j + k//2`, the very same window. Composing layers composes the shifts, and the total shift is `b`. This is why a "causal TCN" (temporal convolutional network: a stack of 1-D convs along time, such as the zoo's `conv_causal_tcn`) is nothing but a non-causal TCN whose outputs are read `b` frames later.
 
 Consequently there is **no free lunch**: the network trained with `d = b` has exactly the receptive field `[a − b, 0]` of the causal version. It cannot see the future, and its accuracy equals that of a causal model of the same context, not that of the non-causal one. The non-causal architecture's advantage (future context) is precisely what `d` trades for latency, one frame per frame. The choice is therefore purely practical:
 
@@ -48,9 +48,9 @@ Consequently there is **no free lunch**: the network trained with `d = b` has ex
 
 ### 1.4 Two subtleties
 
-**Boundaries.** The equivalence of §1.3 is exact in the interior of a sequence but not at its ends: at output `j = 0` the symmetric model's second layer reads its own *zero* padding, whereas the causal model at index `b` reads `relu(conv1(zero-padded x) + bias) ≠ 0` for those positions. It is the same effect that makes `flush()` necessary (ch06 §1.4): padding must be injected *per layer*, not at the network input. Training with shifted labels therefore trains a model that behaves like the causal one everywhere except in the first and last `b` frames, and the last `d` output frames have no label at all and must be masked. In streaming terms, with `d = b` the frames that `flush()` would emit are exactly the ones you no longer need.
+**Boundaries.** The equivalence of §1.3 is exact in the interior of a sequence but not at its ends: at output `j = 0` the symmetric model's second layer reads its own *zero* padding, whereas the causal model at index `b` reads `relu(conv1(zero-padded x) + bias) ≠ 0` for those positions. It is the same effect that makes `flush()` necessary (ch06 §1.4): padding must be injected *per layer*, not at the network input. Training with shifted labels therefore trains a model that differs from the causal one only in a few frames at the start of a sequence (at most `b`; in §3.1 only `j = 0`), while at the end the last `d` output frames have no label at all and must be masked. In streaming terms, with `d = b` the frames that `flush()` would emit are exactly the ones you no longer need (§3.2 measures this).
 
-**Fractional relation between `b` and `S`.** The shift is in *input* frames, but labels are often one per *output* frame. The CRNN has `S_out = 4` and `b = 6`, and `6 / 4` is not an integer. Shifting by 1 output frame (4 input frames) leaves 2 frames of latency; shifting by 2 output frames (8 input frames) makes the model forecast 2 frames. To land exactly on zero either label at the input frame rate, or make the architecture causal, where the report tells you `lookahead = 0` directly. (The receptive-field *centre* `(a + b)/2` of ch04 is the other convention people use for "the time an output frame describes"; it is a different `d`, `d = (a + b)/2`.)
+**Fractional relation between `b` and `S`.** The shift is in *input* frames, but labels are often one per *output* frame. The CRNN (`examples/crnn.py`, ch06 §3.3) has `S_out = 4` and `b = 6` (§3.4), and `6 / 4` is not an integer. Shifting by 1 output frame (4 input frames) leaves 2 frames of latency; shifting by 2 output frames (8 input frames) makes the model forecast 2 frames. To land exactly on zero either label at the input frame rate, or make the architecture causal, where the report tells you `lookahead = 0` directly. (The receptive-field *centre* `(a + b)/2` of ch04 is the other convention people use for "the time an output frame describes"; it is a different `d`, `d = (a + b)/2`.)
 
 ## 2. Where it lives in the code
 
@@ -58,13 +58,13 @@ Nothing in the library implements label shifting; it is a training-time decision
 
 | concept | code | note |
 |---|---|---|
-| structural lookahead per node | `streamization/temporal.py:147-149` `NodeInfo.lookahead` | `max(b, 0)` |
-| network lookahead (summary) | `streamization/analysis.py:47-49`, `:322` | first time-bearing output |
+| structural lookahead per node | `streamization/temporal.py:146-148` `NodeInfo.lookahead` | `max(b, 0)` |
+| network lookahead (summary) | `streamization/analysis.py:47-49`, `:318-320` | first time-bearing output (`output_infos[0]`) |
 | `b` rule for windows | `streamization/analysis.py:132-135` | `b' = b + (k_eff − 1 − pl)·S`: symmetric padding → `b > 0`, left padding `pl = k_eff − 1` → `b' = b` |
 | when output `j` is emitted | `streamization/analysis.py:218` | `N = max(0, (pl + N_in − k_fwd)//s + 1)`: frame `j` exists once input `j·S + b` is in |
-| `flush()` frames | `streamization/builder.py:364-367` | the last `b` frames, produced from each layer's right padding |
-| latency = lookahead + hop | `examples/demucs_dns48.py` (printed line `algorithmic latency`) | `d = 0` reading |
-| causal padding in the zoo | `model_zoo/conv.py:9-24` `CausalBlock`, `model_zoo/residual.py:9-18` `ResBlock(causal=True)` | `ConstantPad1d((k−1)·d, 0)` / `F.pad(x, (k−1, 0))` |
+| `flush()` frames | `streamization/builder.py:364-367` | each layer appends its own `pr` padding frames and counts with `k_eff`; for `S = 1` this emits the last `b` frames |
+| latency = lookahead + hop | `examples/demucs_dns48.py:100` (printed line `algorithmic latency`) | `d = 0` reading |
+| causal padding in the zoo | `model_zoo/conv.py:9-16` `CausalBlock` (`conv_causal_tcn` at `:19-21`), `model_zoo/residual.py:9-18` `ResBlock(causal=True)` | `ConstantPad1d((k−1)·d, 0)` / `F.pad(x, (k−1, 0))` |
 
 The one line that decides whether a layer adds lookahead:
 
@@ -134,6 +134,23 @@ after input frame 5: 3 outputs (newest j = 2)
 
 Output `j` appears when input frame `j + 3` has been fed. If `j` is the answer for time `j` (`d = 0`), it is 3 frames late; if it is trained as the answer for time `j + 3` (`d = 3`), it arrives exactly on time.
 
+Feed the rest of the input, call `flush()`, and do the same with the causal model:
+
+```python
+got += sum(run.feed(x[..., t:t+1]).shape[-1] for t in range(6, 40))
+print("sym:    streamed", got, "flush", run.flush().shape[-1])
+run_c = rc.runner()
+got_c = sum(run_c.feed(x[..., t:t+1]).shape[-1] for t in range(40))
+print("causal: streamed", got_c, "flush", run_c.flush().shape[-1])
+```
+
+```
+sym:    streamed 37 flush 3
+causal: streamed 40 flush 0
+```
+
+The symmetric model's last `b = 3` frames have to be computed by `flush()` from each layer's right padding; trained with `d = 3`, their labels lie past the end of the sequence, so they are exactly the frames §1.4 says to mask and no longer need. The causal model has no right padding, emits every frame as soon as its last input arrives, and `flush()` emits nothing (§1.3, "needs no `flush()`").
+
 ### 3.3 The latency / accuracy knob, measured
 
 Target `y_t = (x_{t−1} + x_t + x_{t+1}) / 3` with `x ~ N(0, 1)`: one frame of genuine future is needed. Train the `Sym` model (`b = 3`) with labels shifted by `d`, i.e. output `j` predicts `y_{j+d}`:
@@ -167,10 +184,35 @@ With one or more frames of future context the task is solved. At `d = 3` (causal
 ```python
 import sys; sys.path.insert(0, "examples"); from crnn import CRNN
 rr = streamize(CRNN().eval(), torch.randn(1, 1, 256))
-print(rr.analysis.effective_stride, rr.analysis.lookahead)          # 4 6.0
+print(rr.analysis.effective_stride, rr.analysis.lookahead)
 ```
 
-Labels are one per output frame (every 4 input frames). Shifting by one output frame gives `d = 4`, latency `6 − 4 = 2` input frames; by two, `d = 8`, a 2-frame forecast. Zero latency needs labels at the input rate or a causal rewrite of `c1`, `c2` and the pool (which then reports `lookahead = 0`).
+```
+4 6.0
+```
+
+Labels are one per output frame (every 4 input frames). Shifting by one output frame gives `d = 4`, latency `6 − 4 = 2` input frames; by two, `d = 8`, a 2-frame forecast. Zero latency needs labels at the input rate or a causal rewrite of `c1`, `c2` and `pool` (`examples/crnn.py:20-22`). By the rule of §2 their `b` increments are 2 for `c1`, `1·2 = 2` for `c2` and `1·2 = 2` for `pool`, 6 in total; move all their padding to the left:
+
+```python
+class CausalCRNN(CRNN):
+    def __init__(self):
+        super().__init__(); self.c1.padding = (0,); self.c2.padding = (0,)   # padded on the left by F.pad in forward instead
+    def forward(self, x):
+        y = torch.relu(self.c1(F.pad(x, (4, 0))))
+        y = torch.relu(self.c2(F.pad(y, (2, 0)))) + y
+        y = self.pool(F.pad(y, (1, 0), value=float("-inf")))                 # pad a max pool with -inf so the max is unaffected
+        y, _ = self.gru(y.transpose(1, 2))
+        return self.fc(y)
+
+rc2 = streamize(CausalCRNN().eval(), torch.randn(1, 1, 256))
+print(rc2.analysis.effective_stride, rc2.analysis.lookahead, rc2.analysis.receptive_field)
+```
+
+```
+4 0.0 inf
+```
+
+The report now says `lookahead = 0` directly. The receptive field is `inf` because the GRU makes `a = −inf` (unbounded into the past), independently of the padding.
 
 ## 4. Exercises
 
@@ -192,7 +234,19 @@ Latency `6 − 5 = 1` frame; future context 1 frame; the last `d = 5` output fra
 
 <details><summary>Answer</summary>
 
-Replace `padding=2` by `F.pad(x, (4, 0))` before `c1` and `padding=1` by `F.pad(·, (2, 0))` before `c2` (the `Causal` class of §3.1), or use `ConstantPad1d((k−1, 0))` as `model_zoo/conv.py:9-24` does. `streamize` reports `lookahead 0.0, receptive_field 7.0`: `a` moved from `−3` to `−6`, `b` from `3` to `0`, `b − a + 1` is still 7.
+Replace `padding=2` by `F.pad(x, (4, 0))` before `c1` and `padding=1` by `F.pad(·, (2, 0))` before `c2` (the `Causal` class of §3.1), or use `ConstantPad1d((k−1, 0))` as `model_zoo/conv.py:9-24` does. Check it with the `r` (`Sym`) and `rc` (`Causal`) of §3.1; `effective_padding` is the output's `−a` (`report.py:128-134`):
+
+```python
+for res in (r, rc):
+    print(res.analysis.effective_padding, res.analysis.lookahead, res.analysis.receptive_field)
+```
+
+```
+3 3.0 7.0
+6 0.0 7.0
+```
+
+`a` moved from `−3` to `−6`, `b` from `3` to `0`, `b − a + 1` is still 7.
 </details>
 
 **E4.** Demucs dns48 (ch16) has lookahead 763 samples. Its authors' `DemucsStreamer` reaches 41 ms latency by other means (a running normalisation and a shorter lookahead) at the cost of 7.7 dB SNR against the offline model. Sketch how label shifting would instead reduce its latency, and what it would cost.
