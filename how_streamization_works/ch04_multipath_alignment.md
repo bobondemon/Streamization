@@ -46,7 +46,7 @@ The repo does the same bookkeeping *forwards* with $(S, a, b)$ (chapter 3), so o
 
 Streaming brings a second problem that offline arithmetic does not have: **branches emit their frames at different times**.
 
-Chapter 3 showed that to compute output frame $j$, a node needs the input up to $j \cdot S + b$. So a branch with a larger $b$ has to wait longer. Write $N_i(T)$ for "the number of frames branch $i$ has emitted after $T$ input frames". Take the CRNN's residual `add = relu_1 + relu` (both at $S = 2$):
+Chapter 3 showed that to compute output frame $j$, a node needs the input up to $j \cdot S + b$. So a branch with a larger $b$ has to wait longer. Write $N_i(T)$ for "the number of frames branch $i$ has emitted after $T$ input frames". How it is computed: each node derives it recursively from its input's frame count (the network input has $T$; window, upsample, merge … each have a rule), see [chapter 6 §1.2](ch06_exact_fifo_semantics.md); only a chain of windows has the closed form $N(T) = \max(0, \lfloor (T - 1 - b)/S \rfloor + 1)$. Take the CRNN's residual `add = relu_1 + relu` (both at $S = 2$):
 
 * `relu` has $b = 2$: its frame $j$ can be computed once the input reaches $2j + 2$.
 * `relu_1` goes through one more layer `c2` and has $b = 4$: its frame $j$ has to wait for input $2j + 4$.
@@ -60,21 +60,45 @@ Points to note:
 
 * The delay is measured in frames of *that branch*; in steady state it is about $(b_{\max} - b_i)/S$ frames (exactly that when it divides evenly). The library does not use this approximation: it simulates $N_i(T)$ for $T = 0, 1, 2, \dots$ to get exact values (chapters 6 and 11 cover the simulation).
 * **Misalignment and delay are different things.** The flag is about the centres of the *offline* receptive fields; the delay line is about *ordering in time when streaming* and depends only on the $b$s. The CRNN's `add` has branches $[-4, 4]$ and $[-2, 2]$, both centred at 0 (aligned), yet needs a 1-frame delay (§3.2); conversely, two branches with the same $b$ but different centres are flagged `MISALIGNED` yet need no delay line at all (the causal blocks of exercise E1).
-* When all branches have the same $b$ there is no surplus at all, and the merge point is an ordinary element-wise op with no state.
+* If every branch emits its frame $j$ as soon as the input reaches $j \cdot S + b$ (true when a branch has no stride or upsample along the way), $N_i(T)$ depends only on $S$ and $b$. At a merge point the $S$ are equal (Eq. 11), so in that case equal $b$ means no surplus at all, and the merge point is an ordinary element-wise op with no state. But "the input reaches $j \cdot S + b$" is only a necessary condition: a stride or upsample inside a branch makes it emit frames in batches. In `x + u(c(x))` with `c = Conv1d(k1, s2)` and `u = Upsample(2)`, for example, both branches have $S = 1$ and $b = 0$. But a window counts with $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ (chapter 6 §1.2); `c` has $k_{\mathrm{fwd}} = \max(1, 2) = 2$, so it waits for a whole 2-frame block before emitting (at $T = 1$, $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$), and `u` has $N = 2 \cdot N_{\mathrm{in}}$, emitting 2 frames at a time. So `x` is 1 frame ahead at odd $T$, and there is still a `sync` state of at most 1 frame during warm-up (0 in steady state). This is why the library simulates $N_i(T)$ instead of relying on $b$.
 
 ### 1.4 What the streaming graph does at a sync node
 
-With delay lines, what a merge point does on every call is simple:
+§1.3 computed *how many frames* a delay line holds; this section is about *how frames go in and come out* on each call.
+
+**What each call receives.** Say $T'$ input frames had been fed when the previous call ended, and $T$ when this one ends. What branch $i$ delivers to the merge point on this call, `new_i`, is only the frames *computed on this call*: frames $N_i(T'), \dots, N_i(T) - 1$. The branches may deliver different numbers of new frames, starting at different frame indices, so `new_1 + new_2` cannot simply be added.
+
+**The procedure.** On every call the merge point does four things:
 
 ```
-for every branch i:   buf_i = cat(delay_i, x_i)         # a branch with a delay line first prepends the frames left last time
-m = min_i len(buf_i)                                     # the number of frames every branch has this time
-for every branch i:   use the first m frames of buf_i;
-                      the remaining len(buf_i) − m frames become the new delay_i
-output = the original op (e.g. +) applied to every branch's first m frames
+1. for every branch i:   buf_i = cat(delay_i, new_i)    # a branch with a delay line puts the frames left last time in front; otherwise buf_i is new_i
+2. m = min_i len(buf_i)                                 # the number of frames every branch has this time
+3. for every branch i:   take the first m frames of buf_i;
+                         the remaining len(buf_i) − m frames become the new delay_i
+4. output = the original op (e.g. +) applied to every branch's first m frames
 ```
 
-The CRNN's generated streaming code (`examples/output/crnn/report.txt:62-70`, without the `= None` that free variables) looks exactly like that. `relu_1` has no delay line, `relu` has one, `s2_add_sync_relu`:
+**Why "take the first m frames" aligns them.** The key is an invariant: at the start of every call, the first frame of every `buf_i` is frame $N(T')$, the next frame the merge point will output.
+
+* A branch without a delay line: its surplus is always 0, i.e. $N_i(T') = N(T')$, so the first frame it computes on this call is exactly frame $N(T')$.
+* A branch with a delay line: `delay_i` holds frames $N(T'), \dots, N_i(T') - 1$, left unused last time, and the new frames are appended after them (`cat` puts the old ones in front, in FIFO order).
+
+So every `buf_i` holds frames $N(T'), \dots, N_i(T) - 1$, and position $k$ is frame $N(T') + k$ in every branch: taking the first $m$ frames *by position* is the same as aligning *by frame index*. It follows that:
+
+* $m = \min_i \mathrm{len}(\mathrm{buf}_i) = N(T) - N(T')$, exactly the number of frames the merge point should emit on this call. $m$ is not a constant: it changes during warm-up and can even be 0 (the op then runs on length-0 tensors and outputs 0 frames), so the generated code computes it at run time with `size` and `min`.
+* Branch $i$ has $\mathrm{len}(\mathrm{buf}_i) - m = N_i(T) - N(T)$ frames left, exactly the surplus of §1.3, and the first frame left is frame $N(T)$, so the invariant still holds when the next call starts. This is also why the analysis knows the delay line's size in advance: its frame count at every moment is the `surplus` array.
+
+**The CRNN, call by call.** The CRNN's hop is 4 (each call feeds 4 input frames); look at `add = relu_1 + relu`. From the `counts` in §3.2, at $T = 4, 8, 12$ `relu` has emitted 1, 3, 5 frames in total, and `relu_1` 0, 2, 4. Written out as frame indices:
+
+| call | input frames | new `relu` frames | `buf_relu` | new `relu_1` frames (= buf) | $m$ | `add` output | new delay line |
+|---|---|---|---|---|---|---|---|
+| 1 | 0–3 | 0 | 0 | — | 0 | — | 0 |
+| 2 | 4–7 | 1, 2 | 0, 1, 2 | 0, 1 | 2 | 0, 1 | 2 |
+| 3 | 8–11 | 3, 4 | 2, 3, 4 | 2, 3 | 2 | 2, 3 | 4 |
+
+(Every number in the table is a frame index of that branch.) On the first call `relu_1` has no frames yet, $m = 0$, and `relu`'s frame 0 goes into the delay line whole. From then on `relu`'s buf has 3 frames and `relu_1` has 2; the first 2 frames of both have the same indices, `add` adds them, and `relu`'s newest frame waits for the next call. Running the streaming graph 4 frames at a time and comparing `s2_add_sync_relu` after each call with the offline `relu` shows it holds frames 0, 2, 4, 6, 8 in turn, matching the table.
+
+**The generated code.** The CRNN's generated streaming code (`examples/output/crnn/report.txt:62-70`, without the `= None` that free variables) is those four steps. `relu` has a delay line, `s2_add_sync_relu`; `relu_1` has none:
 
 ```python
 size_2 = relu_1.size(2)                                   # branch relu_1: no delay line, buf is itself
@@ -88,7 +112,7 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # the rest → new del
 add_2 = narrow_4 + narrow_5                               # the original add
 ```
 
-The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
+Note that `relu_1` has no "the remaining frames become the new delay line" step: its surplus is always 0, so `size_2 - min_1` is always 0, and the builder emits code like `narrow_6`, which takes out the remaining frames, only for branches with a delay line (`builder.py:350-351`). The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
 
 ## 2. Where it lives in the code
 

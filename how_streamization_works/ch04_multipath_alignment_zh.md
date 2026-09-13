@@ -46,7 +46,7 @@ Repo 用 $(S, a, b)$ *正向* 做同樣的記帳（第 3 章），所以到達 `
 
 串流帶來 offline 算術沒有的第二個問題：**各分支吐出幀的時間不同**。
 
-第 3 章說過：一個 node 要算出輸出幀 $j$，輸入必須到達 $j \cdot S + b$。所以 $b$ 較大的分支要等比較久。用 $N_i(T)$ 表示「餵了 $T$ 個輸入幀後，分支 $i$ 已經吐出的幀數」。以 CRNN 的 residual `add = relu_1 + relu` 為例（兩者都是 $S = 2$）：
+第 3 章說過：一個 node 要算出輸出幀 $j$，輸入必須到達 $j \cdot S + b$。所以 $b$ 較大的分支要等比較久。用 $N_i(T)$ 表示「餵了 $T$ 個輸入幀後，分支 $i$ 已經吐出的幀數」。怎麼算：每種 node 由它輸入的幀數遞迴算出（網路輸入是 $T$，window、upsample、合流 … 各有一條規則），見[第 6 章 §1.2](ch06_exact_fifo_semantics_zh.md)；只有 window 鏈有閉式解 $N(T) = \max(0, \lfloor (T - 1 - b)/S \rfloor + 1)$。以 CRNN 的 residual `add = relu_1 + relu` 為例（兩者都是 $S = 2$）：
 
 * `relu` 的 $b = 2$：它的第 $j$ 幀在輸入到達 $2j + 2$ 時就能算出來。
 * `relu_1` 多經過一層 `c2`，$b = 4$：它的第 $j$ 幀要等輸入到達 $2j + 4$。
@@ -60,21 +60,45 @@ Repo 用 $(S, a, b)$ *正向* 做同樣的記帳（第 3 章），所以到達 `
 
 * 延遲以 *該分支自己* 的幀為單位；steady state 時大約是 $(b_{\max} - b_i)/S$ 幀（整除時恰好是它）。Library 不用這個近似公式，而是對 $T = 0, 1, 2, \dots$ 逐一模擬 $N_i(T)$ 得到精確值（第 6、11 章會詳細說明模擬）。
 * **Misalignment 與 delay 是兩回事。** 標記說的是 *offline* receptive field 的中心；delay line 說的是 *串流時的先後順序*，只取決於各 $b$。CRNN 的 `add` 兩條分支 $[-4, 4]$ 與 $[-2, 2]$ 中心都是 0（對齊），卻需要 1 幀延遲（§3.2）；反過來，兩條 $b$ 相同但中心不同的分支被標記 `MISALIGNED`，卻完全不需要 delay line（練習 E1 的 causal 區塊）。
-* 所有分支的 $b$ 都相同時沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。
+* 若每個分支的第 $j$ 幀都在輸入到達 $j \cdot S + b$ 時立刻吐出（分支中途沒有 stride 或 upsample 時就是如此），$N_i(T)$ 只由 $S$ 與 $b$ 決定。合流點上 $S$ 必然相同（Eq. 11），所以此時 $b$ 相同就代表沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。但「到達 $j \cdot S + b$」只是必要條件：分支中途的 stride 或 upsample 會讓幀成批吐出。例如 `x + u(c(x))`，其中 `c = Conv1d(k1, s2)`、`u = Upsample(2)`：兩條分支都是 $S = 1$、$b = 0$，但 window 以 $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ 計數（第 6 章 §1.2），`c` 的 $k_{\mathrm{fwd}} = \max(1, 2) = 2$，要等 2 幀的區塊到齊才吐幀（$T = 1$ 時 $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$）；`u` 則是 $N = 2 \cdot N_{\mathrm{in}}$，一次吐 2 幀。所以 `x` 在奇數 $T$ 時領先 1 幀，仍然會有一條 warm-up 期間最多 1 幀的 `sync` state（steady 0）。這正是 library 逐一模擬 $N_i(T)$ 的原因。
 
 ### 1.4 串流 graph 在 sync node 做什麼
 
-有了 delay line，合流點每次被呼叫時做的事就很簡單：
+§1.3 算的是 delay line *要存多少幀*；這一節說每次呼叫時 *怎麼存、怎麼取*。
+
+**每次呼叫拿到什麼。** 設上次呼叫結束時已餵了 $T'$ 個輸入幀，這次結束時是 $T$。分支 $i$ 這次送到合流點的 `new_i` 只有 *這次新算出的* 幀，也就是第 $N_i(T'), \dots, N_i(T) - 1$ 幀。各分支的新幀數不一定相同，第一幀的編號也不一定相同，所以不能直接把 `new_1 + new_2` 加起來。
+
+**做法。** 合流點每次被呼叫時做四件事：
 
 ```
-對每個分支 i：  buf_i = cat(delay_i, x_i)          # 有 delay line 的分支先接上上次留下的幀
-m = min_i len(buf_i)                              # 這次每個分支都有的幀數
-對每個分支 i：  用 buf_i 的前 m 幀參與運算；
-               剩下的 len(buf_i) − m 幀成為新的 delay_i
-輸出 = 原本的 op（例如 +）作用在各分支的前 m 幀上
+1. 對每個分支 i：  buf_i = cat(delay_i, new_i)      # 有 delay line 的分支把上次留下的幀接在前面；沒有的，buf_i 就是 new_i
+2. m = min_i len(buf_i)                            # 這次每個分支都有的幀數
+3. 對每個分支 i：  取 buf_i 的前 m 幀；
+                  剩下的 len(buf_i) − m 幀成為新的 delay_i
+4. 輸出 = 原本的 op（例如 +）作用在各分支的前 m 幀上
 ```
 
-CRNN 產生的串流程式碼（`examples/output/crnn/report.txt:62-70`，省略了釋放變數的 `= None`）就是這個樣子。`relu_1` 沒有 delay line，`relu` 有一條 `s2_add_sync_relu`：
+**為什麼「取前 m 幀」就對齊了。** 關鍵是一個不變量：每次呼叫開始時，每個 `buf_i` 的第一幀都是第 $N(T')$ 幀，也就是合流點下一個要輸出的幀。
+
+* 沒有 delay line 的分支：它的 surplus 恆為 0，即 $N_i(T') = N(T')$，所以這次新算出的第一幀恰好是第 $N(T')$ 幀。
+* 有 delay line 的分支：`delay_i` 存的是上次沒用掉的第 $N(T'), \dots, N_i(T') - 1$ 幀，新幀接在它後面（`cat` 把舊的放前面，是 FIFO 的順序）。
+
+所以每個 `buf_i` 都存著第 $N(T'), \dots, N_i(T) - 1$ 幀，第 $k$ 個位置都是第 $N(T') + k$ 幀：*按位置* 取前 $m$ 幀，就等於 *按幀編號* 對齊。由此：
+
+* $m = \min_i \mathrm{len}(\mathrm{buf}_i) = N(T) - N(T')$，正是合流點這次該吐的幀數。$m$ 不是常數：warm-up 時它會變，甚至是 0（這時 op 作用在長度 0 的 tensor 上，輸出 0 幀），所以產生的程式碼用 `size` 與 `min` 在執行時算。
+* 分支 $i$ 剩下 $\mathrm{len}(\mathrm{buf}_i) - m = N_i(T) - N(T)$ 幀，恰好是 §1.3 的 surplus，而且剩下的第一幀是第 $N(T)$ 幀，所以下一次呼叫開始時不變量仍然成立。這也是分析能事先知道 delay line 大小的原因：它每一刻的幀數就是 `surplus` 陣列。
+
+**CRNN 逐次呼叫。** CRNN 的 hop 是 4（每次呼叫餵 4 個輸入幀），看 `add = relu_1 + relu`。由 §3.2 的 `counts`，$T = 4, 8, 12$ 時 `relu` 累計吐出 1、3、5 幀，`relu_1` 累計 0、2、4 幀。把幀編號寫出來：
+
+| 呼叫 | 輸入幀 | `relu` 新幀 | `buf_relu` | `relu_1` 新幀（= buf） | $m$ | `add` 輸出 | 新的 delay line |
+|---|---|---|---|---|---|---|---|
+| 1 | 0–3 | 0 | 0 | — | 0 | — | 0 |
+| 2 | 4–7 | 1, 2 | 0, 1, 2 | 0, 1 | 2 | 0, 1 | 2 |
+| 3 | 8–11 | 3, 4 | 2, 3, 4 | 2, 3 | 2 | 2, 3 | 4 |
+
+（表中數字都是各自分支的幀編號。）第一次呼叫 `relu_1` 還沒有任何幀，$m = 0$，`relu` 的第 0 幀整個留進 delay line。之後每次 `relu` 的 buf 有 3 幀、`relu_1` 有 2 幀，兩者的前 2 幀編號相同，`add` 把它們加起來，`relu` 最新的那一幀留到下一次。實際一次餵 4 幀跑串流 graph，把每次呼叫後 `s2_add_sync_relu` 的內容和 offline 的 `relu` 比對，存的依序是第 0、2、4、6、8 幀，和表格一致。
+
+**產生的程式碼。** CRNN 產生的串流程式碼（`examples/output/crnn/report.txt:62-70`，省略了釋放變數的 `= None`）就是上面四個步驟。`relu` 有一條 delay line `s2_add_sync_relu`，`relu_1` 沒有：
 
 ```python
 size_2 = relu_1.size(2)                                   # 分支 relu_1：沒有 delay line，buf 就是它自己
@@ -88,7 +112,7 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # 剩下的 → 新的
 add_2 = narrow_4 + narrow_5                               # 原本的 add
 ```
 
-產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
+注意 `relu_1` 沒有「剩下的幀成為新 delay line」那一步：它的 surplus 恆為 0，`size_2 - min_1` 一定是 0，所以 builder 只為有 delay line 的分支產生 `narrow_6` 這種取出剩餘幀的程式碼（`builder.py:350-351`）。產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
 
 ## 2. 程式碼在哪裡
 
@@ -148,8 +172,8 @@ elif k is Kind.SYNC:
         info.sync_surplus[i.name] = surplus
         if surplus.max() > 0:
             info.needs_sync = True
-            states.append(_mk_state(sname("sync", f"_{i.name}"), node.name, "sync", i.shape, t, i.batch_dim, i.dtype,
-                                    surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t)))
+            states.append(_mk_state(sname("sync", f"_{i.name}"), node.name, "sync", i.shape, t, i.batch_dim,
+                                    i.dtype, surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t)))
 ```
 
 * `N` 是各分支 `counts` 逐元素取 min；`surplus` 是每個分支多出來的幀數（也是陣列），存在 `sync_surplus` 給報表用。
