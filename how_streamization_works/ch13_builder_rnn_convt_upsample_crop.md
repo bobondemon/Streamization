@@ -170,7 +170,7 @@ if "drop" in states:
 
 ### 3.1 `convt_basic`: the generated forward
 
-`model_zoo/upsample.py:9-11`: ConvTranspose1d(2, 3, k4, s2, p1) → ReLU → ConvTranspose1d(3, 1, k3, s1, p1). Both layers have `tau = 2, D = 1, h = 0` (`4 − 2 = 2`, `p = 1`, `1 − 2 − 0 < 0`), so each gets a `tail` and a `drop` but no `hold`:
+`model_zoo/upsample.py:9-11`: ConvTranspose1d(2, 3, k=4, s=2, p=1) → ReLU → ConvTranspose1d(3, 1, k=3, s=1, p=1). Both layers have `tau = 2, D = 1, h = 0` (`4 − 2 = 2`, `p = 1`, `1 − 2 − 0 < 0`), so each gets a `tail` and a `drop` but no `hold`:
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -270,7 +270,7 @@ In the flush graph the two differences are visible as `narrow_3 = cat.narrow(2, 
 
 ### 3.3 `gru_after_valid_conv_warmup`: the hidden state ignores empty chunks
 
-`model_zoo/rnn.py:94-107`: Conv1d(2, 3, k5, s2) (no padding) → permute to `(T, B, C)` → GRU. `hop = 2`, lookahead 4: with 1-frame chunks the GRU receives nothing for the first four calls.
+`model_zoo/rnn.py:94-107`: Conv1d(2, 3, k=5, s=2) (no padding) → permute to `(T, B, C)` → GRU. `hop = 2`, lookahead 4: with 1-frame chunks the GRU receives nothing for the first four calls.
 
 ```python
 e = by_name("gru_after_valid_conv_warmup"); m, x = e.build(), e.example_input(); r = streamize(m, x)
@@ -342,7 +342,7 @@ print([run1.feed(x[..., i:i + 1]).shape[-1] for i in range(4)])
 `shape = [1] * y.dim()` with `shape[y.dim() − nd − 1] = -1`: for `y` of shape `(B, C, H, W)` and `nd = 2` the index is `4 − 2 − 1 = 1`, so the bias becomes `(1, C, 1, 1)`; for `nd = 1` and `(B, C, T)` it becomes `(1, C, 1)`. The channel axis is always `nd + 1` positions from the end, whichever axis is time, so the module needs only `nd`.
 </details>
 
-**E3.** For `x[..., 2:][..., :-1]` after a `Conv1d(k3, p2)` (the `_Crop` model of `tests/test_analysis.py:144-150`), list the states, predict the total frames emitted for a 20-frame input, and say where the last frame goes.
+**E3.** For `x[..., 2:][..., :-1]` after a `Conv1d(k=3, p=2)` (the `_Crop` model of `tests/test_analysis.py:144-150`), list the states, predict the total frames emitted for a 20-frame input, and say where the last frame goes.
 
 <details><summary>Answer</summary>
 

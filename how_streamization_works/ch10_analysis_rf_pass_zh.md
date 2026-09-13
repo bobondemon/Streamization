@@ -362,7 +362,7 @@ span=5.0 hop=6 raw=64 T_max=66
 ```
 
 * 第 1 章的兩層 conv 小模型：span `2 − (−2) = 4`，`max(4, 8 + 2, 64)` 落在下限 64。
-* `Conv1d(k65, p32, s3)`：span `32 − (−32) = 64`，`2·64 + 2·3 = 134` 超過下限；134 不是 3 的倍數，向上取到 135。
+* `Conv1d(k=65, p=32, s=3)`：span `32 − (−32) = 64`，`2·64 + 2·3 = 134` 超過下限；134 不是 3 的倍數，向上取到 135。
 * §3.2 的 `hop=6`：span 是 `body_2` 的 `11/3 − (−4/3) = 5`，取整前是 64，向上取到 6 的倍數 66。
 
 ### 3.4 RNN 之後的 horizon
@@ -409,7 +409,7 @@ GRU 之後每個 node 的 `a` 都是 `−inf`，span 改用 `b`：`big` 是 `0 +
 
 <details><summary>參考解答</summary>
 
-Pad 是 `k_eff = s = 1, pl = 4, pr = 0` 的 `WINDOW`：`S = 1, a = 0 − 4 = −4, b = 0 + (1 − 1 − 4) = −4`，就是純粹延遲 4 幀（`b < 0`，第 3 章練習 E3）。Conv `k5 p0`：`S = 1, a = −4, b = −4 + 4 = 0`。AvgPool `k3 s2 pl1`：`S = 2, a = −4 − 1 = −5, b = 0 + (3 − 1 − 1)·1 = 1`。輸出 `rf = 1 − (−5) + 1 = 7`、lookahead 1、最小 hop 2。
+Pad 是 `k_eff = s = 1, pl = 4, pr = 0` 的 `WINDOW`：`S = 1, a = 0 − 4 = −4, b = 0 + (1 − 1 − 4) = −4`，就是純粹延遲 4 幀（`b < 0`，第 3 章練習 E3）。Conv `k=5 p=0`：`S = 1, a = −4, b = −4 + 4 = 0`。AvgPool `k=3 s=2 pl=1`：`S = 2, a = −4 − 1 = −5, b = 0 + (3 − 1 − 1)·1 = 1`。輸出 `rf = 1 − (−5) + 1 = 7`、lookahead 1、最小 hop 2。
 
 ```python
 gm, infos = classify(Seq(nn.ConstantPad1d((4, 0), 0.0), nn.Conv1d(2, 2, 5), nn.AvgPool1d(3, stride=2, padding=1)).eval(), torch.randn(1, 2, 40))

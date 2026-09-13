@@ -135,7 +135,7 @@ Run it once:
 .venv/bin/python examples/crnn.py
 ```
 
-The model (`examples/crnn.py:17-31`) is Conv1d(k5, s2, p2) → ReLU → Conv1d(k3, p1) → ReLU → residual add → MaxPool1d(2) → GRU → Linear. The output (`examples/output/crnn/report.txt`) starts with the per-node table:
+The model (`examples/crnn.py:17-31`) is Conv1d(k=5, s=2, p=2) → ReLU → Conv1d(k=3, p=1) → ReLU → residual add → MaxPool1d(2) → GRU → Linear. The output (`examples/output/crnn/report.txt`) starts with the per-node table:
 
 ```
 node      kind      k s pl pr S rate a    b rf  lookahead in/call out/call state_frames keeping_bytes live_bytes

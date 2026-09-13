@@ -714,7 +714,7 @@ add_4 orig = gru
 
 ### 3.2 Forward vs flush on the two-conv toy
 
-Chapter 6's full toy model (Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)) shows all three flush differences of §1.6:
+Chapter 6's full toy model (Conv1d(1, 4, k=3, p=1) → ReLU → Conv1d(4, 1, k=3, p=1)) shows all three flush differences of §1.6:
 
 ```python
 torch.manual_seed(0)

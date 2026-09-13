@@ -203,20 +203,20 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 
 ### 3.2 手算 `alexnet_v2`
 
-移植的定義（`rf_backbones.py:128-140`）：`Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)` → `MaxPool(3, s2)` → 三個 `SameConv2d(3)` → `MaxPool(3, s2)`。每個 `SameConv2d` trace 成一個 `pad` node 加一個 VALID conv。從 placeholder `(S, a, b) = (1, 0, 0)` 起套第 10 章的 WINDOW 規則 `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S`：
+移植的定義（`rf_backbones.py:128-140`）：`Conv2d(k=11, s=4)` VALID → `MaxPool(k=3, s=2)` → `SameConv2d(5)` → `MaxPool(k=3, s=2)` → 三個 `SameConv2d(3)` → `MaxPool(k=3, s=2)`。每個 `SameConv2d` trace 成一個 `pad` node 加一個 VALID conv。從 placeholder `(S, a, b) = (1, 0, 0)` 起套第 10 章的 WINDOW 規則 `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S`：
 
 | node | op | `S` | `a` | `b` | `rf` |
 |---|---|---|---|---|---|
-| `_0` | conv 11, s4, pl 0 | 4 | 0 | 0 + 10·1 = 10 | 11 |
-| `_2` | pool 3, s2 | 8 | 0 | 10 + 2·4 = 18 | 19 |
+| `_0` | conv k=11, s=4, pl=0 | 4 | 0 | 0 + 10·1 = 10 | 11 |
+| `_2` | pool k=3, s=2 | 8 | 0 | 10 + 2·4 = 18 | 19 |
 | `pad` | `same_pad(5, 1) = (2, 2)` | 8 | 0 − 2·8 = −16 | 18 + (0 − 2)·8 = 2 | 19 |
-| `_3_conv` | conv 5, s1 | 8 | −16 | 2 + 4·8 = 34 | 51 |
-| `_4` | pool 3, s2 | 16 | −16 | 34 + 2·8 = 50 | 67 |
+| `_3_conv` | conv k=5, s=1 | 8 | −16 | 2 + 4·8 = 34 | 51 |
+| `_4` | pool k=3, s=2 | 16 | −16 | 34 + 2·8 = 50 | 67 |
 | `pad_1` | (1, 1) | 16 | −32 | 50 − 16 = 34 | 67 |
-| `_5_conv` | conv 3 | 16 | −32 | 34 + 2·16 = 66 | 99 |
-| `pad_2` / `_6_conv` | (1, 1) / conv 3 | 16 | −48 | 50 / 82 | 99 / 131 |
-| `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
-| `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
+| `_5_conv` | conv k=3 | 16 | −32 | 34 + 2·16 = 66 | 99 |
+| `pad_2` / `_6_conv` | (1, 1) / conv k=3 | 16 | −48 | 50 / 82 | 99 / 131 |
+| `pad_3` / `_7_conv` | (1, 1) / conv k=3 | 16 | −64 | 66 / 98 | 131 / 163 |
+| `_8` | pool k=3, s=2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
 `rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 驗證：印出報表 `rows()`（第 14 章 §1.4）中和本章有關的欄位，數字用報表的 `_fmt`（`report.py:78-89`）轉成字串（以下程式碼依序在同一個 Python session 裡執行，從 repo 根目錄）：
 
@@ -291,7 +291,7 @@ conv2d_same  first layer pad (l,r,t,b) = (1, 1, 1, 1)  ->  rf=7  S=2  eff.paddin
 範例印出 `resnet_v1_50` 完整的逐 node 表（報表第 25-264 行）。幾列展示 §1.4 的兩個特例：
 
 ```
-_0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s2 stem after pad (3, 3)
+_0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s=2 stem after pad (3, 3)
 _1                window    3 2 0  0  4  1/4  -3   7   11  7   ...      # slim max_pool2d VALID
 _4_shortcut       window    1 2 0  0  8  1/8  -11  15  27  15  ...      # MaxPool2d(1, stride=2) = subsample()
 _4_conv2_conv     window    3 2 0  0  8  1/8  -15  19  35  19  ...      # the block stride, on the last unit

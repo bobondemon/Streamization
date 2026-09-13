@@ -714,7 +714,7 @@ add_4 orig = gru
 
 ### 3.2 兩層 conv 小模型的 forward 與 flush
 
-第 6 章的完整小模型（Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)）能同時看見 flush 的三個差異（§1.6）：
+第 6 章的完整小模型（Conv1d(1, 4, k=3, p=1) → ReLU → Conv1d(4, 1, k=3, p=1)）能同時看見 flush 的三個差異（§1.6）：
 
 ```python
 torch.manual_seed(0)

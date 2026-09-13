@@ -60,7 +60,7 @@ Points to note:
 
 * The delay is measured in frames of *that branch*; in steady state it is about $(b_{\max} - b_i)/S$ frames (exactly that when it divides evenly). The library does not use this approximation: it simulates $N_i(T)$ for $T = 0, 1, 2, \dots$ to get exact values (chapters 6 and 11 cover the simulation).
 * **Misalignment and delay are different things.** The flag is about the centres of the *offline* receptive fields; the delay line is about *ordering in time when streaming* and depends only on the $b$s. The CRNN's `add` has branches $[-4, 4]$ and $[-2, 2]$, both centred at 0 (aligned), yet needs a 1-frame delay (§3.2); conversely, two branches with the same $b$ but different centres are flagged `MISALIGNED` yet need no delay line at all (the causal blocks of exercise E1).
-* If every branch emits its frame $j$ as soon as the input reaches $j \cdot S + b$ (true when a branch has no stride or upsample along the way), $N_i(T)$ depends only on $S$ and $b$. At a merge point the $S$ are equal (Eq. 11), so in that case equal $b$ means no surplus at all, and the merge point is an ordinary element-wise op with no state. But "the input reaches $j \cdot S + b$" is only a necessary condition: a stride or upsample inside a branch makes it emit frames in batches. In `x + u(c(x))` with `c = Conv1d(k1, s2)` and `u = Upsample(2)`, for example, both branches have $S = 1$ and $b = 0$. But a window counts with $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ (chapter 6 §1.2); `c` has $k_{\mathrm{fwd}} = \max(1, 2) = 2$, so it waits for a whole 2-frame block before emitting (at $T = 1$, $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$), and `u` has $N = 2 \cdot N_{\mathrm{in}}$, emitting 2 frames at a time. So `x` is 1 frame ahead at odd $T$, and there is still a `sync` state of at most 1 frame during warm-up (0 in steady state). This is why the library simulates $N_i(T)$ instead of relying on $b$.
+* If every branch emits its frame $j$ as soon as the input reaches $j \cdot S + b$ (true when a branch has no stride or upsample along the way), $N_i(T)$ depends only on $S$ and $b$. At a merge point the $S$ are equal (Eq. 11), so in that case equal $b$ means no surplus at all, and the merge point is an ordinary element-wise op with no state. But "the input reaches $j \cdot S + b$" is only a necessary condition: a stride or upsample inside a branch makes it emit frames in batches. In `x + u(c(x))` with `c = Conv1d(k=1, s=2)` and `u = Upsample(2)`, for example, both branches have $S = 1$ and $b = 0$. But a window counts with $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ (chapter 6 §1.2); `c` has $k_{\mathrm{fwd}} = \max(1, 2) = 2$, so it waits for a whole 2-frame block before emitting (at $T = 1$, $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$), and `u` has $N = 2 \cdot N_{\mathrm{in}}$, emitting 2 frames at a time. So `x` is 1 frame ahead at odd $T$, and there is still a `sync` state of at most 1 frame during warm-up (0 in steady state). This is why the library simulates $N_i(T)$ instead of relying on $b$.
 
 ### 1.4 What the streaming graph does at a sync node
 
@@ -240,8 +240,8 @@ branch alignment (multi-input nodes; offsets in net-input frames, delay in frame
 
 `a + b + x` is traced as two binary `add`s: `add = relu + relu_1`, `add_1 = add + x`. By hand (the modules `a`, `b` are in code font, the offsets $a$, $b$ in math font):
 
-* Branch 1: `F.pad(x, (0, 2))` is a window `(k1, s1, pl0, pr2)` with $S = 1,\ a = 0,\ b = 0$ (right padding does not affect the receptive field, chapter 3 §1.1); then the unpadded module `a = Conv1d(k3)`: $a = 0$, $b = 0 + (3 - 1 - 0) = 2$.
-* Branch 2: the module `b = Conv1d(k3, p1)`: $a = -1$, $b = 1$.
+* Branch 1: `F.pad(x, (0, 2))` is a window `(k=1, s=1, pl=0, pr=2)` with $S = 1,\ a = 0,\ b = 0$ (right padding does not affect the receptive field, chapter 3 §1.1); then the unpadded module `a = Conv1d(k=3)`: $a = 0$, $b = 0 + (3 - 1 - 0) = 2$.
+* Branch 2: the module `b = Conv1d(k=3, p=1)`: $a = -1$, $b = 1$.
 * `add`: the same $S = 1$ (Eq. 11 holds); centres $(0 + 2)/2 = 1$ vs $(-1 + 1)/2 = 0$ (Eq. 12 fails, spread 1) → `MISALIGNED`. The union is $a = \min(0, -1) = -1$, $b = \max(2, 1) = 2$, $\mathrm{rf} = 4$ (Distill's $\mathrm{rf} = \max = 3$ is wrong here, §1.1).
 * `add_1`: $[-1, 2]$ (centre $1/2$) meets `x`'s $[0, 0]$ (centre 0) → misaligned again, spread $1/2$; $\mathrm{rf}$ is still 4, lookahead 2.
 
@@ -352,7 +352,7 @@ AxisTrackingError node 'cat': fails when the example input is run (RuntimeError:
 
 One branch has $S = 2$, the other $S = 1/2$, i.e. lengths 20 and 80: the offline model cannot even run. `streamize` test-runs the model before the analysis (chapter 8) and reports an `AxisTrackingError` naming `cat`.
 
-Branches with matching strides, on the other hand, are no problem at all: `Conv1d(k2, s2)` + `AvgPool1d(2)` (`tests/test_analysis.py:89-99`) merge at $S = 2$ with equal $b$, so no delay line is needed; the same goes for two `Conv1d(k3, p1)` branches (`tests/test_sync.py:22-32`), which have no `sync` state — the streaming graph contains a plain `add`.
+Branches with matching strides, on the other hand, are no problem at all: `Conv1d(k=2, s=2)` + `AvgPool1d(2)` (`tests/test_analysis.py:89-99`) merge at $S = 2$ with equal $b$, so no delay line is needed; the same goes for two `Conv1d(k=3, p=1)` branches (`tests/test_sync.py:22-32`), which have no `sync` state — the streaming graph contains a plain `add`.
 
 ## 4. Exercises
 
@@ -362,7 +362,7 @@ Branches with matching strides, on the other hand, are no problem at all: `Conv1
 
 Padding `(2, 1)`: the conv branch has $a = -2$, $b = 0 + (4 - 1 - 2) = 1$, centre $-1/2$; the identity branch $[0, 0]$, centre 0. Spread $1/2$ → flagged `MISALIGNED` (an even kernel can never be centred). The identity branch's $b = 0$ is smaller than the conv branch's $1$, so it is 1 frame ahead: it gets a 1-frame `sync` state (`streamize(ResBlock(4, 4).eval(), torch.randn(1, 4, 48))` gives `s2_add_sync_x`, steady 1 frame).
 
-Running `residual_causal_and_noncausal` (`model_zoo/residual.py:26-28`, blocks `k3 causal → k4 → k7 causal`) prints three flagged merge points: `add` (spread 1, delay 0), `add_1` (the `k4` block: `add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`, spread $1/2$) and `add_2` (spread 3, delay 0). Only the `k4` block needs a delay line (`s4_add_1_sync_add`, 1 frame): in a causal block both branches have the same $b$, so they are misaligned in *centre* ($-(k - 1)/2$ vs 0) but never in *time* — this is §1.3's "misalignment and delay are different things".
+Running `residual_causal_and_noncausal` (`model_zoo/residual.py:26-28`, blocks `k=3 causal → k=4 → k=7 causal`) prints three flagged merge points: `add` (spread 1, delay 0), `add_1` (the `k=4` block: `add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`, spread $1/2$) and `add_2` (spread 3, delay 0). Only the `k=4` block needs a delay line (`s4_add_1_sync_add`, 1 frame): in a causal block both branches have the same $b$, so they are misaligned in *centre* ($-(k - 1)/2$ vs 0) but never in *time* — this is §1.3's "misalignment and delay are different things".
 </details>
 
 **E2.** Why does the report compute the centre as $(a + b)/2$ rather than Distill's $-P + (r - 1)/2$?

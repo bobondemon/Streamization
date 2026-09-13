@@ -329,7 +329,7 @@ The frame counts (`init / steady / max`) were worked out layer by layer in ch06 
 
 ### 3.2 Transposed conv: `convt_big_padding`
 
-`model_zoo/upsample.py:19-22`: `ConvTranspose1d(k4, s2, p3) → ReLU → ConvTranspose1d(k3, s2, p4, op1)`. First layer `tau = 4 − 2 = 2`, `D = 3`, `h = 3 − 2 − 0 = 1`; second layer `tau = 1`, `D = 4`, `h = 4 − 1 − 1 = 2`. First the first layer's counts at `T = 0 … 5` by hand, with the formulas of §1.4:
+`model_zoo/upsample.py:19-22`: `ConvTranspose1d(k=4, s=2, p=3) → ReLU → ConvTranspose1d(k=3, s=2, p=4, op=1)`. First layer `tau = 4 − 2 = 2`, `D = 3`, `h = 3 − 2 − 0 = 1`; second layer `tau = 1`, `D = 4`, `h = 4 − 1 − 1 = 2`. First the first layer's counts at `T = 0 … 5` by hand, with the formulas of §1.4:
 
 | `T` | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
@@ -393,7 +393,7 @@ True True
 
 ## 4. Exercises
 
-**E1.** `convt_output_padding` (`model_zoo/upsample.py:14-16`) is `ConvTranspose1d(k5, s3, p2, op2) → Tanh → ConvTranspose1d(k4, s2, p1, op1)`. Compute both layers' `tau, D, h` and predict each layer's states and their `init / steady / max`.
+**E1.** `convt_output_padding` (`model_zoo/upsample.py:14-16`) is `ConvTranspose1d(k=5, s=3, p=2, op=2) → Tanh → ConvTranspose1d(k=4, s=2, p=1, op=1)`. Compute both layers' `tau, D, h` and predict each layer's states and their `init / steady / max`.
 
 <details><summary>Answer</summary>
 
@@ -455,7 +455,7 @@ print([(s.name, s.frame_numel, s.bytes_steady) for s in an.state_specs], an.keep
 The state shapes are still symbolic `('B', …)`; the reported bytes are just a number computed at the example batch, and at run time the states can be created for another batch size (`tests/test_rnn.py:59`).
 </details>
 
-**E4.** `convt_k_lt_s` (`model_zoo/upsample.py:25-27`) is `ConvTranspose1d(k2, s3) → ReLU → ConvTranspose1d(k1, s2)`, with no padding in either layer. Predict both layers' states.
+**E4.** `convt_k_lt_s` (`model_zoo/upsample.py:25-27`) is `ConvTranspose1d(k=2, s=3) → ReLU → ConvTranspose1d(k=1, s=2)`, with no padding in either layer. Predict both layers' states.
 
 <details><summary>Answer</summary>
 

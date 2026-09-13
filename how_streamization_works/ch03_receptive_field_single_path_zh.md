@@ -278,7 +278,7 @@ def empirical_dependencies(m, x, time_dim, out_time_dim):
 
 ## 3. 手算範例：CRNN 鏈 `x → c1 → relu → c2 → relu_1 → add → pool`
 
-主路徑上的層是 `c1 = (k5, s2, pl2)`、`c2 = (k3, s1, pl1)`、`pool = (k2, s2, pl0)`；ReLU 與（暫時）`add` 都沿用其輸入的 $(S, a, b)$ — 第 4 章會解釋為何 `add` 可以這樣。
+主路徑上的層是 `c1 = (k=5, s=2, pl=2)`、`c2 = (k=3, s=1, pl=1)`、`pool = (k=2, s=2, pl=0)`；ReLU 與（暫時）`add` 都沿用其輸入的 $(S, a, b)$ — 第 4 章會解釋為何 `add` 可以這樣。
 
 ### 3.1 正向規則（`_pass_rf` 做的事）
 
@@ -380,7 +380,7 @@ j= 5: autograd [6, 14]   formula [6, 14]
 j=23: autograd [42, 47]   formula [42, 50]
 ```
 
-在序列內部（$j = 5$）兩者完全相同（tight）；在邊界上公式伸進 padding（$-4$、$50 > 47$），這正是「effective padding」的意思 — 那些位置在 offline 推論時是補出來的 0，不是真的輸入幀。`test_empirical_rf_matches_analysis`（`tests/test_analysis.py:163-181`）對八個模型斷言的正是這件事。Dilation 走 `k_eff`：`Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` 的 `k_eff` 是 5 與 9，$\mathrm{rf} = 13$、$P = 6$。
+在序列內部（$j = 5$）兩者完全相同（tight）；在邊界上公式伸進 padding（$-4$、$50 > 47$），這正是「effective padding」的意思 — 那些位置在 offline 推論時是補出來的 0，不是真的輸入幀。`test_empirical_rf_matches_analysis`（`tests/test_analysis.py:163-181`）對八個模型斷言的正是這件事。Dilation 走 `k_eff`：`Conv1d(k=3, d=2, p=2) → Conv1d(k=3, d=4, p=4)` 的 `k_eff` 是 5 與 9，$\mathrm{rf} = 13$、$P = 6$。
 
 ### 3.4 外部交叉驗證
 

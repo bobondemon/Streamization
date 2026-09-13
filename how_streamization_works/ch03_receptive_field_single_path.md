@@ -278,7 +278,7 @@ def empirical_dependencies(m, x, time_dim, out_time_dim):
 
 ## 3. Worked example: the CRNN chain `x → c1 → relu → c2 → relu_1 → add → pool`
 
-The layers on the main path are `c1 = (k5, s2, pl2)`, `c2 = (k3, s1, pl1)`, `pool = (k2, s2, pl0)`; the ReLUs and (for now) `add` keep their input's $(S, a, b)$ — chapter 4 explains why `add` may do so.
+The layers on the main path are `c1 = (k=5, s=2, pl=2)`, `c2 = (k=3, s=1, pl=1)`, `pool = (k=2, s=2, pl=0)`; the ReLUs and (for now) `add` keep their input's $(S, a, b)$ — chapter 4 explains why `add` may do so.
 
 ### 3.1 The forward rule (what `_pass_rf` does)
 
@@ -380,7 +380,7 @@ j= 5: autograd [6, 14]   formula [6, 14]
 j=23: autograd [42, 47]   formula [42, 50]
 ```
 
-Inside the sequence ($j = 5$) the two are identical (tight); at the boundaries the formula reaches into the padding ($-4$, $50 > 47$), which is exactly what "effective padding" means — offline, those positions are padded zeros, not real input frames. `test_empirical_rf_matches_analysis` (`tests/test_analysis.py:163-181`) asserts precisely this for eight models. Dilation goes through `k_eff`: `Conv1d(k3, d2, p2) → Conv1d(k3, d4, p4)` has `k_eff` 5 and 9, $\mathrm{rf} = 13$, $P = 6$.
+Inside the sequence ($j = 5$) the two are identical (tight); at the boundaries the formula reaches into the padding ($-4$, $50 > 47$), which is exactly what "effective padding" means — offline, those positions are padded zeros, not real input frames. `test_empirical_rf_matches_analysis` (`tests/test_analysis.py:163-181`) asserts precisely this for eight models. Dilation goes through `k_eff`: `Conv1d(k=3, d=2, p=2) → Conv1d(k=3, d=4, p=4)` has `k_eff` 5 and 9, $\mathrm{rf} = 13$, $P = 6$.
 
 ### 3.4 External cross-check
 

@@ -170,7 +170,7 @@ if "drop" in states:
 
 ### 3.1 `convt_basic`：產生的 forward
 
-`model_zoo/upsample.py:9-11`：ConvTranspose1d(2, 3, k4, s2, p1) → ReLU → ConvTranspose1d(3, 1, k3, s1, p1)。兩層都是 `tau = 2, D = 1, h = 0`（`4 − 2 = 2`、`p = 1`、`1 − 2 − 0 < 0`），所以各有 `tail` 與 `drop`，沒有 `hold`：
+`model_zoo/upsample.py:9-11`：ConvTranspose1d(2, 3, k=4, s=2, p=1) → ReLU → ConvTranspose1d(3, 1, k=3, s=1, p=1)。兩層都是 `tau = 2, D = 1, h = 0`（`4 − 2 = 2`、`p = 1`、`1 − 2 − 0 < 0`），所以各有 `tail` 與 `drop`，沒有 `hold`：
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -270,7 +270,7 @@ flush graph 裡看得到兩個差異：`narrow_3 = cat.narrow(2, 0, 0)`（新 ta
 
 ### 3.3 `gru_after_valid_conv_warmup`：hidden state 無視空 chunk
 
-`model_zoo/rnn.py:94-107`：Conv1d(2, 3, k5, s2)（無 padding）→ permute 成 `(T, B, C)` → GRU。`hop = 2`、lookahead 4：用 1 幀的 chunk 時，前四次呼叫 GRU 什麼都收不到。
+`model_zoo/rnn.py:94-107`：Conv1d(2, 3, k=5, s=2)（無 padding）→ permute 成 `(T, B, C)` → GRU。`hop = 2`、lookahead 4：用 1 幀的 chunk 時，前四次呼叫 GRU 什麼都收不到。
 
 ```python
 e = by_name("gru_after_valid_conv_warmup"); m, x = e.build(), e.example_input(); r = streamize(m, x)
@@ -342,7 +342,7 @@ print([run1.feed(x[..., i:i + 1]).shape[-1] for i in range(4)])
 `shape = [1] * y.dim()`，`shape[y.dim() − nd − 1] = -1`：`y` 是 `(B, C, H, W)`、`nd = 2` 時索引是 `4 − 2 − 1 = 1`，bias 變成 `(1, C, 1, 1)`；`nd = 1`、`(B, C, T)` 時變成 `(1, C, 1)`。不論哪一軸是時間，channel 軸永遠在倒數第 `nd + 1` 個位置，所以 module 只需要 `nd`。
 </details>
 
-**E3.** 對 `Conv1d(k3, p2)` 之後的 `x[..., 2:][..., :-1]`（`tests/test_analysis.py:144-150` 的 `_Crop` 模型），列出 state、預測 20 幀輸入總共吐幾幀，並說最後一幀去了哪裡。
+**E3.** 對 `Conv1d(k=3, p=2)` 之後的 `x[..., 2:][..., :-1]`（`tests/test_analysis.py:144-150` 的 `_Crop` 模型），列出 state、預測 20 幀輸入總共吐幾幀，並說最後一幀去了哪裡。
 
 <details><summary>參考解答</summary>
 

@@ -47,7 +47,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | `test_analysis.py:39` 閉式解 vs 模擬 | conv 鏈的 `N(T) = floor((T − 1 − b) / S) + 1` | ch06、ch11 |
 | `test_analysis.py:164` autograd receptive field | `[j·S + a, j·S + b]` 等於 autograd 真正碰到的幀（整數 stride 路徑上是緊的，跨 convT / upsample 為 superset） | ch03、ch10 |
 | `test_analysis.py:49` sync surplus | `c(x) + x` 的 identity 分支超前 1 幀 → 1 幀的 delay line | ch04、ch11 |
-| `test_analysis.py:68` 分數 hop | conv(s2) → convT(s3) → conv(s2)：`S = 1, 2, 2/3, 4/3`，`min_hop = 4`，每次呼叫幀數 `4, 2, 6, 3` | ch05 |
+| `test_analysis.py:68` 分數 hop | conv(s=2) → convT(s=3) → conv(s=2)：`S = 1, 2, 2/3, 4/3`，`min_hop = 4`，每次呼叫幀數 `4, 2, 6, 3` | ch05 |
 | `test_window.py:30` | 即使有 bias + ReLU，深層的 left padding 也必須維持為零 | ch06 |
 | `test_window.py:53` | MaxPool 的 FIFO 以 `−inf` 初始化，不是 0 | ch06、ch11 |
 | `test_window.py:85` | stride 2 再 stride 3 → `min_hop = 6`，warm-up 後 shape 固定 | ch05、ch06 |

@@ -164,7 +164,7 @@ N(T) _1       [0, 0, 1, 2, 3, 4, 5, 6, 7]
 N(T) _2       [0, 0, 0, 1, 2, 3, 4, 5, 6]
 ```
 
-By hand for `_0` (`k3, s1, pl1`): `N = max(0, (1 + T − 3) // 1 + 1) = max(0, T − 1)`; FIFO `= 1 + T − N = 2` (`T ≥ 1`; init is the 1 frame of zero padding). `_2` sees `N_in = T − 1` and emits `T − 2`: the output lags by `b = 2` frames, exactly the closed form `⌊(T − 1 − 2)/1⌋ + 1 = T − 2`.
+By hand for `_0` (`k=3, s=1, pl=1`): `N = max(0, (1 + T − 3) // 1 + 1) = max(0, T − 1)`; FIFO `= 1 + T − N = 2` (`T ≥ 1`; init is the 1 frame of zero padding). `_2` sees `N_in = T − 1` and emits `T − 2`: the output lags by `b = 2` frames, exactly the closed form `⌊(T − 1 − 2)/1⌋ + 1 = T − 2`.
 
 Now feed 3 frames at a time through a runner. `r.runner()` builds a small object that keeps the states; `feed(chunk)` calls `forward_gm` once and updates `run.states`; `flush()` calls `flush_gm` and then resets the states to their initial values, ready for the next sequence:
 
@@ -259,9 +259,9 @@ pool FIFO [0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]
 
 Layer by layer:
 
-* `c1` (`k5, s2, pl2`): `N = (2 + T − 5)//2 + 1 = (T − 3)//2 + 1`, first frame at `T = 3` (`b = 2`: frame 0 needs input up to 2).
-* `c2` (`k3, pl1`, input `N_c1`): `N = N_c1 − 1`, first frame at `T = 5` (`b = 4`). `add` follows the slower `c2` (chapter 4).
-* `pool` (`k2, s2, pl0`, input `N_add`): `N = N_add // 2`, first frame at `T = 7` (`b = 6`). Its FIFO is `N_add − 2·N_pool`, i.e. `N_add` modulo 2: the `0, 1, 1, 0, 0, 1, 1, …` of the last line.
+* `c1` (`k=5, s=2, pl=2`): `N = (2 + T − 5)//2 + 1 = (T − 3)//2 + 1`, first frame at `T = 3` (`b = 2`: frame 0 needs input up to 2).
+* `c2` (`k=3, pl=1`, input `N_c1`): `N = N_c1 − 1`, first frame at `T = 5` (`b = 4`). `add` follows the slower `c2` (chapter 4).
+* `pool` (`k=2, s=2, pl=0`, input `N_add`): `N = N_add // 2`, first frame at `T = 7` (`b = 6`). Its FIFO is `N_add − 2·N_pool`, i.e. `N_add` modulo 2: the `0, 1, 1, 0, 0, 1, 1, …` of the last line.
 
 At `T = 4m` the three are `2m − 1`, `2m − 2`, `m − 1` — linear in `m` with slopes `2, 2, 1 = 4/S` (§1.6). The state sizes at `T = 4m`: `c1` fifo `2 + 4m − 2(2m − 1) = 4`; `c2` fifo `1 + (2m − 1) − (2m − 2) = 2`; sync `(2m − 1) − (2m − 2) = 1`; `pool` fifo `(2m − 2) − 2(m − 1) = 0` (but 1 at other `T`, hence `max = 1`). Bytes: `4·1·4 + 2·8·4 + 1·8·4 + 0 + 16·4 = 16 + 64 + 32 + 0 + 64 = 176` steady, plus the pool's extra frame at other instants (`8·4 = 32`) gives `208` max — `report.txt:16`'s `keeping buffer = 176 bytes (steady), 208 bytes (max during warm-up)`. With a runner:
 

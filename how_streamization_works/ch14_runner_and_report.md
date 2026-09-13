@@ -298,7 +298,7 @@ print(tuple(y.shape), tuple(h.shape), torch.allclose(y, yo, atol=1e-6), torch.al
 ```
 </details>
 
-**E3.** For the two-conv toy of ch01 (`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`), read `receptive_field`, `effective_stride`, `effective_padding` and `lookahead` from the report and write the input interval of output frame `j` in the google-research form.
+**E3.** For the two-conv toy of ch01 (`Conv1d(1, 4, k=3, p=1) → ReLU → Conv1d(4, 1, k=3, p=1)`), read `receptive_field`, `effective_stride`, `effective_padding` and `lookahead` from the report and write the input interval of output frame `j` in the google-research form.
 
 <details><summary>Answer</summary>
 

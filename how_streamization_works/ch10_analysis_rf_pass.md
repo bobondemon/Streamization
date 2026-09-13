@@ -362,7 +362,7 @@ span=5.0 hop=6 raw=64 T_max=66
 ```
 
 * ch01's small two-conv model: span `2 − (−2) = 4`, and `max(4, 8 + 2, 64)` lands on the floor 64.
-* `Conv1d(k65, p32, s3)`: span `32 − (−32) = 64`, and `2·64 + 2·3 = 134` exceeds the floor; 134 is not a multiple of 3, so it is rounded up to 135.
+* `Conv1d(k=65, p=32, s=3)`: span `32 − (−32) = 64`, and `2·64 + 2·3 = 134` exceeds the floor; 134 is not a multiple of 3, so it is rounded up to 135.
 * The `hop=6` run of §3.2: the span is `body_2`'s `11/3 − (−4/3) = 5`, the value before rounding is 64, rounded up to the multiple of 6 that is 66.
 
 ### 3.4 The horizon downstream of an RNN
@@ -409,7 +409,7 @@ After the GRU every node has `a = −inf` and the span falls back to `b`: `big` 
 
 <details><summary>Answer</summary>
 
-The pad is a `WINDOW` with `k_eff = s = 1, pl = 4, pr = 0`: `S = 1, a = 0 − 4 = −4, b = 0 + (1 − 1 − 4) = −4`, a pure 4-frame delay (`b < 0`, ch03 exercise E3). Conv `k5 p0`: `S = 1, a = −4, b = −4 + 4 = 0`. AvgPool `k3 s2 pl1`: `S = 2, a = −4 − 1 = −5, b = 0 + (3 − 1 − 1)·1 = 1`. Output `rf = 1 − (−5) + 1 = 7`, lookahead 1, minimal hop 2.
+The pad is a `WINDOW` with `k_eff = s = 1, pl = 4, pr = 0`: `S = 1, a = 0 − 4 = −4, b = 0 + (1 − 1 − 4) = −4`, a pure 4-frame delay (`b < 0`, ch03 exercise E3). Conv `k=5 p=0`: `S = 1, a = −4, b = −4 + 4 = 0`. AvgPool `k=3 s=2 pl=1`: `S = 2, a = −4 − 1 = −5, b = 0 + (3 − 1 − 1)·1 = 1`. Output `rf = 1 − (−5) + 1 = 7`, lookahead 1, minimal hop 2.
 
 ```python
 gm, infos = classify(Seq(nn.ConstantPad1d((4, 0), 0.0), nn.Conv1d(2, 2, 5), nn.AvgPool1d(3, stride=2, padding=1)).eval(), torch.randn(1, 2, 40))

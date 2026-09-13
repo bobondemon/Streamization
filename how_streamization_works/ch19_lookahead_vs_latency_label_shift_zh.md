@@ -88,7 +88,7 @@ import torch, torch.nn as nn, torch.nn.functional as F
 from streamization import streamize
 torch.manual_seed(0)
 
-class Sym(nn.Module):                                   # Conv(k5, p2) → ReLU → Conv(k3, p1)：b = 2 + 1 = 3
+class Sym(nn.Module):                                   # Conv(k=5, p=2) → ReLU → Conv(k=3, p=1)：b = 2 + 1 = 3
     def __init__(s):
         super().__init__(); s.c1 = nn.Conv1d(1, 8, 5, padding=2); s.c2 = nn.Conv1d(8, 1, 3, padding=1)
     def forward(s, x): return s.c2(torch.relu(s.c1(x)))

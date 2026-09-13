@@ -298,7 +298,7 @@ print(tuple(y.shape), tuple(h.shape), torch.allclose(y, yo, atol=1e-6), torch.al
 ```
 </details>
 
-**E3.** 對第 1 章的兩層 conv 小模型（`Conv1d(1,4,3,p1) → ReLU → Conv1d(4,1,3,p1)`），從報表讀出 `receptive_field`、`effective_stride`、`effective_padding`、`lookahead`，並用 google-research 的形式寫出輸出幀 `j` 的輸入區間。
+**E3.** 對第 1 章的兩層 conv 小模型（`Conv1d(1, 4, k=3, p=1) → ReLU → Conv1d(4, 1, k=3, p=1)`），從報表讀出 `receptive_field`、`effective_stride`、`effective_padding`、`lookahead`，並用 google-research 的形式寫出輸出幀 `j` 的輸入區間。
 
 <details><summary>參考解答</summary>
 

@@ -203,20 +203,20 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 
 ### 3.2 `alexnet_v2` by hand
 
-The ported definition (`rf_backbones.py:128-140`): `Conv2d(11, s4)` VALID → `MaxPool(3, s2)` → `SameConv2d(5)` → `MaxPool(3, s2)` → three `SameConv2d(3)` → `MaxPool(3, s2)`. Each `SameConv2d` traces as a `pad` node plus a VALID conv. Apply ch10's WINDOW rule `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S` from the placeholder `(S, a, b) = (1, 0, 0)`:
+The ported definition (`rf_backbones.py:128-140`): `Conv2d(k=11, s=4)` VALID → `MaxPool(k=3, s=2)` → `SameConv2d(5)` → `MaxPool(k=3, s=2)` → three `SameConv2d(3)` → `MaxPool(k=3, s=2)`. Each `SameConv2d` traces as a `pad` node plus a VALID conv. Apply ch10's WINDOW rule `S' = S·s, a' = a − pl·S, b' = b + (k − 1 − pl)·S` from the placeholder `(S, a, b) = (1, 0, 0)`:
 
 | node | op | `S` | `a` | `b` | `rf` |
 |---|---|---|---|---|---|
-| `_0` | conv 11, s4, pl 0 | 4 | 0 | 0 + 10·1 = 10 | 11 |
-| `_2` | pool 3, s2 | 8 | 0 | 10 + 2·4 = 18 | 19 |
+| `_0` | conv k=11, s=4, pl=0 | 4 | 0 | 0 + 10·1 = 10 | 11 |
+| `_2` | pool k=3, s=2 | 8 | 0 | 10 + 2·4 = 18 | 19 |
 | `pad` | `same_pad(5, 1) = (2, 2)` | 8 | 0 − 2·8 = −16 | 18 + (0 − 2)·8 = 2 | 19 |
-| `_3_conv` | conv 5, s1 | 8 | −16 | 2 + 4·8 = 34 | 51 |
-| `_4` | pool 3, s2 | 16 | −16 | 34 + 2·8 = 50 | 67 |
+| `_3_conv` | conv k=5, s=1 | 8 | −16 | 2 + 4·8 = 34 | 51 |
+| `_4` | pool k=3, s=2 | 16 | −16 | 34 + 2·8 = 50 | 67 |
 | `pad_1` | (1, 1) | 16 | −32 | 50 − 16 = 34 | 67 |
-| `_5_conv` | conv 3 | 16 | −32 | 34 + 2·16 = 66 | 99 |
-| `pad_2` / `_6_conv` | (1, 1) / conv 3 | 16 | −48 | 50 / 82 | 99 / 131 |
-| `pad_3` / `_7_conv` | (1, 1) / conv 3 | 16 | −64 | 66 / 98 | 131 / 163 |
-| `_8` | pool 3, s2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
+| `_5_conv` | conv k=3 | 16 | −32 | 34 + 2·16 = 66 | 99 |
+| `pad_2` / `_6_conv` | (1, 1) / conv k=3 | 16 | −48 | 50 / 82 | 99 / 131 |
+| `pad_3` / `_7_conv` | (1, 1) / conv k=3 | 16 | −64 | 66 / 98 | 131 / 163 |
+| `_8` | pool k=3, s=2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
 `rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verify it with `streamize`: print the columns of the report's `rows()` (ch14 §1.4) that matter here, with the numbers formatted by the report's `_fmt` (`report.py:78-89`) (the snippets below run in order in one Python session, from the repo root):
 
@@ -291,7 +291,7 @@ By hand — TF SAME: layer 1 `pl = 0`: `a = 0, b = 2, S = 2`; layer 2 `pl = 1`: 
 The example prints the full per-node table of `resnet_v1_50` (report lines 25-264). A few rows show the two special cases of §1.4:
 
 ```
-_0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s2 stem after pad (3, 3)
+_0_conv           window    7 2 0  0  2  1/2  -3   3   7   3   ...      # 7x7 s=2 stem after pad (3, 3)
 _1                window    3 2 0  0  4  1/4  -3   7   11  7   ...      # slim max_pool2d VALID
 _4_shortcut       window    1 2 0  0  8  1/8  -11  15  27  15  ...      # MaxPool2d(1, stride=2) = subsample()
 _4_conv2_conv     window    3 2 0  0  8  1/8  -15  19  35  19  ...      # the block stride, on the last unit

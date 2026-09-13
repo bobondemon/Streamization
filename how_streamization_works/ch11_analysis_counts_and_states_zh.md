@@ -329,7 +329,7 @@ True {'relu_1': [0, 0, 0, 0, 0, 0, 0, 0], 'relu': [0, 0, 0, 1, 1, 1, 1, 1]}
 
 ### 3.2 Transposed conv：`convt_big_padding`
 
-`model_zoo/upsample.py:19-22`：`ConvTranspose1d(k4, s2, p3) → ReLU → ConvTranspose1d(k3, s2, p4, op1)`。第一層 `tau = 4 − 2 = 2`、`D = 3`、`h = 3 − 2 − 0 = 1`；第二層 `tau = 1`、`D = 4`、`h = 4 − 1 − 1 = 2`。先用 §1.4 的公式手算第一層在 `T = 0 … 5` 的幀數：
+`model_zoo/upsample.py:19-22`：`ConvTranspose1d(k=4, s=2, p=3) → ReLU → ConvTranspose1d(k=3, s=2, p=4, op=1)`。第一層 `tau = 4 − 2 = 2`、`D = 3`、`h = 3 − 2 − 0 = 1`；第二層 `tau = 1`、`D = 4`、`h = 4 − 1 − 1 = 2`。先用 §1.4 的公式手算第一層在 `T = 0 … 5` 的幀數：
 
 | `T` | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
@@ -393,7 +393,7 @@ True True
 
 ## 4. 練習
 
-**E1.** `convt_output_padding`（`model_zoo/upsample.py:14-16`）是 `ConvTranspose1d(k5, s3, p2, op2) → Tanh → ConvTranspose1d(k4, s2, p1, op1)`。算出兩層的 `tau, D, h`，預測每層有哪些 state 與它們的 `init / steady / max`。
+**E1.** `convt_output_padding`（`model_zoo/upsample.py:14-16`）是 `ConvTranspose1d(k=5, s=3, p=2, op=2) → Tanh → ConvTranspose1d(k=4, s=2, p=1, op=1)`。算出兩層的 `tau, D, h`，預測每層有哪些 state 與它們的 `init / steady / max`。
 
 <details><summary>參考解答</summary>
 
@@ -455,7 +455,7 @@ print([(s.name, s.frame_numel, s.bytes_steady) for s in an.state_specs], an.keep
 state 的 shape 仍是 `('B', …)` 的符號形式；報表的 bytes 只是以範例 batch 計算的一個數字，實際執行時可以用別的 batch 大小建立 state（`tests/test_rnn.py:59`）。
 </details>
 
-**E4.** `convt_k_lt_s`（`model_zoo/upsample.py:25-27`）是 `ConvTranspose1d(k2, s3) → ReLU → ConvTranspose1d(k1, s2)`，兩層都沒有 padding。預測兩層的 state。
+**E4.** `convt_k_lt_s`（`model_zoo/upsample.py:25-27`）是 `ConvTranspose1d(k=2, s=3) → ReLU → ConvTranspose1d(k=1, s=2)`，兩層都沒有 padding。預測兩層的 state。
 
 <details><summary>參考解答</summary>
 

@@ -47,7 +47,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | `test_analysis.py:39` closed form vs simulation | `N(T) = floor((T − 1 − b) / S) + 1` for conv chains | ch06, ch11 |
 | `test_analysis.py:164` autograd receptive field | `[j·S + a, j·S + b]` equals the frames autograd actually touches (tight on integer-stride paths, superset across convT / upsample) | ch03, ch10 |
 | `test_analysis.py:49` sync surplus | the identity branch of `c(x) + x` is 1 frame ahead → delay line of 1 frame | ch04, ch11 |
-| `test_analysis.py:68` fractional hop | conv(s2) → convT(s3) → conv(s2): `S = 1, 2, 2/3, 4/3`, `min_hop = 4`, per-call frames `4, 2, 6, 3` | ch05 |
+| `test_analysis.py:68` fractional hop | conv(s=2) → convT(s=3) → conv(s=2): `S = 1, 2, 2/3, 4/3`, `min_hop = 4`, per-call frames `4, 2, 6, 3` | ch05 |
 | `test_window.py:30` | left padding must stay zero in deep layers even with bias + ReLU | ch06 |
 | `test_window.py:53` | MaxPool FIFO is initialised with `−inf`, not 0 | ch06, ch11 |
 | `test_window.py:85` | `min_hop = 6` for stride 2 then 3, and constant shapes after warm-up | ch05, ch06 |

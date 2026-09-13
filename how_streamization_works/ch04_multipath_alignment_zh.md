@@ -60,7 +60,7 @@ Repo 用 $(S, a, b)$ *正向* 做同樣的記帳（第 3 章），所以到達 `
 
 * 延遲以 *該分支自己* 的幀為單位；steady state 時大約是 $(b_{\max} - b_i)/S$ 幀（整除時恰好是它）。Library 不用這個近似公式，而是對 $T = 0, 1, 2, \dots$ 逐一模擬 $N_i(T)$ 得到精確值（第 6、11 章會詳細說明模擬）。
 * **Misalignment 與 delay 是兩回事。** 標記說的是 *offline* receptive field 的中心；delay line 說的是 *串流時的先後順序*，只取決於各 $b$。CRNN 的 `add` 兩條分支 $[-4, 4]$ 與 $[-2, 2]$ 中心都是 0（對齊），卻需要 1 幀延遲（§3.2）；反過來，兩條 $b$ 相同但中心不同的分支被標記 `MISALIGNED`，卻完全不需要 delay line（練習 E1 的 causal 區塊）。
-* 若每個分支的第 $j$ 幀都在輸入到達 $j \cdot S + b$ 時立刻吐出（分支中途沒有 stride 或 upsample 時就是如此），$N_i(T)$ 只由 $S$ 與 $b$ 決定。合流點上 $S$ 必然相同（Eq. 11），所以此時 $b$ 相同就代表沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。但「到達 $j \cdot S + b$」只是必要條件：分支中途的 stride 或 upsample 會讓幀成批吐出。例如 `x + u(c(x))`，其中 `c = Conv1d(k1, s2)`、`u = Upsample(2)`：兩條分支都是 $S = 1$、$b = 0$，但 window 以 $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ 計數（第 6 章 §1.2），`c` 的 $k_{\mathrm{fwd}} = \max(1, 2) = 2$，要等 2 幀的區塊到齊才吐幀（$T = 1$ 時 $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$）；`u` 則是 $N = 2 \cdot N_{\mathrm{in}}$，一次吐 2 幀。所以 `x` 在奇數 $T$ 時領先 1 幀，仍然會有一條 warm-up 期間最多 1 幀的 `sync` state（steady 0）。這正是 library 逐一模擬 $N_i(T)$ 的原因。
+* 若每個分支的第 $j$ 幀都在輸入到達 $j \cdot S + b$ 時立刻吐出（分支中途沒有 stride 或 upsample 時就是如此），$N_i(T)$ 只由 $S$ 與 $b$ 決定。合流點上 $S$ 必然相同（Eq. 11），所以此時 $b$ 相同就代表沒有任何 surplus，合流點就是一個普通的逐元素 op，不產生 state。但「到達 $j \cdot S + b$」只是必要條件：分支中途的 stride 或 upsample 會讓幀成批吐出。例如 `x + u(c(x))`，其中 `c = Conv1d(k=1, s=2)`、`u = Upsample(2)`：兩條分支都是 $S = 1$、$b = 0$，但 window 以 $k_{\mathrm{fwd}} = \max(k_{\mathrm{eff}}, s)$ 計數（第 6 章 §1.2），`c` 的 $k_{\mathrm{fwd}} = \max(1, 2) = 2$，要等 2 幀的區塊到齊才吐幀（$T = 1$ 時 $N = \lfloor (1 - 2)/2 \rfloor + 1 = 0$）；`u` 則是 $N = 2 \cdot N_{\mathrm{in}}$，一次吐 2 幀。所以 `x` 在奇數 $T$ 時領先 1 幀，仍然會有一條 warm-up 期間最多 1 幀的 `sync` state（steady 0）。這正是 library 逐一模擬 $N_i(T)$ 的原因。
 
 ### 1.4 串流 graph 在 sync node 做什麼
 
@@ -240,8 +240,8 @@ branch alignment (multi-input nodes; offsets in net-input frames, delay in frame
 
 `a + b + x` 被 trace 成兩個二元 `add`：`add = relu + relu_1`、`add_1 = add + x`。手算（模組名稱 `a`、`b` 用程式碼字體，偏移 $a$、$b$ 用數學字體）：
 
-* 分支 1：`F.pad(x, (0, 2))` 是一個 window `(k1, s1, pl0, pr2)`，$S = 1,\ a = 0,\ b = 0$（右 padding 不影響 receptive field，第 3 章 §1.1）；接著無 padding 的模組 `a = Conv1d(k3)`：$a = 0$、$b = 0 + (3 - 1 - 0) = 2$。
-* 分支 2：模組 `b = Conv1d(k3, p1)`：$a = -1$、$b = 1$。
+* 分支 1：`F.pad(x, (0, 2))` 是一個 window `(k=1, s=1, pl=0, pr=2)`，$S = 1,\ a = 0,\ b = 0$（右 padding 不影響 receptive field，第 3 章 §1.1）；接著無 padding 的模組 `a = Conv1d(k=3)`：$a = 0$、$b = 0 + (3 - 1 - 0) = 2$。
+* 分支 2：模組 `b = Conv1d(k=3, p=1)`：$a = -1$、$b = 1$。
 * `add`：$S = 1$ 相同（Eq. 11 成立）；中心 $(0 + 2)/2 = 1$ 對 $(-1 + 1)/2 = 0$（Eq. 12 不成立，spread 1）→ `MISALIGNED`。聯集 $a = \min(0, -1) = -1$、$b = \max(2, 1) = 2$、$\mathrm{rf} = 4$（Distill 的 $\mathrm{rf} = \max = 3$ 在這裡是錯的，§1.1）。
 * `add_1`：$[-1, 2]$（中心 $1/2$）遇上 `x` 的 $[0, 0]$（中心 0）→ 又是 misaligned，spread $1/2$；$\mathrm{rf}$ 仍是 4，lookahead 2。
 
@@ -352,7 +352,7 @@ AxisTrackingError node 'cat': fails when the example input is run (RuntimeError:
 
 一條分支 $S = 2$、另一條 $S = 1/2$，長度分別是 20 與 80：offline 模型連跑都跑不起來。`streamize` 在分析前會先試跑模型（第 8 章），以指名 `cat` 的 `AxisTrackingError` 回報。
 
-反過來，stride 一致的分支完全沒問題：`Conv1d(k2, s2)` + `AvgPool1d(2)`（`tests/test_analysis.py:89-99`）合流點 $S = 2$，兩條分支的 $b$ 相同，不需要 delay line；兩個 `Conv1d(k3, p1)` 分支（`tests/test_sync.py:22-32`）也一樣，沒有 `sync` state，串流 graph 裡就是一個普通的 `add`。
+反過來，stride 一致的分支完全沒問題：`Conv1d(k=2, s=2)` + `AvgPool1d(2)`（`tests/test_analysis.py:89-99`）合流點 $S = 2$，兩條分支的 $b$ 相同，不需要 delay line；兩個 `Conv1d(k=3, p=1)` 分支（`tests/test_sync.py:22-32`）也一樣，沒有 `sync` state，串流 graph 裡就是一個普通的 `add`。
 
 ## 4. 練習
 
@@ -362,7 +362,7 @@ AxisTrackingError node 'cat': fails when the example input is run (RuntimeError:
 
 Padding `(2, 1)`：conv 分支 $a = -2$、$b = 0 + (4 - 1 - 2) = 1$、中心 $-1/2$；identity 分支 $[0, 0]$、中心 0。Spread $1/2$ → 標記 `MISALIGNED`（偶數 kernel 永遠無法置中）。identity 分支的 $b = 0$ 比 conv 分支的 $1$ 小，領先 1 幀：它上面有一個 1 幀的 `sync` state（`streamize(ResBlock(4, 4).eval(), torch.randn(1, 4, 48))` 會得到 `s2_add_sync_x`，steady 1 幀）。
 
-跑 `residual_causal_and_noncausal`（`model_zoo/residual.py:26-28`，區塊為 `k3 causal → k4 → k7 causal`）會印出三個被標記的合流點：`add`（spread 1、delay 0）、`add_1`（`k4` 區塊：`add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`，spread $1/2$）與 `add_2`（spread 3、delay 0）。只有 `k4` 區塊需要 delay line（`s4_add_1_sync_add`，1 幀）：causal 區塊兩條分支的 $b$ 相同，所以它們在 *中心* 上 misaligned（$-(k - 1)/2$ 對 0），但在 *時間* 上從不需要等待 — 這就是 §1.3 說的「misalignment 與 delay 是兩回事」。
+跑 `residual_causal_and_noncausal`（`model_zoo/residual.py:26-28`，區塊為 `k=3 causal → k=4 → k=7 causal`）會印出三個被標記的合流點：`add`（spread 1、delay 0）、`add_1`（`k=4` 區塊：`add [-2, 0] centre=-1 delay=1 | relu_1 [-4, 1] centre=-3/2`，spread $1/2$）與 `add_2`（spread 3、delay 0）。只有 `k=4` 區塊需要 delay line（`s4_add_1_sync_add`，1 幀）：causal 區塊兩條分支的 $b$ 相同，所以它們在 *中心* 上 misaligned（$-(k - 1)/2$ 對 0），但在 *時間* 上從不需要等待 — 這就是 §1.3 說的「misalignment 與 delay 是兩回事」。
 </details>
 
 **E2.** 為什麼報表用 $(a + b)/2$ 算中心，而不是 Distill 的 $-P + (r - 1)/2$？
