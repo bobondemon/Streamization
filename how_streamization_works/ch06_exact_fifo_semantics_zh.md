@@ -21,7 +21,9 @@
 
 ### 1.2 一個 node 吐了幾幀？`N(T)`
 
-令 `T` 為目前總共餵入的網路輸入幀數，`N(T)` 為某個 node 到目前為止吐出的幀數，`N_in(T)` 為它的輸入 node 吐出的幀數。分析的第二個 pass `_pass_counts`（`analysis.py:189-271`）對 `T = 0, 1, …, T_max` 逐一算出每個 node 的 `N(T)`，存成 NumPy 陣列；`T_max` 是一個足夠長、保證已進入 steady state 的模擬長度（第 11 章）。它依拓撲順序處理 node，每種 `Kind` 一條規則，由輸入的 `N_in` 算出自己的 `N`：
+令 `T` 為目前總共餵入的網路輸入幀數，`N(T)` 為某個 node 到目前為止吐出的幀數，`N_in(T)` 為它的輸入 node 吐出的幀數。`analyze()` 函式的第二個 pass `_pass_counts`（`analysis.py:189-271`）對 `T = 0, 1, …, T_max` 逐一算出每個 node 的 `N(T)`，存成 NumPy 陣列；`T_max` 是模擬長度，用經驗公式選得夠長，通常已進入 steady state（第 11 章；它 **不保證** 如此，例外見 §2 的「`T_max` 不保證已進入 steady state」）。它依拓撲順序處理 node，每種 `Kind` 一條規則，由輸入的 `N_in` 算出自己的 `N`。
+
+**表格第三欄：state 與 `frames(T)`。** 有記憶的 node（§1.1）要把「這次沒用完、下次還要用」的東西留到下一次呼叫，這些東西就是 **state**：一個 tensor，串流 graph 在呼叫結束時交出它、下一次呼叫時再收回來（`forward(x_chunk, *states) -> (y_chunk, *new_states)`，第 1 章）。window 的 FIFO 就是一種 state（角色 `fifo`），第 4 章的 delay line 是另一種（角色 `sync`）。除了 RNN 的 `h` / `c`（大小固定），state 都帶時間軸，存了幾幀會隨 `T` 改變。第三欄就是這個幀數：「餵了 `T` 個輸入幀之後，這個 state 存著幾幀」。程式碼把它對每個 `T` 算成一個陣列，叫 `frames`（`frames[T]`）；例如 window 的 `frames(T) = pl + N_in(T) − s·N(T)`。
 
 | kind | `N(T)` | state 及其大小 |
 |---|---|---|
@@ -39,7 +41,24 @@
 
 對一串 window 而言，模擬結果等於閉式解 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`（`tests/test_analysis.py:33-46`）：輸出幀 `j` 在 `T − 1 ≥ j·S + b`（它需要的最後一個輸入幀到了）時出現，這正是 §1.1 的條件。遇到合流、transposed conv 或 crop 時就沒有這麼簡單的閉式解，所以 library 一律用模擬。
 
-**state 的三個大小**從這些陣列讀出（`_mk_state`，`analysis.py:181-186`）：`init_frames` 是呼叫開始前的幀數（window 是 `pl` 幀 padding；`drop` 是還要丟的 `p` / `c` 幀；其他是 0），`steady_frames = frames[T_max]`（已進入 steady state），`max_frames = frames.max()`（warm-up 期間可能比 steady 大）。bytes 就是幀數 × 每幀元素數 × dtype 大小（`temporal.py:77-91`）。
+**state 的三個大小**（`_mk_state`，`analysis.py:181-186`）：
+
+* `init_frames`：第一次呼叫之前的幀數，也就是初始 state 要準備幾幀（window 是 `pl` 幀 padding；`drop` 是還要丟的 `p` / `c` 幀；其他是 0）。
+* `steady_frames = frames[T_max]`：warm-up 之後，每次呼叫之間固定存幾幀（前提是 `T_max` 已進入 steady state，例外見 §2 的「`T_max` 不保證已進入 steady state」）。
+* `max_frames = frames.max()`：任何一次呼叫結束時最多存著幾幀，warm-up 期間可能比 steady 大。它不算初始內容：`init_frames` 不一定等於 `frames[0]`，例如 `F.pad(x, (4, 0))` 在收到任何輸入之前就能吐出 4 幀 padding，所以 init 是 4 幀，`frames` 卻一直是 0。
+
+bytes 就是幀數 × 每幀元素數 × dtype 大小（`temporal.py:77-91`）。
+
+以 §3.1 小模型的第一層 `_0 = Conv1d(k=3, s=1, pl=1)` 為例。它的輸入是網路輸入，所以 `N_in = T`、`N = max(0, T − 1)`：
+
+```
+T          0  1  2  3  4 …
+N_in(T)    0  1  2  3  4
+N(T)       0  0  1  2  3
+frames(T)  1  2  2  2  2     ← 1 + N_in − 1·N
+```
+
+init 是 `pl = 1` 幀，steady 是 `frames[T_max] = 2`，max 也是 2，正是 §3.1 印出的 `('s0__0_fifo', 'fifo', 1, 2, 2)`；runner 每次呼叫後這個 state 的 shape 是 `(1, 1, 2)`，最後一維就是這 2 幀。`max > steady` 的例子是 §3.3 CRNN 的 `pool` FIFO：`frames` 在 0 與 1 之間交替，steady 0、max 1。
 
 ### 1.3 Lookahead 與 warm-up
 
@@ -65,9 +84,44 @@
 
 ### 1.6 Steady-state 定理
 
-令 `H = min_hop`，每次餵 `H` 幀，也就是只看 `T = m·H`。過了 warm-up 之後，每個 node 的 `N(m·H)` 都是 `m` 的一次函數，斜率 `H / S_n` — 由 `min_hop` 的定義（第 5 章），這是整數。每個 state 的大小都是這類計數的差（`fifo = pl + N_in − s·N`、`sync = N_i − N`、`hold = min(N2, h)` …），斜率互相抵消，所以 **warm-up 之後 state 大小固定，每次呼叫的 shape 也固定**。
+**要證明什麼。** 令 $H$ = `min_hop`，每次呼叫餵 $H$ 個輸入幀，所以第 $m$ 次呼叫結束時 $T = mH$。定理說：warm-up 結束後，
 
-若 hop 不是 `H` 的倍數，大小會以 `lcm(hop, H) / hop` 次呼叫為週期 **週期性變化** — 結果仍然 exact，只是 shape 會變（`analysis.py:313-315` 只發出警告；§3.3 有 `hop = 3` 的例子）。`tests/test_window.py:85-97` 斷言 warm-up 後 shape 固定。
+1. 每個 node $n$ 每次呼叫吐出固定的 $H/S_n$ 幀；
+2. 每個 state 在呼叫之間存的幀數固定；
+
+所以每次呼叫裡所有 tensor 的 shape 都一樣。
+
+**關鍵：$N_n(mH)$ 是 $m$ 的一次函數。** warm-up 之後，每個 node 都有一個整數 $c_n$ 使
+
+$$N_n(mH) = \frac{H}{S_n}\, m + c_n$$
+
+斜率 $H/S_n$ 是整數：把 $S_n$ 寫成最簡分數 $\mathrm{num}/\mathrm{den}$，$H/S_n = H \cdot \mathrm{den}/\mathrm{num}$，而 `min_hop` 的定義保證 $\mathrm{num} \mid H$（第 5 章 §1.6）。依拓撲順序，一個 node 一個 node 套 §1.2 表格的規則，就能看出每個 node 都是這個形式：
+
+* **網路輸入**：$N = T = mH$，斜率 $H$（$S = 1$）。
+* **pointwise / layout / RNN**：$N = N_{\mathrm{in}}$，照抄輸入。
+* **window** $(k, s, \mathrm{pl})$：設輸入 $N_{\mathrm{in}} = \alpha m + \beta$，$\alpha = H/S_{\mathrm{in}}$。輸出的 $S = s \cdot S_{\mathrm{in}}$，所以 $\alpha/s = H/S$ 也是整數。整數倍的 $m$ 可以直接從 floor 裡提出來：
+
+  $$N = \left\lfloor \frac{\mathrm{pl} + \alpha m + \beta - k_{\mathrm{fwd}}}{s} \right\rfloor + 1 = \frac{\alpha}{s}\, m + \left\lfloor \frac{\mathrm{pl} + \beta - k_{\mathrm{fwd}}}{s} \right\rfloor + 1$$
+
+  這裡正是需要 $H$ 的地方：若 $\alpha/s$ 不是整數，floor 丟掉的小數部分會隨 $m$ 改變，$N$ 每次增加的量就會忽大忽小。
+* **upsample** $f$：$N = f \cdot N_{\mathrm{in}}$，斜率 $f\alpha$。**transposed conv**：$N = s \cdot N_{\mathrm{in}} - p - h$，斜率 $s\alpha$。**crop**：$N = N_{\mathrm{in}} - c$，斜率不變。
+* **sync**：$N = \min_i N_i$。各分支的 $S$ 相同（第 4 章 Eq. 11），所以斜率相同；斜率相同的直線取 min，就是截距最小的那條，仍是一次函數。
+
+**warm-up 是什麼。** 上面省略了表格裡的 $\max(0, \cdot)$ 與 $\min(\cdot, h)$。$T$ 很小時它們會起作用：node 還沒吐出任何幀、`drop` 還沒丟完、`hold` 還沒裝滿。warm-up 就是這段期間；$T$ 夠大之後這些 $\max$ / $\min$ 都不再起作用，上面的一次式就成立。
+
+**State 大小是常數。** 每個 state 的幀數都由這些計數組合而成，代入之後斜率互相抵消。以 window 的 FIFO 為例，設 $N = \frac{\alpha}{s} m + \gamma$：
+
+$$\mathrm{pl} + N_{\mathrm{in}} - s N = \mathrm{pl} + (\alpha m + \beta) - s\left(\frac{\alpha}{s} m + \gamma\right) = \mathrm{pl} + \beta - s\gamma$$
+
+與 $m$ 無關。其他 state 也一樣：`sync` $= N_i - N$ 是兩條同斜率的直線相減；transposed conv 的 `tail` 固定 $\tau$ 幀、`drop` $= \max(0, p - N_1)$ 最後變成 0、`hold` $= \min(N_2, h)$ 最後變成 $h$；crop 同理；RNN 的 `h` / `c` 本來就固定。
+
+**每次呼叫的 shape 固定。** 第 $m + 1$ 次呼叫，node $n$ 吐出
+
+$$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
+
+幀，與 $m$ 無關；state 大小也不變，所以 `cat(state, x)` 之類的中間 tensor 長度也固定。這個 $H/S_n$ 就是報表的 `in/call` / `out/call` 欄（第 5 章練習 E3）。§3.3 用 CRNN 驗證：$H = 4$，$T = 4m$ 時 `c1`、`c2`、`pool` 的 $N$ 是 $2m - 1$、$2m - 2$、$m - 1$，斜率 $2, 2, 1 = 4/S$（$S = 2, 2, 4$），各 state 大小都是常數。
+
+**hop 不是 $H$ 的倍數。** 每次餵 hop 幀，第 $m$ 次呼叫結束在 $T = m \cdot \mathrm{hop}$。令 $L = \operatorname{lcm}(\mathrm{hop}, H)$。每過 $L/\mathrm{hop}$ 次呼叫，$T$ 前進 $L$；$L$ 是 $H$ 的倍數，所以每個 $N_n$ 恰好增加整數 $L/S_n$，state 回到同樣的大小。因此大小以 $L/\mathrm{hop}$ 次呼叫為週期 **週期性變化**（實際週期可能更短）。但週期內每次呼叫吐出的幀數不可能固定：平均每次 $\mathrm{hop}/S_n$ 幀，不是整數時只能忽多忽少。例如 CRNN 用 $\mathrm{hop} = 3$：`pool` 的 $S = 4$，平均每次 $3/4$ 幀，只能在 0 與 1 之間輪流（§3.3）。結果仍然 exact，只是 shape 會變，所以 `analysis.py:313-315` 只發出警告。`tests/test_window.py:85-97` 斷言 hop 是 $H$ 的倍數時，warm-up 後 shape 固定。
 
 ### 1.7 Keeping 與 working buffer
 
@@ -122,6 +176,13 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
 ```
 
 `T_steady` 就是 `T_max`（`analysis.py:331`）。
+
+**`T_max` 不保證已進入 steady state。** `T_max` 是一個經驗公式：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再往上取到 hop 的倍數，其中 `span` 是所有 node 中最大的 `b − a`（`analysis.py:326-330`）。它假設 warm-up 不會比這個長度久。大多數模型成立：`a ≤ 0` 時 `span ≥ b`，而 warm-up 通常由 lookahead `b` 決定。但有兩種 op 會讓 `a`、`b` 一起往右移，`span` 很小、warm-up 卻很長：
+
+* **開頭裁切** `x[..., c:]`：`conv(x)[..., 100:]` 的 `span = 2`、`T_max = 64`，但 `drop` 要到 `T = 101` 才丟完。報表因此說 steady 是 37 幀（實際 0），steady keeping buffer 53 bytes（實際 16）。
+* **padding 大於 `k − 1` 的 transposed conv**（PyTorch 接受）：`ConvTranspose1d(k=3, s=1, p=100)` 的 `T_max = 64`，但 `hold` 要到 `T = 100` 之後才開始裝，`T = 199` 才裝滿 98 幀。報表卻說 `hold` steady 0、max 0（`max_frames` 只看 `T ≤ T_max`），steady keeping buffer 52 bytes，實際是 800，**低估** 了常駐記憶體。
+
+受影響的只有分析報出的 `steady_frames`、`max_frames` 與 keeping bytes。串流 graph 每次呼叫都在執行時用 `size` / `min` 算長度，不使用 `T_max`，所以輸出仍然 exact，state 的實際大小也正確。強迫模擬跑得更久（例如 `hop = 64`，使 `T_max = 256`），上面兩個例子的數字就都正確了。
 
 **forward 與 flush 的差別。** 串流 graph 裡一個 window 每次呼叫做的事（第 12 章 §1.6 會對應到程式碼）：
 

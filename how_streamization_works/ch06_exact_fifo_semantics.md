@@ -21,7 +21,9 @@ A **node with memory** is one whose output needs frames delivered by *earlier* c
 
 ### 1.2 How many frames has a node emitted? `N(T)`
 
-Let `T` be the total number of network-input frames fed so far, `N(T)` the number of frames a node has emitted so far, and `N_in(T)` the number its input node has emitted. The analysis' second pass `_pass_counts` (`analysis.py:189-271`) computes every node's `N(T)` for `T = 0, 1, …, T_max` and stores it as a NumPy array; `T_max` is a simulation length long enough to be sure steady state has been reached (chapter 11). It goes through the nodes in topological order, with one rule per `Kind` that derives `N` from the input's `N_in`:
+Let `T` be the total number of network-input frames fed so far, `N(T)` the number of frames a node has emitted so far, and `N_in(T)` the number its input node has emitted. The `analyze()`' second pass `_pass_counts` (`analysis.py:189-271`) computes every node's `N(T)` for `T = 0, 1, …, T_max` and stores it as a NumPy array; `T_max` is the simulation length, chosen by a heuristic to be long enough that steady state has usually been reached (chapter 11; this is **not guaranteed**, see "`T_max` is not guaranteed to be in steady state" in §2 for exceptions). It goes through the nodes in topological order, with one rule per `Kind` that derives `N` from the input's `N_in`.
+
+**The table's third column: states and `frames(T)`.** A node with memory (§1.1) has to keep what it could not use up on this call but will need on the next; that is its **state**: a tensor the streaming graph hands out at the end of a call and takes back at the next one (`forward(x_chunk, *states) -> (y_chunk, *new_states)`, chapter 1). A window's FIFO is one kind of state (role `fifo`), chapter 4's delay line another (role `sync`). Apart from an RNN's `h` / `c` (fixed size), states have a time axis, and how many frames they hold changes with `T`. The third column is that frame count: "after `T` input frames, how many frames this state holds". The code computes it for every `T` as an array called `frames` (`frames[T]`); for a window, `frames(T) = pl + N_in(T) − s·N(T)`.
 
 | kind | `N(T)` | state and its size |
 |---|---|---|
@@ -39,7 +41,24 @@ Let `T` be the total number of network-input frames fed so far, `N(T)` the numbe
 
 For a chain of windows the simulation equals the closed form `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)` (`tests/test_analysis.py:33-46`): output frame `j` appears when `T − 1 ≥ j·S + b` (the last input frame it needs has arrived), which is exactly the condition of §1.1. Merges, transposed convs and crops have no such simple closed form, so the library always simulates.
 
-**The three sizes of a state** are read off these arrays (`_mk_state`, `analysis.py:181-186`): `init_frames` is the number of frames before the first call (`pl` padding frames for a window; the `p` / `c` frames still to be dropped for a `drop`; 0 otherwise), `steady_frames = frames[T_max]` (well into steady state), `max_frames = frames.max()` (warm-up may exceed steady). The bytes are frames × elements per frame × dtype size (`temporal.py:77-91`).
+**The three sizes of a state** (`_mk_state`, `analysis.py:181-186`):
+
+* `init_frames`: the number of frames before the first call, i.e. how many frames the initial state has to provide (`pl` padding frames for a window; the `p` / `c` frames still to be dropped for a `drop`; 0 otherwise).
+* `steady_frames = frames[T_max]`: after warm-up, how many frames are held between calls (assuming `T_max` is already in steady state; see "`T_max` is not guaranteed to be in steady state" in §2 for exceptions).
+* `max_frames = frames.max()`: the most frames held at the end of any call; warm-up may exceed steady. It does not count the initial content: `init_frames` need not equal `frames[0]`. For example, `F.pad(x, (4, 0))` can emit its 4 padding frames before any input arrives, so its init is 4 frames while `frames` stays 0.
+
+The bytes are frames × elements per frame × dtype size (`temporal.py:77-91`).
+
+Take the first layer of §3.1's toy model, `_0 = Conv1d(k=3, s=1, pl=1)`. Its input is the network input, so `N_in = T` and `N = max(0, T − 1)`:
+
+```
+T          0  1  2  3  4 …
+N_in(T)    0  1  2  3  4
+N(T)       0  0  1  2  3
+frames(T)  1  2  2  2  2     ← 1 + N_in − 1·N
+```
+
+init is `pl = 1` frame, steady is `frames[T_max] = 2`, and max is 2 as well, exactly what §3.1 prints: `('s0__0_fifo', 'fifo', 1, 2, 2)`; after every runner call this state has shape `(1, 1, 2)`, whose last dimension is those 2 frames. An example of `max > steady` is §3.3's CRNN `pool` FIFO: `frames` alternates between 0 and 1, so steady is 0 and max is 1.
 
 ### 1.3 Lookahead and warm-up
 
@@ -65,9 +84,44 @@ How many frames each node emits, and which ones, depends only on "how many frame
 
 ### 1.6 The steady-state theorem
 
-Let `H = min_hop` and feed `H` frames per call, i.e. look only at `T = m·H`. After warm-up, every node's `N(m·H)` is a linear function of `m` with slope `H / S_n` — an integer, by the definition of `min_hop` (chapter 5). Every state size is a difference of such counts (`fifo = pl + N_in − s·N`, `sync = N_i − N`, `hold = min(N2, h)`, …), and the slopes cancel, so **after warm-up the state sizes are constant, and so are the per-call shapes**.
+**What it claims.** Let $H$ = `min_hop` and feed $H$ input frames per call, so the $m$-th call ends at $T = mH$. The theorem says that after warm-up,
 
-If the hop is not a multiple of `H`, the sizes vary **periodically** with a period of `lcm(hop, H) / hop` calls — still exact, but the shapes change (`analysis.py:313-315` only warns; §3.3 has a `hop = 3` example). `tests/test_window.py:85-97` asserts constant shapes after warm-up.
+1. every node $n$ emits a fixed $H/S_n$ frames per call;
+2. every state holds a fixed number of frames between calls;
+
+so every tensor in a call has the same shape on every call.
+
+**The key: $N_n(mH)$ is linear in $m$.** After warm-up, every node has an integer $c_n$ with
+
+$$N_n(mH) = \frac{H}{S_n}\, m + c_n$$
+
+The slope $H/S_n$ is an integer: write $S_n$ in lowest terms as $\mathrm{num}/\mathrm{den}$; then $H/S_n = H \cdot \mathrm{den}/\mathrm{num}$, and the definition of `min_hop` guarantees $\mathrm{num} \mid H$ (chapter 5 §1.6). Going through the nodes in topological order and applying §1.2's table rule by rule shows that every node has this form:
+
+* **Network input**: $N = T = mH$, slope $H$ ($S = 1$).
+* **pointwise / layout / RNN**: $N = N_{\mathrm{in}}$, copied from the input.
+* **window** $(k, s, \mathrm{pl})$: let the input be $N_{\mathrm{in}} = \alpha m + \beta$ with $\alpha = H/S_{\mathrm{in}}$. The output has $S = s \cdot S_{\mathrm{in}}$, so $\alpha/s = H/S$ is an integer too. An integer multiple of $m$ comes straight out of the floor:
+
+  $$N = \left\lfloor \frac{\mathrm{pl} + \alpha m + \beta - k_{\mathrm{fwd}}}{s} \right\rfloor + 1 = \frac{\alpha}{s}\, m + \left\lfloor \frac{\mathrm{pl} + \beta - k_{\mathrm{fwd}}}{s} \right\rfloor + 1$$
+
+  This is exactly where $H$ is needed: if $\alpha/s$ were not an integer, the fractional part the floor throws away would change with $m$, and $N$ would grow by uneven amounts from call to call.
+* **upsample** $f$: $N = f \cdot N_{\mathrm{in}}$, slope $f\alpha$. **transposed conv**: $N = s \cdot N_{\mathrm{in}} - p - h$, slope $s\alpha$. **crop**: $N = N_{\mathrm{in}} - c$, slope unchanged.
+* **sync**: $N = \min_i N_i$. The branches have the same $S$ (chapter 4 Eq. 11), hence the same slope; the min of lines with the same slope is the one with the smallest intercept, still linear.
+
+**What warm-up is.** The derivation above ignores the table's $\max(0, \cdot)$ and $\min(\cdot, h)$. They take effect while $T$ is small: a node has not emitted anything yet, a `drop` has not finished dropping, a `hold` is not yet full. Warm-up is exactly that period; once $T$ is large enough none of these $\max$ / $\min$ take effect any more, and the linear forms above hold.
+
+**State sizes are constant.** Every state's frame count is built from these counts, and substituting them makes the slopes cancel. For a window's FIFO, with $N = \frac{\alpha}{s} m + \gamma$:
+
+$$\mathrm{pl} + N_{\mathrm{in}} - s N = \mathrm{pl} + (\alpha m + \beta) - s\left(\frac{\alpha}{s} m + \gamma\right) = \mathrm{pl} + \beta - s\gamma$$
+
+independent of $m$. The other states behave the same way: `sync` $= N_i - N$ is the difference of two lines with the same slope; a transposed conv's `tail` is always $\tau$ frames, its `drop` $= \max(0, p - N_1)$ ends up at 0, and its `hold` $= \min(N_2, h)$ ends up at $h$; crops likewise; an RNN's `h` / `c` are fixed-size anyway.
+
+**Per-call shapes are constant.** On call $m + 1$, node $n$ emits
+
+$$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
+
+frames, independent of $m$; the state sizes do not change either, so intermediate tensors such as `cat(state, x)` have fixed lengths too. This $H/S_n$ is the report's `in/call` / `out/call` column (chapter 5 exercise E3). §3.3 checks it on the CRNN: $H = 4$, and at $T = 4m$ the $N$ of `c1`, `c2`, `pool` are $2m - 1$, $2m - 2$, $m - 1$, slopes $2, 2, 1 = 4/S$ ($S = 2, 2, 4$), with every state size constant.
+
+**A hop that is not a multiple of $H$.** Feeding hop frames per call, the $m$-th call ends at $T = m \cdot \mathrm{hop}$. Let $L = \operatorname{lcm}(\mathrm{hop}, H)$. Every $L/\mathrm{hop}$ calls, $T$ advances by $L$; $L$ is a multiple of $H$, so every $N_n$ grows by exactly the integer $L/S_n$ and the states return to the same sizes. So the sizes vary **periodically** with a period of $L/\mathrm{hop}$ calls (the actual period may be shorter). But within a period the number of frames emitted per call cannot be constant: the average is $\mathrm{hop}/S_n$ frames per call, and when that is not an integer it has to alternate. For example, the CRNN with $\mathrm{hop} = 3$: `pool` has $S = 4$, averaging $3/4$ frame per call, so it can only alternate between 0 and 1 (§3.3). The result is still exact, only the shapes change, which is why `analysis.py:313-315` merely warns. `tests/test_window.py:85-97` asserts that with a hop that is a multiple of $H$, shapes are constant after warm-up.
 
 ### 1.7 Keeping vs working buffer
 
@@ -122,6 +176,13 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
 ```
 
 `T_steady` is simply `T_max` (`analysis.py:331`).
+
+**`T_max` is not guaranteed to be in steady state.** `T_max` is a heuristic: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, rounded up to a multiple of hop, where `span` is the largest `b − a` over all nodes (`analysis.py:326-330`). It assumes warm-up does not last longer than that. This holds for most models: with `a ≤ 0`, `span ≥ b`, and warm-up is usually governed by the lookahead `b`. But two ops shift `a` and `b` right together, so `span` stays small while warm-up is long:
+
+* **A head crop** `x[..., c:]`: `conv(x)[..., 100:]` has `span = 2` and `T_max = 64`, but its `drop` state finishes dropping only at `T = 101`. The report therefore says steady is 37 frames (really 0) and the steady keeping buffer is 53 bytes (really 16).
+* **A transposed conv with padding larger than `k − 1`** (PyTorch accepts it): `ConvTranspose1d(k=3, s=1, p=100)` has `T_max = 64`, but its `hold` state starts filling only after `T = 100` and is full with 98 frames at `T = 199`. The report says `hold` steady 0 and max 0 (`max_frames` only looks at `T ≤ T_max`) and a steady keeping buffer of 52 bytes, while the real value is 800: it **under-reports** the resident memory.
+
+Only the analysis' reported `steady_frames`, `max_frames` and keeping bytes are affected. The streaming graph computes every length at run time with `size` / `min` and does not use `T_max`, so the output is still exact and the states' actual sizes are right. Forcing a longer simulation (e.g. `hop = 64`, giving `T_max = 256`) makes both examples report the right numbers.
 
 **Forward vs flush.** What a window does on every call in the streaming graph (chapter 12 §1.6 maps it onto the code):
 
