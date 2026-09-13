@@ -95,11 +95,50 @@ A user-supplied `hop` that is not a multiple of `min_hop` only triggers a warnin
 
 ### 1.7 Caveat: bounds are a superset on fractional paths
 
-Along integer-stride paths, $[\, j \cdot S + a,\ j \cdot S + b \,]$ is the exact dependency set (chapter 3). Through a transposed conv or an upsample, interval arithmetic keeps *real-valued* ends, and the true set — which depends on the remainder of $j$ modulo the stride — may be strictly smaller (§3.3). The repo guarantees that the true dependency set is contained in
+In one sentence: the formula gives every output frame an interval of the **same shape**, but on a fractional path different output frames truly read different shapes, so the formula can only take their union, which may be larger than reality.
+
+**Example: `Conv1d(k=2, s=2) → Upsample(2)`.**
+
+* conv frame $c$ reads inputs $2c,\ 2c + 1$: $S = 2$, $a = 0$, $b = 1$.
+* upsample frame $j$ copies conv frame $\lfloor j/2 \rfloor$. By §1.3: $S = 1$, $a = 0 - \frac{1}{2} \cdot 2 = -1$, $b = 1$.
+
+The formula says output $j$ reads $[\, j - 1,\ j + 1 \,]$, 3 frames. In reality:
+
+* $j$ even: conv frame $j/2$, which reads $[\, j,\ j + 1 \,]$.
+* $j$ odd: conv frame $(j - 1)/2$, which reads $[\, j - 1,\ j \,]$.
+
+The true dependency is only 2 frames, leaning right or left depending on whether $j$ is even or odd. A single $(a, b)$ must cover both, so it can only take the union $[\, j - 1,\ j + 1 \,]$. Checked with autograd (`empirical_dependencies`, chapter 3 §2):
+
+```python
+import warnings; warnings.simplefilter("ignore")
+import sys, math; sys.path.insert(0, "tests")
+import torch, torch.nn as nn
+from streamization import streamize
+from test_analysis import empirical_dependencies
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(2, 2, 2, stride=2), nn.Upsample(scale_factor=2)).eval()
+x = torch.randn(1, 2, 32)
+o = streamize(m, x).analysis.analysis.output_infos[0]; deps = empirical_dependencies(m, x, 2, 2)
+for j in (4, 5, 6, 7):
+    print(f"j={j}: formula [{math.ceil(j*o.S + o.a)},{math.floor(j*o.S + o.b)}] autograd {sorted(deps[j])}")
+```
+
+```
+j=4: formula [3,5] autograd [4, 5]
+j=5: formula [4,6] autograd [4, 5]
+j=6: formula [5,7] autograd [6, 7]
+j=7: formula [6,8] autograd [6, 7]
+```
+
+**Why integer strides don't do this.** With an integer $S$, each step of the output shifts the input window by a fixed $S$ frames, so every output frame reads the same shape and one $[a, b]$ describes it exactly (chapter 3). Through an upsample or transposed conv $S$ becomes fractional (the upsample above has $S = 1/2$ on its own: two output frames per conv frame), and output frames fall into classes by the remainder of $j$ modulo the denominator, each reading a different shape: for an upsample, which copy of a frame it is; for a transposed conv, which kernel taps hit which input frame (§3.3). One interval cannot describe a shape that changes with $j$.
+
+**The repo's guarantee.** On a fractional path $j \cdot S + a$ need not be an integer, while input frame indices are integers, so the left end is rounded up and the right end down. The repo guarantees that the true dependency set is contained in
 
 $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 
-(`tests/test_analysis.py:173-181`, README "Notes"); exact non-interval sets are on the roadmap. For streaming this is harmless: a superset only means the buffer is never too small.
+(`tests/test_analysis.py:173-181`, README "Notes"); exact non-interval sets are on the roadmap.
+
+**What it means for streaming.** The streaming result is unaffected: the size of every state (`fifo`, `sync`, `tail` …) comes from the $N(T)$ simulation (chapters 6 and 11), which is exact and does not use $[a, b]$. $[a, b]$ is used only for the report's `rf` and lookahead, chapter 4's centre comparison, and choosing the simulation length `T_max` (`analysis.py:326-329`). So the only cost of the superset is that the report's `rf` and lookahead may be too large (a conservative upper bound): the example reports a lookahead of 1 frame, but only even $j$ truly look 1 frame ahead.
 
 ## 2. Where it lives in the code
 
@@ -183,7 +222,7 @@ GRID = [(k, s, p, op, d) for k, s, p, op, d in itertools.product([1, 2, 3, 4, 5]
 
 ## 3. Worked example
 
-### 3.1 The README chain `Conv1d(4, s2) → ConvTranspose1d(3, s3) → Conv1d(2, s2)`
+### 3.1 The README chain `Conv1d(k=4, s=2) → ConvTranspose1d(k=3, s=3) → Conv1d(k=2, s=2)`
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -209,9 +248,9 @@ working buffer = 248 bytes (peak at node 'add_2')
 
 (`tests/test_analysis.py:68-74` runs the same chain through the tests' wrapper; the node names differ, the numbers are identical.) By hand:
 
-* `_0 = Conv1d(k4, s2, p0)` (chapter 3's forward rule): $S = 2$, $a = 0$, $b = 0 + (4 - 1 - 0) \cdot 1 = 3$.
-* `_1 = ConvTranspose1d(k3, s3, p0)` (§1.2): $S = 2/3$, $a = 0 + \frac{0 - 3 + 1}{3} \cdot 2 = -4/3$, $b = 3 + 0 = 3$; $\mathrm{rf} = 3 + 4/3 + 1 = 16/3 \approx 5.333$. $k = s$: no overlap ($\tau = 0$) and no crop ($D = h = 0$), hence `state_frames = fixed` with 0 bytes — an empty `tail` state.
-* `_2 = Conv1d(k2, s2, p0)`: $S = \frac{2}{3} \cdot 2 = 4/3$, $a = -4/3$, $b = 3 + (2 - 1) \cdot \frac{2}{3} = 11/3$; $\mathrm{rf} = 6$, lookahead $= 11/3 \approx 3.667$.
+* `_0 = Conv1d(k=4, s=2, p=0)` (chapter 3's forward rule): $S = 2$, $a = 0$, $b = 0 + (4 - 1 - 0) \cdot 1 = 3$.
+* `_1 = ConvTranspose1d(k=3, s=3, p=0)` (§1.2): $S = 2/3$, $a = 0 + \frac{0 - 3 + 1}{3} \cdot 2 = -4/3$, $b = 3 + 0 = 3$; $\mathrm{rf} = 3 + 4/3 + 1 = 16/3 \approx 5.333$. $k = s$: no overlap ($\tau = 0$) and no crop ($D = h = 0$), hence `state_frames = fixed` with 0 bytes — an empty `tail` state.
+* `_2 = Conv1d(k=2, s=2, p=0)`: $S = \frac{2}{3} \cdot 2 = 4/3$, $a = -4/3$, $b = 3 + (2 - 1) \cdot \frac{2}{3} = 11/3$; $\mathrm{rf} = 6$, lookahead $= 11/3 \approx 3.667$.
 
 The `rate` column is $1, 1/2, 3/2, 3/4$; the numerators of $S$ are $1, 2, 2, 4$ → $H = 4$; per call $\frac{4}{1}, \frac{4}{2}, \frac{4}{2/3}, \frac{4}{4/3} = 4, 2, 6, 3$ frames (the `out/call` column). Replacing the transposed conv by `nn.Upsample(scale_factor=3)` gives the same $S$ chain and `min_hop == 4` (`tests/test_upsample.py:24-28`).
 
@@ -284,7 +323,7 @@ j=5: formula [3,8] autograd [3, 4, 5, 6, 7, 8]
 j=6: formula [4,9] autograd [6, 7, 8]
 ```
 
-`Conv1d(k3, s3)` reads non-overlapping 3-frame blocks; the upsample repeats each block's result three times; the final `Conv1d(k2)` straddles two blocks only for every third output. The interval $[j - 2,\ j + 3]$ covers every case, but most outputs use only 3 of its frames. That is why `tests/test_analysis.py:174` lists only `conv_stack, asym_pad, crop, residual` as tight, and checks `convT`, `convT_big_pad`, `upsample` (and `dilated`, whose kernel has holes) only for a superset.
+`Conv1d(k=3, s=3)` reads non-overlapping 3-frame blocks; the upsample repeats each block's result three times; the final `Conv1d(k=2)` straddles two blocks only for every third output. The interval $[j - 2,\ j + 3]$ covers every case, but most outputs use only 3 of its frames. That is why `tests/test_analysis.py:174` lists only `conv_stack, asym_pad, crop, residual` as tight, and checks `convT`, `convT_big_pad`, `upsample` (and `dilated`, whose kernel has holes) only for a superset.
 
 ### 3.4 Crops and RNNs
 
@@ -308,7 +347,7 @@ getitem_1  crop_tail  crop=1 S=1 a=0 b=2
 [('s0_c_fifo', 'fifo', 2, 2), ('s1_getitem_drop', 'drop', 2, 0), ('s2_getitem_1_hold', 'hold', 0, 1)]
 ```
 
-The `Conv1d(k3, p2)` alone is causal: $b = 3 - 1 - 2 = 0$, $a = -2$. Dropping its first 2 output frames (`[..., 2:]`) moves the window to $[0, 2]$ — a crop that conjures up 2 frames of lookahead; the `drop` state starts with 2 frames to drop and is 0 once they are gone. The tail crop leaves $(S, a, b)$ alone but adds a `hold` that always keeps back 1 frame.
+The `Conv1d(k=3, p=2)` alone is causal: $b = 3 - 1 - 2 = 0$, $a = -2$. Dropping its first 2 output frames (`[..., 2:]`) moves the window to $[0, 2]$ — a crop that conjures up 2 frames of lookahead; the `drop` state starts with 2 frames to drop and is 0 once they are gone. The tail crop leaves $(S, a, b)$ alone but adds a `hold` that always keeps back 1 frame.
 
 Then a conv followed by a GRU:
 
@@ -337,14 +376,14 @@ The GRU makes $a = -\infty$ and $\mathrm{rf} = \infty$, but the lookahead is sti
 
 ## 4. Exercises
 
-**E1.** Compute $S, a, b$ for `Conv1d(k4, s2, p1) → ConvTranspose1d(k4, s2, p1)` by hand and compare with §3.3. What are $\tau, D, h$, and which states does the transposed conv get?
+**E1.** Compute $S, a, b$ for `Conv1d(k=4, s=2, p=1) → ConvTranspose1d(k=4, s=2, p=1)` by hand and compare with §3.3. What are $\tau, D, h$, and which states does the transposed conv get?
 
 <details><summary>Answer</summary>
 
 Conv: $S = 2,\ a = -1,\ b = 2$. ConvT: $S = 2/2 = 1$, $a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$, $b = 2 + \frac{1}{2} \cdot 2 = 3$ — a match. $\tau = 4 - 2 = 2$, $D = 1 + 0 = 1$, $h = \max(0, 1 - 2 - 0) = 0$: a 2-frame `tail` and a `drop` with 1 frame to drop at the start, no `hold` (`analysis.py:232-239`). `streamize(mt, x).state_specs` lists `s1__1_tail` (2 frames) and `s2__1_drop` (1 at first, 0 afterwards).
 </details>
 
-**E2.** A U-Net: encoder `Conv1d(s2) → Conv1d(s2)`, followed by two `ConvTranspose1d(s2)` decoders (`model_zoo/upsample.py:80-99` `unet_convt`). What is the $S$ chain? The minimal hop? Why do the skip connections not change it?
+**E2.** A U-Net: encoder `Conv1d(s=2) → Conv1d(s=2)`, followed by two `ConvTranspose1d(s=2)` decoders (`model_zoo/upsample.py:80-99` `unet_convt`). What is the $S$ chain? The minimal hop? Why do the skip connections not change it?
 
 <details><summary>Answer</summary>
 

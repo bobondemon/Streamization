@@ -95,11 +95,50 @@ $$H = \operatorname{lcm}_{n}\ \mathrm{num}(S_n)$$
 
 ### 1.7 注意事項：分數路徑上的界限是 superset
 
-在整數 stride 的路徑上，$[\, j \cdot S + a,\ j \cdot S + b \,]$ 就是精確的依賴集合（第 3 章）。穿過 transposed conv 或 upsample 後，區間算術保留 *實數* 端點，而真正的集合 — 依 $j$ 除以 stride 的餘數而定 — 可能嚴格更小（§3.3）。Repo 保證真正的依賴集合包含在
+一句話：公式給每個輸出幀的是 **同一種形狀** 的區間，但在分數路徑上，不同輸出幀真正讀的形狀不同，公式只能取它們的聯集，所以可能比實際大。
+
+**例子：`Conv1d(k=2, s=2) → Upsample(2)`。**
+
+* conv 的第 $c$ 幀讀輸入 $2c,\ 2c + 1$：$S = 2$、$a = 0$、$b = 1$。
+* upsample 的第 $j$ 幀複製 conv 的第 $\lfloor j/2 \rfloor$ 幀。套 §1.3：$S = 1$、$a = 0 - \frac{1}{2} \cdot 2 = -1$、$b = 1$。
+
+公式說輸出 $j$ 讀 $[\, j - 1,\ j + 1 \,]$，3 幀。實際上：
+
+* $j$ 為偶數：conv 第 $j/2$ 幀，讀 $[\, j,\ j + 1 \,]$。
+* $j$ 為奇數：conv 第 $(j - 1)/2$ 幀，讀 $[\, j - 1,\ j \,]$。
+
+真正的依賴只有 2 幀，而且依 $j$ 的奇偶交替偏右或偏左。一組 $(a, b)$ 必須同時涵蓋兩者，只能取聯集 $[\, j - 1,\ j + 1 \,]$。用 autograd 驗證（`empirical_dependencies` 見第 3 章 §2）：
+
+```python
+import warnings; warnings.simplefilter("ignore")
+import sys, math; sys.path.insert(0, "tests")
+import torch, torch.nn as nn
+from streamization import streamize
+from test_analysis import empirical_dependencies
+torch.manual_seed(0)
+m = nn.Sequential(nn.Conv1d(2, 2, 2, stride=2), nn.Upsample(scale_factor=2)).eval()
+x = torch.randn(1, 2, 32)
+o = streamize(m, x).analysis.analysis.output_infos[0]; deps = empirical_dependencies(m, x, 2, 2)
+for j in (4, 5, 6, 7):
+    print(f"j={j}: formula [{math.ceil(j*o.S + o.a)},{math.floor(j*o.S + o.b)}] autograd {sorted(deps[j])}")
+```
+
+```
+j=4: formula [3,5] autograd [4, 5]
+j=5: formula [4,6] autograd [4, 5]
+j=6: formula [5,7] autograd [6, 7]
+j=7: formula [6,8] autograd [6, 7]
+```
+
+**為什麼整數 stride 不會這樣。** 整數 $S$ 時，輸出每走 1 幀，輸入窗就平移固定的 $S$ 幀，每個輸出幀讀的形狀都一樣，一個 $[a, b]$ 就精確描述它（第 3 章）。穿過 upsample 或 transposed conv 後 $S$ 變成分數（上例的 upsample 本身是 $S = 1/2$：兩個輸出幀對應一個 conv 幀），輸出幀依 $j$ 除以分母的餘數分成幾類，每類讀的形狀不同：upsample 是同一幀複製出的第幾份，transposed conv 是 kernel 的哪幾個 tap 打到哪個輸入幀（§3.3）。一個區間描述不了隨 $j$ 變化的形狀。
+
+**Repo 的保證。** 分數路徑上 $j \cdot S + a$ 不一定是整數，而輸入幀編號只能是整數，所以左端往上取整、右端往下取整。Repo 保證真正的依賴集合包含在
 
 $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 
-之內（`tests/test_analysis.py:173-181`、README「Notes」）；精確的非區間集合在 roadmap 上。對串流而言這無害：superset 只代表 buffer 永遠不會太小。
+之內（`tests/test_analysis.py:173-181`、README「Notes」）；精確的非區間集合在 roadmap 上。
+
+**對串流的影響。** 串流結果不受影響：每個 state（`fifo`、`sync`、`tail` …）的大小都由 $N(T)$ 模擬決定（第 6、11 章），模擬是精確的，不用 $[a, b]$。$[a, b]$ 只用在報表的 `rf` 與 lookahead、第 4 章的中心比較，以及選模擬長度 `T_max`（`analysis.py:326-329`）。所以 superset 的代價只是報表的 `rf` 與 lookahead 可能偏大（保守的上界）：上例報告 lookahead 1 幀，但只有偶數的 $j$ 真的往右看 1 幀。
 
 ## 2. 程式碼在哪裡
 
@@ -183,7 +222,7 @@ GRID = [(k, s, p, op, d) for k, s, p, op, d in itertools.product([1, 2, 3, 4, 5]
 
 ## 3. 手算範例
 
-### 3.1 README 的鏈 `Conv1d(4, s2) → ConvTranspose1d(3, s3) → Conv1d(2, s2)`
+### 3.1 README 的鏈 `Conv1d(k=4, s=2) → ConvTranspose1d(k=3, s=3) → Conv1d(k=2, s=2)`
 
 ```python
 import warnings; warnings.simplefilter("ignore")
@@ -209,9 +248,9 @@ working buffer = 248 bytes (peak at node 'add_2')
 
 （`tests/test_analysis.py:68-74` 用測試的包裝跑同一條鏈，node 名稱不同，數字完全相同。）手算：
 
-* `_0 = Conv1d(k4, s2, p0)`（第 3 章的正向規則）：$S = 2$、$a = 0$、$b = 0 + (4 - 1 - 0) \cdot 1 = 3$。
-* `_1 = ConvTranspose1d(k3, s3, p0)`（§1.2）：$S = 2/3$、$a = 0 + \frac{0 - 3 + 1}{3} \cdot 2 = -4/3$、$b = 3 + 0 = 3$；$\mathrm{rf} = 3 + 4/3 + 1 = 16/3 \approx 5.333$。$k = s$：沒有重疊（$\tau = 0$）、沒有裁切（$D = h = 0$），所以 `state_frames = fixed` 而大小是 0 bytes — 一個空的 `tail` state。
-* `_2 = Conv1d(k2, s2, p0)`：$S = \frac{2}{3} \cdot 2 = 4/3$、$a = -4/3$、$b = 3 + (2 - 1) \cdot \frac{2}{3} = 11/3$；$\mathrm{rf} = 6$、lookahead $= 11/3 \approx 3.667$。
+* `_0 = Conv1d(k=4, s=2, p=0)`（第 3 章的正向規則）：$S = 2$、$a = 0$、$b = 0 + (4 - 1 - 0) \cdot 1 = 3$。
+* `_1 = ConvTranspose1d(k=3, s=3, p=0)`（§1.2）：$S = 2/3$、$a = 0 + \frac{0 - 3 + 1}{3} \cdot 2 = -4/3$、$b = 3 + 0 = 3$；$\mathrm{rf} = 3 + 4/3 + 1 = 16/3 \approx 5.333$。$k = s$：沒有重疊（$\tau = 0$）、沒有裁切（$D = h = 0$），所以 `state_frames = fixed` 而大小是 0 bytes — 一個空的 `tail` state。
+* `_2 = Conv1d(k=2, s=2, p=0)`：$S = \frac{2}{3} \cdot 2 = 4/3$、$a = -4/3$、$b = 3 + (2 - 1) \cdot \frac{2}{3} = 11/3$；$\mathrm{rf} = 6$、lookahead $= 11/3 \approx 3.667$。
 
 `rate` 欄是 $1, 1/2, 3/2, 3/4$；$S$ 的分子 $1, 2, 2, 4$ → $H = 4$；每次呼叫 $\frac{4}{1}, \frac{4}{2}, \frac{4}{2/3}, \frac{4}{4/3} = 4, 2, 6, 3$ 幀（`out/call` 欄）。把 transposed conv 換成 `nn.Upsample(scale_factor=3)` 會得到同樣的 $S$ 鏈與 `min_hop == 4`（`tests/test_upsample.py:24-28`）。
 
@@ -284,7 +323,7 @@ j=5: formula [3,8] autograd [3, 4, 5, 6, 7, 8]
 j=6: formula [4,9] autograd [6, 7, 8]
 ```
 
-`Conv1d(k3, s3)` 讀互不重疊的 3 幀區塊；upsample 把每個區塊的結果重複三次；最後的 `Conv1d(k2)` 只在每第三個輸出跨越兩個區塊。區間 $[j - 2,\ j + 3]$ 涵蓋了所有情況，但大多數輸出只用到其中 3 幀。這就是為什麼 `tests/test_analysis.py:174` 只把 `conv_stack, asym_pad, crop, residual` 列為 tight，`convT`、`convT_big_pad`、`upsample`（還有 kernel 有洞的 `dilated`）只檢查 superset。
+`Conv1d(k=3, s=3)` 讀互不重疊的 3 幀區塊；upsample 把每個區塊的結果重複三次；最後的 `Conv1d(k=2)` 只在每第三個輸出跨越兩個區塊。區間 $[j - 2,\ j + 3]$ 涵蓋了所有情況，但大多數輸出只用到其中 3 幀。這就是為什麼 `tests/test_analysis.py:174` 只把 `conv_stack, asym_pad, crop, residual` 列為 tight，`convT`、`convT_big_pad`、`upsample`（還有 kernel 有洞的 `dilated`）只檢查 superset。
 
 ### 3.4 Crop 與 RNN
 
@@ -308,7 +347,7 @@ getitem_1  crop_tail  crop=1 S=1 a=0 b=2
 [('s0_c_fifo', 'fifo', 2, 2), ('s1_getitem_drop', 'drop', 2, 0), ('s2_getitem_1_hold', 'hold', 0, 1)]
 ```
 
-單獨的 `Conv1d(k3, p2)` 是 causal 的：$b = 3 - 1 - 2 = 0$、$a = -2$。丟掉前 2 個輸出幀（`[..., 2:]`）把視窗移到 $[0, 2]$ — 一個 crop 憑空生出 2 幀的 lookahead；`drop` state 一開始要丟 2 幀、丟完就是 0。尾端 crop 不改變 $(S, a, b)$，但多一個永遠扣住 1 幀的 `hold`。
+單獨的 `Conv1d(k=3, p=2)` 是 causal 的：$b = 3 - 1 - 2 = 0$、$a = -2$。丟掉前 2 個輸出幀（`[..., 2:]`）把視窗移到 $[0, 2]$ — 一個 crop 憑空生出 2 幀的 lookahead；`drop` state 一開始要丟 2 幀、丟完就是 0。尾端 crop 不改變 $(S, a, b)$，但多一個永遠扣住 1 幀的 `hold`。
 
 再來是 conv 後面接 GRU：
 
@@ -337,14 +376,14 @@ GRU 讓 $a = -\infty$、$\mathrm{rf} = \infty$，但 lookahead 仍是 conv 帶�
 
 ## 4. 練習
 
-**E1.** 手算 `Conv1d(k4, s2, p1) → ConvTranspose1d(k4, s2, p1)` 的 $S, a, b$，並與 §3.3 比對。$\tau, D, h$ 是多少？transposed conv 會得到哪些 state？
+**E1.** 手算 `Conv1d(k=4, s=2, p=1) → ConvTranspose1d(k=4, s=2, p=1)` 的 $S, a, b$，並與 §3.3 比對。$\tau, D, h$ 是多少？transposed conv 會得到哪些 state？
 
 <details><summary>參考解答</summary>
 
 Conv：$S = 2,\ a = -1,\ b = 2$。ConvT：$S = 2/2 = 1$、$a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$、$b = 2 + \frac{1}{2} \cdot 2 = 3$ — 吻合。$\tau = 4 - 2 = 2$、$D = 1 + 0 = 1$、$h = \max(0, 1 - 2 - 0) = 0$：一個 2 幀的 `tail` 與一個開頭要丟 1 幀的 `drop`，沒有 `hold`（`analysis.py:232-239`）。`streamize(mt, x).state_specs` 印出 `s1__1_tail`（2 幀）與 `s2__1_drop`（一開始 1、之後 0）。
 </details>
 
-**E2.** 一個 U-Net：encoder `Conv1d(s2) → Conv1d(s2)`，接兩個 `ConvTranspose1d(s2)` decoder（`model_zoo/upsample.py:80-99` `unet_convt`）。$S$ 鏈是什麼？最小 hop 是多少？為什麼加上 skip connection 不會改變它？
+**E2.** 一個 U-Net：encoder `Conv1d(s=2) → Conv1d(s=2)`，接兩個 `ConvTranspose1d(s=2)` decoder（`model_zoo/upsample.py:80-99` `unet_convt`）。$S$ 鏈是什麼？最小 hop 是多少？為什麼加上 skip connection 不會改變它？
 
 <details><summary>參考解答</summary>
 
