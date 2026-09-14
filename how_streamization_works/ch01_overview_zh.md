@@ -65,18 +65,36 @@ y_tail = runner.flush()         # 串流結尾：吐出剩下的幀
 
 ### 1.4 六階段 pipeline
 
-全部發生在 `streamize()` 裡（`streamization/__init__.py:15-42`）：
+tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:27-41`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
 
 ```
-nn.Module ──symbolic_trace──▶ fx.GraphModule
-      │
-      ▼  (1) axis.classify_graph      每個 node 的時間軸在哪一維？它是哪一種 op？          → NodeInfo/TemporalSpec
-      ▼  (2) analysis.analyze          每個 node 的 S, a, b（receptive field）、最小 hop、
-                                       幀數模擬 N(T)、state 大小                          → Analysis + StateSpecs
-      ▼  (3) builder.build_graphs      把每個 temporal node 改寫成「cat(state, x) → 計算 → narrow」
-                                       做兩次：forward_gm 與 flush_gm                     → 兩個 GraphModule
-      ▼  (4) report.Report             表格，加上實測的 working buffer                    → Report
-      ▼  (5) runner.StreamRunner       feed / flush / run、concat_outputs、verify_equivalence
+nn.Module
+  │  torch.fx.symbolic_trace
+  ▼
+fx.GraphModule
+  │  (1) axis.classify_graph
+  │      每個 node：時間軸在哪一維？
+  │      是哪一種 op？
+  ▼
+NodeInfo / TemporalSpec（每個 node 一份）
+  │  (2) analysis.analyze
+  │      S, a, b（receptive field）、最小 hop、
+  │      幀數模擬 N(T)、state 大小
+  ▼
+Analysis + StateSpecs
+  │  (3) builder.build_graphs
+  │      每個 temporal node 改寫成
+  │      cat(state, x) → 計算 → narrow，
+  │      forward、flush 各建一張
+  ▼
+forward_gm + flush_gm
+  │  (4) report.Report
+  │      表格 + 實測的 working buffer
+  ▼
+StreamizeResult（streamize() 回傳）
+  ┊  (5) runner.StreamRunner（result.runner()）
+  ┊      feed / flush / run，
+  ┊      concat_outputs、verify_equivalence
 ```
 
 | 階段 | 檔案 | 章節 |

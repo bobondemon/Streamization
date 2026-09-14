@@ -65,18 +65,36 @@ y_tail = runner.flush()         # end of stream: emits the remaining frames
 
 ### 1.4 The six-stage pipeline
 
-Everything happens inside `streamize()` (`streamization/__init__.py:15-42`):
+Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:27-41`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
 
 ```
-nn.Module ──symbolic_trace──▶ fx.GraphModule
-      │
-      ▼  (1) axis.classify_graph      which dim is time for every node? what kind of op is it?   → NodeInfo/TemporalSpec
-      ▼  (2) analysis.analyze          S, a, b per node (receptive field), minimal hop,
-                                       frame-count simulation N(T), state sizes            → Analysis + StateSpecs
-      ▼  (3) builder.build_graphs      rewrite every temporal node into "cat(state, x) → compute → narrow"
-                                       twice: forward_gm and flush_gm                       → two GraphModules
-      ▼  (4) report.Report             the table, and a measured working buffer            → Report
-      ▼  (5) runner.StreamRunner       feed / flush / run, concat_outputs, verify_equivalence
+nn.Module
+  │  torch.fx.symbolic_trace
+  ▼
+fx.GraphModule
+  │  (1) axis.classify_graph
+  │      per node: which dim is time?
+  │      what kind of op is it?
+  ▼
+NodeInfo / TemporalSpec (one per node)
+  │  (2) analysis.analyze
+  │      S, a, b (receptive field), minimal hop,
+  │      frame-count simulation N(T), state sizes
+  ▼
+Analysis + StateSpecs
+  │  (3) builder.build_graphs
+  │      rewrite every temporal node into
+  │      cat(state, x) → compute → narrow,
+  │      once for forward, once for flush
+  ▼
+forward_gm + flush_gm
+  │  (4) report.Report
+  │      the table + a measured working buffer
+  ▼
+StreamizeResult (returned by streamize())
+  ┊  (5) runner.StreamRunner (result.runner())
+  ┊      feed / flush / run,
+  ┊      concat_outputs, verify_equivalence
 ```
 
 | stage | file | chapter |
