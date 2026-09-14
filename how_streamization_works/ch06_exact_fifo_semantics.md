@@ -149,7 +149,16 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 | tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:21-28` | |
 | zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | all-negative input, `−inf` padding |
 
-**Window counts and FIFO size**, i.e. the window row of the table in §1.2. `N_in` is the input node's `counts` array and `spec` the node's `TemporalSpec` (`pl`, `s`, `k_fwd`, `pad_value`); since `N_in` is an array, these lines handle every `T` at once:
+**Window counts and FIFO size.** These lines are inside `_pass_counts(node, info, infos, T, T_steady, states)`, which `analyze()` calls once per node in topological order, one node at a time:
+
+* `info`: the `NodeInfo` of **the current node**. A `NodeInfo` is the record the analysis keeps for every node (`temporal.py`, chapter 7 §2.4); the fields used here are `spec` (the node's `TemporalSpec`, holding `k_fwd`, `s`, `pl`, `pad_value`), `shape` / `dtype` (the tensor's shape and type from running the example input), and `counts` (the node's `N(T)`, which this code computes and fills in).
+* `src`: the `NodeInfo` of **this node's input**. `_time_inputs(node, infos)` lists all of a node's time-bearing inputs as `(NodeInfo, time dim)` pairs; a window has exactly one input, and `src, src_t = ins[0]` is it (`analysis.py:197-201`). `N_in = src.counts` is the input's already-computed `N(T)` array.
+* `src_t`: which dimension of `src`'s tensor is the time axis, e.g. 2 for a `(B, C, T)` layout.
+* `states`: the state list shared by the whole graph; every node appends its own states to it.
+
+For example, take the second layer of §3.1's toy model, `_2 = Conv1d(4, 1, k=3, p=1)`: `info` is `_2`'s record (output shape `(1, 1, 12)`); `src` is its input's record, the ReLU `_1` (shape `(1, 4, 12)`, `counts = [0, 0, 1, 2, 3, …]`); `src_t = 2`.
+
+`N_in` is an array (one entry per `T`), so each line below handles every `T` at once:
 
 ```python
 # streamization/analysis.py:217-222
@@ -161,9 +170,15 @@ elif k is Kind.WINDOW:
                             frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t)))
 ```
 
-`frames` is the FIFO size for every `T`; `_mk_state` wraps it into a `StateSpec`: a name (made by `sname`, e.g. `s0_c1_fifo`), the role `fifo`, the tensor's shape and dtype, the initial size `pl`, the initial value `pad_value`, and the number of elements per frame (`_frame_numel`).
+Three things happen, matching the window row of §1.2's table:
 
-**The three sizes of every state**:
+1. `N = …`, `info.counts = N`: the node's `N(T)`, stored in `info`; downstream nodes read it as their `N_in`.
+2. `frames = …`: how many frames the FIFO holds at every `T`, i.e. `frames(T) = pl + N_in − s·N`.
+3. `states.append(_mk_state(…))`: registers the FIFO. `_mk_state` produces a `StateSpec`, **a description, not a tensor**: a name (made by `sname`, e.g. `s0_c1_fifo`), the role `fifo`, a symbolic shape (the time dim replaced by `'T'`, the batch dim by `'B'`) and dtype, the initial content (`pl` frames of `pad_value`), and the three sizes read off `frames` (below). The FIFO holds *input* frames, so the shape, dtype and elements per frame (`_frame_numel`) come from `src`, not from this node's output: in the example above, `_2`'s FIFO `s1__2_fifo` is `('B', 4, 'T')` with 4 elements per frame (the 4 channels of its input `_1`), not the output's 1.
+
+The actual tensor is only created at run time: `init_state()` builds each initial state from its `StateSpec` with `torch.full`, `init_frames` frames of `init_value` (`temporal.py:163-177`), and the streaming graph updates it on every call.
+
+**The three sizes of every state.** `_mk_state` does not count frames itself: it takes the `frames` array and `init_frames` computed by the caller, reads the three sizes off them in the last two lines of the `return`, and stores every other argument in the `StateSpec` as is:
 
 ```python
 # streamization/analysis.py:181-186
@@ -174,6 +189,16 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
                      init_frames=int(init_frames), init_value=init_value,
                      steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), frame_numel=frame_numel)
 ```
+
+The three sizes are three arguments of the `return`. For the window call above (`_mk_state(…, frames, spec.pl, spec.pad_value, T_steady, …)`):
+
+| `StateSpec` field | how `_mk_state` computes it | what window's fifo passes in | result |
+|---|---|---|---|
+| `init_frames` | `int(init_frames)`, the argument as is | `init_frames = spec.pl` | `pl` |
+| `steady_frames` | `int(frames[T_steady])`, the array's entry at `T_steady` | `frames = pl + N_in − s·N` (the whole array), `T_steady` | `pl + N_in(T_max) − s·N(T_max)` |
+| `max_frames` | `int(frames.max())`, the array's maximum | the same `frames` | the largest `pl + N_in(T) − s·N(T)` over all `T` |
+
+Only `init_frames` is given directly by the caller (`pl` padding frames for a window); the other two are both read off the same `frames` array, one at `T_steady` and one as its maximum. For §1.2's `_0 = Conv1d(k=3, s=1, pl=1)`: passing `init_frames = 1` and `frames = [1, 2, 2, 2, …]` gives init 1, steady 2, max 2.
 
 `T_steady` is simply `T_max` (`analysis.py:331`).
 

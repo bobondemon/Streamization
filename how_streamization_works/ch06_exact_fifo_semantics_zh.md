@@ -149,7 +149,16 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:21-28` | |
 | zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | 全負輸入、`−inf` padding |
 
-**window 的計數與 FIFO 大小**，就是 §1.2 表格的 window 那一列。`N_in` 是輸入 node 的 `counts` 陣列，`spec` 是這個 node 的 `TemporalSpec`（`pl`、`s`、`k_fwd`、`pad_value`）；因為 `N_in` 是陣列，這幾行一次算完所有的 `T`：
+**window 的計數與 FIFO 大小。** 這幾行在 `_pass_counts(node, info, infos, T, T_steady, states)` 裡。`analyze()` 依拓撲順序對每個 node 呼叫它一次，一次處理一個 node：
+
+* `info`：**目前這個 node** 的 `NodeInfo`。`NodeInfo` 是分析替每個 node 保存的一筆紀錄（`temporal.py`，第 7 章 §2.4），這裡用到的欄位有：`spec`（這個 node 的 `TemporalSpec`，存 `k_fwd`、`s`、`pl`、`pad_value`）、`shape` / `dtype`（用 example input 跑出來的 tensor 形狀與型別），以及 `counts`（這個 node 的 `N(T)`，就是這段程式碼要算出來填進去的）。
+* `src`：**這個 node 的輸入** 的 `NodeInfo`。`_time_inputs(node, infos)` 列出 node 所有帶時間軸的輸入，每項是 `(NodeInfo, 時間維)`；window 只有一個輸入，`src, src_t = ins[0]` 就是它（`analysis.py:197-201`）。`N_in = src.counts` 就是輸入已經算好的 `N(T)` 陣列。
+* `src_t`：`src` 的 tensor 中哪一維是時間軸，例如 `(B, C, T)` 的 layout 就是 2。
+* `states`：整個 graph 共用的 state 清單，每個 node 把自己的 state 加進去。
+
+以 §3.1 小模型的第二層 `_2 = Conv1d(4, 1, k=3, p=1)` 為例：`info` 是 `_2` 的紀錄（輸出 shape `(1, 1, 12)`）；`src` 是它的輸入，也就是 ReLU `_1` 的紀錄（shape `(1, 4, 12)`，`counts = [0, 0, 1, 2, 3, …]`）；`src_t = 2`。
+
+`N_in` 是陣列（每個 `T` 一格），所以下面每一行都一次算完所有的 `T`：
 
 ```python
 # streamization/analysis.py:217-222
@@ -161,9 +170,15 @@ elif k is Kind.WINDOW:
                             frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t)))
 ```
 
-`frames` 是每個 `T` 的 FIFO 幀數；`_mk_state` 把它包成一個 `StateSpec`：名稱（`sname` 產生，如 `s0_c1_fifo`）、角色 `fifo`、tensor 的 shape 與 dtype、初始幀數 `pl`、初始值 `pad_value`，以及每幀的元素數（`_frame_numel`）。
+做了三件事，對應 §1.2 表格的 window 那一列：
 
-**每個 state 的三個大小**：
+1. `N = …`、`info.counts = N`：算出這個 node 的 `N(T)`，存進 `info`；下游 node 會把它當成自己的 `N_in`。
+2. `frames = …`：FIFO 在每個 `T` 存幾幀，就是 `frames(T) = pl + N_in − s·N`。
+3. `states.append(_mk_state(…))`：登記這個 FIFO。`_mk_state` 產生的是一個 `StateSpec`，**只是描述，不是 tensor**：名稱（`sname` 產生，如 `s0_c1_fifo`）、角色 `fifo`、符號 shape（時間維換成 `'T'`、batch 維換成 `'B'`）與 dtype、初始內容（`pl` 幀 `pad_value`），以及從 `frames` 讀出的三個大小（下面）。FIFO 存的是 *輸入* 的幀，所以 shape、dtype 與每幀元素數（`_frame_numel`）都取自 `src`，不是這個 node 的輸出：上例 `_2` 的 FIFO `s1__2_fifo` 是 `('B', 4, 'T')`，每幀 4 個元素（輸入 `_1` 的 4 個 channel），而不是輸出的 1 個。
+
+真正的 tensor 要到執行時才建立：`init_state()` 依每個 `StateSpec` 用 `torch.full` 做出 `init_frames` 幀、值為 `init_value` 的初始 state（`temporal.py:163-177`），之後每次呼叫由串流 graph 更新。
+
+**每個 state 的三個大小。** `_mk_state` 不自己算幀數：它收下呼叫者算好的 `frames` 陣列與 `init_frames`，在 `return` 的最後兩行讀出三個大小，其餘參數原封不動存進 `StateSpec`：
 
 ```python
 # streamization/analysis.py:181-186
@@ -174,6 +189,16 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
                      init_frames=int(init_frames), init_value=init_value,
                      steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), frame_numel=frame_numel)
 ```
+
+三個大小對應 `return` 裡的三個參數。以上面 window 的呼叫為例（`_mk_state(…, frames, spec.pl, spec.pad_value, T_steady, …)`）：
+
+| `StateSpec` 欄位 | `_mk_state` 裡怎麼算 | window 的 fifo 傳進去的值 | 結果 |
+|---|---|---|---|
+| `init_frames` | `int(init_frames)`，照抄參數 | `init_frames = spec.pl` | `pl` |
+| `steady_frames` | `int(frames[T_steady])`，取陣列在 `T_steady` 那一格 | `frames = pl + N_in − s·N`（整個陣列）、`T_steady` | `pl + N_in(T_max) − s·N(T_max)` |
+| `max_frames` | `int(frames.max())`，取陣列的最大值 | 同一個 `frames` | 所有 `T` 中 `pl + N_in(T) − s·N(T)` 的最大值 |
+
+只有 `init_frames` 是呼叫者直接指定的（window 是 `pl` 幀 padding）；另外兩個都從同一個 `frames` 陣列讀出，一個取 `T_steady` 那一格，一個取最大值。以 §1.2 的 `_0 = Conv1d(k=3, s=1, pl=1)` 為例：傳進 `init_frames = 1`、`frames = [1, 2, 2, 2, …]`，得到 init 1、steady 2、max 2。
 
 `T_steady` 就是 `T_max`（`analysis.py:331`）。
 
