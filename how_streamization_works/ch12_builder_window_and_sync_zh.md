@@ -268,85 +268,47 @@ def pad_time(self, x: Node, dim: int, rank: int, left, right, value: float = 0.0
 
 ### 1.5 `emit_copy`：原樣複製，加三個修正
 
-大多數 node 走到 `emit_copy`，而它的最後一行就是第 2 章 §3.6 的 `node_copy`：
+`emit_copy` 負責把「不必記憶」的 node 搬進串流圖：`CONST`、`POINTWISE`、`LAYOUT`，以及已經對齊、不需要 delay line 的 `SYNC`。預設是原樣複製，但有三處在串流時會壞掉，所以先修再複製。
+
+流程是：先登記 module → 必要時改 in-place method → 必要時改寫 `view` / `reshape` 的時間長度 → 其餘走 `_copy_with`。
+
+**預設：原樣複製。** 最後一行：
 
 ```python
-# streamization/builder.py:281-289
-def lookup(self, n: Node):
-    v = self.env[n]
-    if isinstance(v, (tuple, list)):
-        raise UnsupportedOpError(n.name, "tuple value used directly")
-    return v
+# streamization/builder.py:321
+self.env[n] = self._copy_with(n, {})
+```
 
+就是把原圖這個 node 拷到新圖，引數經 `lookup` 換成串流圖裡對應的 node，再記入 `env`。`relu`、`add`、`Linear` 大多走這裡。
+
+`_copy_with` 用 `node_copy` 複製 node，參數先查 `local`（`emit_sync` 用它換成對齊後的分支，§1.8），查不到才交給 `lookup`；一般複製傳空 dict：
+
+```python
+# streamization/builder.py:287-289
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
 ```
 
-`lookup` 就是第 2 章的 `lambda a: env[a]`，只多一個檢查（`env` 裡的 tuple 是 RNN 的輸出，不能直接當參數用，第 13 章）。`_copy_with` 多一個 `local` dict，可以暫時把某些輸入換成別的 node — `emit_sync` 用它把分支換成對齊後的版本（§1.8）；一般複製傳空 dict。
-
-但「原樣」複製有三種情況不安全，`emit_copy` 會修正。用一個刻意把三種情況都放進去的小模型來看：
+`lookup` 就是查 `env`：原圖的 node → 串流圖裡對應的 node（若查到的是 tuple 就報錯，那是 RNN 的輸出，第 13 章）：
 
 ```python
-class M(nn.Module):
-    def __init__(self):
-        super().__init__(); self.c = nn.Conv1d(4, 4, 3, padding=1); self.act = nn.ReLU(inplace=True)
-    def forward(self, x):                   # (B, 4, T)
-        B, C, T = x.shape
-        y = self.act(self.c(x))             # (a) in-place module
-        y = y.mul_(2)                       # (b) in-place method
-        return y.view(B, 2, C // 2, T)      # (c) view 的 shape 用到了 T
-mm = M().eval()
-print(fx.symbolic_trace(mm).code)
-r2 = streamize(mm, torch.randn(1, 4, 16))
-print(r2.forward_gm.code)
-print(mm.act.inplace, r2.forward_gm.act.inplace)
+# streamization/builder.py:281-285
+def lookup(self, n: Node):
+    v = self.env[n]
+    if isinstance(v, (tuple, list)):
+        raise UnsupportedOpError(n.name, "tuple value used directly")
+    return v
 ```
 
-原圖（上）與串流圖（下，省略 `= None`）：
+**修正 (a)：in-place module。**
 
 ```python
-def forward(self, x):
-    getattr_1 = x.shape
-    getitem = getattr_1[0]
-    getitem_1 = getattr_1[1]
-    getitem_2 = getattr_1[2]
-    c = self.c(x)
-    act = self.act(c)
-    mul_ = act.mul_(2)
-    floordiv = getitem_1 // 2
-    view = mul_.view(getitem, 2, floordiv, getitem_2)
-    return view
+# streamization/builder.py:302
+self._register_module_node(n)
 ```
 
-```python
-def forward(self, x, s0_c_fifo):
-    getattr_1 = x.shape
-    getitem = getattr_1[0]
-    getitem_1 = getattr_1[1]
-    getitem_2 = getattr_1[2]
-    cat = torch.cat([s0_c_fifo, x], 2)
-    ...                                              # c 的 FIFO 子圖（和 §1.1 相同）
-    narrow = c__stream.narrow(2, 0, max_1)
-    sub_2 = size - max_1
-    narrow_1 = cat.narrow(2, max_1, sub_2)
-    act = self.act(narrow)                           # (a) self.act 已經是 inplace=False 的副本
-    mul_ = act.mul(2)                                # (b) mul_ → mul
-    floordiv = getitem_1 // 2
-    size_1 = mul_.size(2)                            # (c) 時間項改成「自己輸入的長度」
-    view = mul_.view(getitem, 2, floordiv, size_1)
-    return (view, narrow_1)
-```
-
-```
-True False
-```
-
-**(a)、(b) in-place 改成非 in-place。** in-place op 直接改寫輸入的 storage。串流圖裡很多值是 `narrow` 出來的 view，和 FIFO buffer、新的 state 共用同一塊 storage（例如上面的 `narrow_1` 就是 `cat` 的 view）。builder 不去逐一證明哪些 in-place 是安全的，而是一律改用非 in-place 版本，代價只是多配置一個 tensor。module 的做法是淺拷貝一份再設 `inplace = False`（原模型不受影響，所以印出 `True False`）；method 的做法是把名稱最後的 `_` 去掉（`mul_` → `mul`；`__add__` 這類雙底線名稱除外）。
-
-**(c) `view` / `reshape` 的時間項。** 原圖裡 `T` 是 `x.shape[2]`，也就是 *網路輸入* 的長度 — offline 時它剛好等於每一層的長度。串流時不再如此：第一次呼叫輸入 5 幀，conv 還在 warm-up，只吐 4 幀，`view(1, 2, 2, 5)` 套在 4 幀上會直接報錯。所以 registry 把 `view` / `reshape` 標上 `rewrite_time_size`（第 9 章 §2.4），builder 把 shape 的時間項換成 `size(自己的輸入, 時間維)`。寫死的常數（`view(B, 2, 2, 16)`）也會被同樣換掉。原本的 `getitem_2` 還在，只是沒人用了 — 和第 2 章的死節點一樣無害。
-
-程式碼：`_register_module_node` 處理 (a)，`emit_copy` 依序處理 (b)、(c)，其餘走 `_copy_with`：
+`_register_module_node`：
 
 ```python
 # streamization/builder.py:291-297
@@ -359,39 +321,66 @@ def _register_module_node(self, n: Node):
         self.root[n.target] = m
 ```
 
+若這是 `call_module`，把 submodule 放進新圖的 `root`。若它有 `inplace=True`（例如 `nn.ReLU(inplace=True)`），先淺拷貝再把副本的 `inplace` 關掉。原模型不變。
+
+原因：串流圖裡很多 tensor 是 `narrow` 出來的 view，和 FIFO 共用同一塊 storage。in-place 會直接改那塊記憶體，可能把下一次還要用的 state 改壞。一律改成非 in-place，多配置一個 tensor，換安全性。
+
+**修正 (b)：in-place method。**
+
 ```python
-# streamization/builder.py:300-321
-def emit_copy(self, n: Node, info: NodeInfo):
-    spec = info.spec
-    self._register_module_node(n)
-    if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
-        new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
-        new.meta = dict(n.meta)
-        self.env[n] = new
-        return
-    if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
-        x = n.args[0]
-        t_in = spec.time_dim
-        shape = list(n.args[1:]) if len(n.args) > 2 or not isinstance(n.args[1], (tuple, list)) else list(n.args[1])
-        as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
-        xn = self.lookup(x)
-        shape = list(map_arg(shape, self.lookup))
-        shape[spec.out_time_dim] = self.size(xn, t_in)
-        args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
-        new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
-        new.meta = dict(n.meta)
-        self.env[n] = new
-        return
-    self.env[n] = self._copy_with(n, {})
+# streamization/builder.py:303-307
+if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
+    new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
+    new.meta = dict(n.meta)
+    self.env[n] = new
+    return
 ```
 
-* `_register_module_node` 也是一般 module（`fc`、`act`）進入新 `root` 的地方：以原本的 target 為名放進 dict。
-* (b) 用 `create_node` 而不是 `node_copy`，因為 target 要換；參數用 `map_arg(..., self.lookup)` 翻譯（第 2 章 §1.5）。
-* (c) 先取出 shape：`view(B, 2, C//2, T)` 與 `view((B, 2, C//2, T))` 兩種寫法都要支援（`shape` / `as_tuple` 那兩行）。`spec.out_time_dim` 是 view *輸出* 的時間維（例子中是 3），`spec.time_dim` 是 *輸入* 的時間維（2），所以 `shape[3] = size(mul_, 2)`，正是上面的 `size_1`。
+PyTorch 慣例：`mul_`、`relu_` 是 in-place，對應的 `mul`、`relu` 不是。這裡把名稱最後的 `_` 去掉再複製。`__add__` 這類 dunder 也以 `_` 結尾，但不是 in-place API，所以排除 `startswith("__")`。
+
+效果：原圖 `y.mul_(2)` 變成串流圖 `y.mul(2)`。
+
+**修正 (c)：`view` / `reshape` 的時間長度。** registry 會給 `view` / `reshape` 標上 `rewrite_time_size`（第 9 章 §2.4）。offline 時 shape 裡的 `T` 是整段網路輸入的長度；串流時每次只有一個 chunk，而且經過 conv 之後輸出幀數還可能比輸入少。若原樣複製 `view(B, 2, 2, 16)`，warm-up 那一輪只有 4 幀就會炸掉。
+
+所以這段把 shape 的時間項，換成「這個 node 自己輸入目前有多長」：
+
+```python
+# streamization/builder.py:308-320
+if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
+    x = n.args[0]
+    t_in = spec.time_dim
+    shape = list(n.args[1:]) if len(n.args) > 2 or not isinstance(n.args[1], (tuple, list)) else list(n.args[1])
+    as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
+    xn = self.lookup(x)
+    shape = list(map_arg(shape, self.lookup))
+    shape[spec.out_time_dim] = self.size(xn, t_in)
+    args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
+    new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
+    new.meta = dict(n.meta)
+    self.env[n] = new
+    return
+```
+
+拆開看：
+
+* `x` 是被 reshape 的 tensor；`xn` 是它在串流圖裡的對應 node。
+* `shape` 要相容兩種寫法：`x.view(B, C, T)` → 引數是散開的，用 `n.args[1:]`；`x.view((B, C, T))` / `reshape(x, (B, C, T))` → 引數是一個 tuple，用 `n.args[1]`。
+* `map_arg(..., self.lookup)` 把 shape 裡還是 FX node 的東西（例如 `getitem` 取出的 `B`）換成新圖的 node。
+* `shape[out_time_dim] = size(xn, t_in)`：量輸入沿時間維的實際長度，寫進輸出 shape 的時間格。`t_in` 是輸入的時間維，`out_time_dim` 是 view 之後時間軸所在的維，`LAYOUT` 可能把軸搬走，所以兩個 index 不一定相同。
+* 重建 node 時維持原本呼叫形式：本來傳 tuple 就仍傳 tuple，本來散開就仍散開。
+
+**對照。**
+
+| 順序 | 碰到什麼 | 做什麼 |
+|---|---|---|
+| 每次 | `call_module` | 登記進 `root`；`inplace=True` 就拷一份關掉 |
+| 接著 | `mul_` 這類 method | 改成 `mul` 後複製，結束 |
+| 再來 | 帶 `rewrite_time_size` 的 `view` / `reshape` | 時間項改成 `size(輸入, 時間維)` 後複製，結束 |
+| 否則 | `relu`、`add`、`Linear` … | `_copy_with` 原樣複製 |
 
 ### 1.6 `emit_window`：把 FIFO 寫成 graph
 
-conv、pool、`F.pad` 都是 `WINDOW`。§1.1 的程式碼就是 `emit_window` 發出的，完整的步驟：
+`emit_window` 處理 conv、pool、`F.pad` 這類 `WINDOW` node：把它們換成「FIFO → 計算 → 只留確定的幀 → 更新 FIFO」的子圖。§1.1 程式碼裡標的 ①–⑤ 就是這幾步：
 
 ```
 buf   = cat(state, x)                                  ① FIFO 接上新幀
@@ -404,22 +393,6 @@ y     = narrow(compute(pb), t, 0, n_out)               ④  §1.7
 consumed = n_out · s;   flush 時 consumed = min(consumed, L)
 state'   = narrow(buf, t, consumed, L − consumed)      ⑤
 ```
-
-逐步的原因：
-
-* **① FIFO。** state 裡是上次沒用完的幀（一開始是 `pl` 個 padding 幀，第 6 章）。接上新幀之後，buf 就是「這一層目前看得到的全部輸入」。
-* **② 計數。** 與第 6、11 章的 `N(T)` 規則相同：forward 用 `k_fwd = max(k_eff, s)`，保證 `k < s` 的層不會消耗掉還沒到齊的區塊。
-* **③ 補到 `k_eff`。** chunk 很短或還在 warm-up 時，`L` 可能小於 kernel（例如 §1.1 的模型第一次只餵 1 幀：`L = 1 + 1 = 2 < 3`），而 `F.conv1d` 遇到比 kernel 短的輸入會直接報錯。此時 `n_out` 一定是 0（`L < k_eff ≤ k_cnt`），所以補上的幀算出來的東西會在 ④ 被 `narrow(..., 0, 0)` 全部丟掉；補這一下只是讓 graph 對任何長度都能執行。
-* **④ 只留確定的幀。** 計算步驟會算出 buf 能算的所有幀，但只有前 `n_out` 幀是 exact 的（第 6 章）。
-* **⑤ 新 state。** 前 `consumed = n_out · s` 幀下次不會再用到，剩下的留給下一次。
-
-**flush graph（`final=True`）有三處不同**，都來自第 6 章 §1.4 的 flush 語意：
-
-1. **①' 補 right padding。** 序列結束了，offline conv 在尾端補的 `pr` 個 padding 幀現在才出現，每層補自己的。
-2. **用 `k_eff` 計數。** `k_fwd` 是為了「等下一個區塊到齊」，但已經不會再有新幀了；補完 padding 的 buf 能確定的每一幀都要吐出。以 `Conv1d(k=1, s=2)` 為例：forward 手上剩 1 幀時要等第 2 幀（`k_fwd = 2`），flush 時這 1 幀本身就能算出最後一個輸出（`k_eff = 1`）。
-3. **消耗量夾到 `L`。** 承上例，`n_out · s = 2` 但 buf 只有 1 幀，不夾住的話 `narrow(buf, 2, −1)` 會失敗（練習 E2）。
-
-程式碼一對一對應上面的步驟：
 
 ```python
 # streamization/builder.py:355-375
@@ -446,15 +419,21 @@ def emit_window(self, n: Node, info: NodeInfo):
     self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
 ```
 
-開頭幾行在準備材料：
+| 步驟 | 行 | 做什麼 |
+|---|---|---|
+| 準備 | `:356-362` | 帶時間軸的輸入 `x`（`_time_src`，`:425-430`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0） |
+| ① | `:363` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
+| ①' | `:364-365` | 只在 flush：補上 `pr` 個 right padding 幀 |
+| ② | `:366-368` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
+| ③ | `:369` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉 |
+| ④ | `:370-371` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
+| ⑤ | `:372-375` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
 
-* `t = spec.time_dim`：輸入的時間維。
-* `src = self._time_src(n, t)`（`:425-430`）：找出帶時間軸的那個輸入。functional conv `F.conv1d(x, w, b)` 有三個輸入，只有 `x` 是訊號。
-* `rank`：輸入的維數，`pad_time` 需要（§1.4）。
-* `st = info.states[0]`：第 11 章為這個 window 建的唯一一個 `fifo` state；`self.state_in[st.name]` 是它的 placeholder。
-* `v = spec.pad_value`：padding 的值，max-pool 是 `-inf`，其他都是 0（第 9 章）。
+**flush graph（`final=True`）的三處不同**（第 6 章 §1.4）：
 
-最後兩件事把這個子圖接回整張圖：`self.env[n] = ...` 讓下游 node 用到 `n` 時拿到 ④ 的輸出；`self.state_out[st.name] = ...` 讓 `emit_output` 把新 state 放進回傳值（§1.3）。
+1. **①' 補 right padding**：序列結束了，offline 補在尾端的 `pr` 幀現在才出現，每層補自己的。
+2. **用 `k_eff` 計數**：不會再有新幀，能算的都要吐出。例如 `Conv1d(k=1, s=2)` 剩 1 幀時，forward 要等第 2 幀（`k_fwd = 2`），flush 直接算（`k_eff = 1`）。
+3. **消耗量夾到 `L`**：承上例，`n_out · s = 2` 但 buf 只有 1 幀，不夾住的話 `narrow` 會失敗（練習 E2）。
 
 ### 1.7 計算步驟：為什麼需要 wrapper module
 

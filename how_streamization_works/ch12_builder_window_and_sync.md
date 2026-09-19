@@ -268,85 +268,47 @@ def pad_time(self, x: Node, dim: int, rank: int, left, right, value: float = 0.0
 
 ### 1.5 `emit_copy`: copy as is, with three fixes
 
-Most nodes end up in `emit_copy`, whose last line is chapter 2 §3.6's `node_copy`:
+`emit_copy` moves the nodes that "need no memory" into the streaming graph: `CONST`, `POINTWISE`, `LAYOUT`, and `SYNC` nodes that are already aligned and need no delay line. By default it copies them as is, but three things break when streaming, so it fixes them first and then copies.
+
+The flow: register the module first → rewrite an in-place method if needed → rewrite the time length of a `view` / `reshape` if needed → everything else goes through `_copy_with`.
+
+**Default: copy as is.** The last line:
 
 ```python
-# streamization/builder.py:281-289
-def lookup(self, n: Node):
-    v = self.env[n]
-    if isinstance(v, (tuple, list)):
-        raise UnsupportedOpError(n.name, "tuple value used directly")
-    return v
+# streamization/builder.py:321
+self.env[n] = self._copy_with(n, {})
+```
 
+copies this node of the original graph into the new one, with its arguments translated through `lookup` into their counterparts in the streaming graph, and records it in `env`. `relu`, `add`, `Linear` mostly go this way.
+
+`_copy_with` copies the node with `node_copy`, looking each argument up in `local` first (`emit_sync` uses it to substitute the aligned branches, §1.8) and falling back to `lookup`; plain copies pass an empty dict:
+
+```python
+# streamization/builder.py:287-289
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
 ```
 
-`lookup` is chapter 2's `lambda a: env[a]` with one extra check (a tuple in `env` is an RNN output and cannot be used as an argument directly, chapter 13). `_copy_with` adds a `local` dict that temporarily substitutes other nodes for some inputs — `emit_sync` uses it to swap in the aligned branches (§1.8); plain copies pass an empty dict.
-
-Copying "as is" is unsafe in three situations, which `emit_copy` fixes. A small model that deliberately contains all three:
+`lookup` is a lookup in `env`: original node → its counterpart in the streaming graph (a tuple found there raises an error; that is an RNN output, chapter 13):
 
 ```python
-class M(nn.Module):
-    def __init__(self):
-        super().__init__(); self.c = nn.Conv1d(4, 4, 3, padding=1); self.act = nn.ReLU(inplace=True)
-    def forward(self, x):                   # (B, 4, T)
-        B, C, T = x.shape
-        y = self.act(self.c(x))             # (a) in-place module
-        y = y.mul_(2)                       # (b) in-place method
-        return y.view(B, 2, C // 2, T)      # (c) the view's shape uses T
-mm = M().eval()
-print(fx.symbolic_trace(mm).code)
-r2 = streamize(mm, torch.randn(1, 4, 16))
-print(r2.forward_gm.code)
-print(mm.act.inplace, r2.forward_gm.act.inplace)
+# streamization/builder.py:281-285
+def lookup(self, n: Node):
+    v = self.env[n]
+    if isinstance(v, (tuple, list)):
+        raise UnsupportedOpError(n.name, "tuple value used directly")
+    return v
 ```
 
-The original graph (top) and the streaming graph (bottom), without the `= None`s:
+**Fix (a): in-place modules.**
 
 ```python
-def forward(self, x):
-    getattr_1 = x.shape
-    getitem = getattr_1[0]
-    getitem_1 = getattr_1[1]
-    getitem_2 = getattr_1[2]
-    c = self.c(x)
-    act = self.act(c)
-    mul_ = act.mul_(2)
-    floordiv = getitem_1 // 2
-    view = mul_.view(getitem, 2, floordiv, getitem_2)
-    return view
+# streamization/builder.py:302
+self._register_module_node(n)
 ```
 
-```python
-def forward(self, x, s0_c_fifo):
-    getattr_1 = x.shape
-    getitem = getattr_1[0]
-    getitem_1 = getattr_1[1]
-    getitem_2 = getattr_1[2]
-    cat = torch.cat([s0_c_fifo, x], 2)
-    ...                                              # the FIFO subgraph of c (same as §1.1)
-    narrow = c__stream.narrow(2, 0, max_1)
-    sub_2 = size - max_1
-    narrow_1 = cat.narrow(2, max_1, sub_2)
-    act = self.act(narrow)                           # (a) self.act is now an inplace=False copy
-    mul_ = act.mul(2)                                # (b) mul_ → mul
-    floordiv = getitem_1 // 2
-    size_1 = mul_.size(2)                            # (c) time entry = length of its own input
-    view = mul_.view(getitem, 2, floordiv, size_1)
-    return (view, narrow_1)
-```
-
-```
-True False
-```
-
-**(a), (b) In-place becomes out-of-place.** An in-place op overwrites its input's storage. Many values in a streaming graph are views produced by `narrow` that share storage with a FIFO buffer or a new state (`narrow_1` above is a view of `cat`, for example). Rather than proving case by case which in-place ops are safe, the builder always switches to the out-of-place version, at the cost of one extra allocation. For a module it shallow-copies the module and sets `inplace = False` (the original model is untouched, hence `True False`); for a method it drops the trailing `_` from the name (`mul_` → `mul`; dunder names such as `__add__` excepted).
-
-**(c) The time entry of `view` / `reshape`.** In the original graph `T` is `x.shape[2]`, the length of the *network input* — offline, that happens to equal every layer's length. Streaming, it does not: in the first call the input has 5 frames but the conv is still warming up and emits only 4, and `view(1, 2, 2, 5)` applied to 4 frames fails outright. So the registry tags `view` / `reshape` with `rewrite_time_size` (chapter 9 §2.4), and the builder replaces the time entry of the shape by `size(its own input, time dim)`. A hard-coded constant (`view(B, 2, 2, 16)`) is replaced the same way. The original `getitem_2` is still there, just unused — harmless, like chapter 2's dead node.
-
-The code: `_register_module_node` handles (a), `emit_copy` handles (b) and (c) in turn, and everything else goes through `_copy_with`:
+`_register_module_node`:
 
 ```python
 # streamization/builder.py:291-297
@@ -359,39 +321,66 @@ def _register_module_node(self, n: Node):
         self.root[n.target] = m
 ```
 
+If this is a `call_module`, the submodule is put into the new graph's `root`. If it has `inplace=True` (e.g. `nn.ReLU(inplace=True)`), it is shallow-copied first and the copy's `inplace` is switched off. The original model is unchanged.
+
+Why: many tensors in a streaming graph are views produced by `narrow` that share storage with a FIFO. An in-place op writes straight into that memory and could corrupt a state the next call still needs. Everything is switched to out-of-place: one extra tensor allocated, in exchange for safety.
+
+**Fix (b): in-place methods.**
+
 ```python
-# streamization/builder.py:300-321
-def emit_copy(self, n: Node, info: NodeInfo):
-    spec = info.spec
-    self._register_module_node(n)
-    if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
-        new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
-        new.meta = dict(n.meta)
-        self.env[n] = new
-        return
-    if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
-        x = n.args[0]
-        t_in = spec.time_dim
-        shape = list(n.args[1:]) if len(n.args) > 2 or not isinstance(n.args[1], (tuple, list)) else list(n.args[1])
-        as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
-        xn = self.lookup(x)
-        shape = list(map_arg(shape, self.lookup))
-        shape[spec.out_time_dim] = self.size(xn, t_in)
-        args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
-        new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
-        new.meta = dict(n.meta)
-        self.env[n] = new
-        return
-    self.env[n] = self._copy_with(n, {})
+# streamization/builder.py:303-307
+if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
+    new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
+    new.meta = dict(n.meta)
+    self.env[n] = new
+    return
 ```
 
-* `_register_module_node` is also where ordinary modules (`fc`, `act`) enter the new `root`: put into the dict under their original target.
-* (b) uses `create_node` rather than `node_copy` because the target changes; the arguments are translated with `map_arg(..., self.lookup)` (chapter 2 §1.5).
-* (c) first extracts the shape: both spellings `view(B, 2, C//2, T)` and `view((B, 2, C//2, T))` must work (the `shape` / `as_tuple` lines). `spec.out_time_dim` is the time dim of the view's *output* (3 in the example), `spec.time_dim` that of its *input* (2), so `shape[3] = size(mul_, 2)` — exactly the `size_1` above.
+PyTorch's convention: `mul_`, `relu_` are in-place, their counterparts `mul`, `relu` are not. Here the trailing `_` of the name is dropped before copying. Dunders such as `__add__` also end in `_` but are not in-place APIs, hence the `startswith("__")` exclusion.
+
+Effect: `y.mul_(2)` in the original graph becomes `y.mul(2)` in the streaming graph.
+
+**Fix (c): the time length of `view` / `reshape`.** The registry tags `view` / `reshape` with `rewrite_time_size` (chapter 9 §2.4). Offline, the `T` in the shape is the length of the whole network input; streaming, each call has only one chunk, and after a conv the number of output frames may even be smaller than the input's. Copying `view(B, 2, 2, 16)` as is would blow up in the warm-up call, which has only 4 frames.
+
+So this part replaces the time entry of the shape by "how long this node's own input currently is":
+
+```python
+# streamization/builder.py:308-320
+if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
+    x = n.args[0]
+    t_in = spec.time_dim
+    shape = list(n.args[1:]) if len(n.args) > 2 or not isinstance(n.args[1], (tuple, list)) else list(n.args[1])
+    as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
+    xn = self.lookup(x)
+    shape = list(map_arg(shape, self.lookup))
+    shape[spec.out_time_dim] = self.size(xn, t_in)
+    args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
+    new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
+    new.meta = dict(n.meta)
+    self.env[n] = new
+    return
+```
+
+Taken apart:
+
+* `x` is the tensor being reshaped; `xn` is its counterpart node in the streaming graph.
+* `shape` has to handle two spellings: `x.view(B, C, T)` → the arguments are spread out, use `n.args[1:]`; `x.view((B, C, T))` / `reshape(x, (B, C, T))` → the argument is one tuple, use `n.args[1]`.
+* `map_arg(..., self.lookup)` translates whatever in the shape is still an FX node (e.g. the `B` taken out by a `getitem`) into a node of the new graph.
+* `shape[out_time_dim] = size(xn, t_in)`: measure the input's actual length along time and write it into the time slot of the output shape. `t_in` is the input's time dim, `out_time_dim` the dim where the time axis sits after the view; a `LAYOUT` op may move the axis, so the two indices need not be equal.
+* The node is rebuilt in its original calling form: a tuple stays a tuple, spread arguments stay spread.
+
+**Summary.**
+
+| order | when it sees | what it does |
+|---|---|---|
+| always | a `call_module` | registers it in `root`; with `inplace=True`, copies it and switches that off |
+| next | a method such as `mul_` | copies it as `mul`, done |
+| then | a `view` / `reshape` tagged `rewrite_time_size` | replaces the time entry by `size(input, time dim)`, copies, done |
+| otherwise | `relu`, `add`, `Linear`, ... | copies it as is with `_copy_with` |
 
 ### 1.6 `emit_window`: the FIFO as a graph
 
-Conv, pool and `F.pad` are all `WINDOW`s. The code of §1.1 was emitted by `emit_window`; the full recipe:
+`emit_window` handles `WINDOW` nodes such as conv, pool and `F.pad`: it replaces them by a subgraph "FIFO → compute → keep only the determined frames → update the FIFO". The ①–⑤ marked in the code of §1.1 are these steps:
 
 ```
 buf   = cat(state, x)                                   ① append the new frames to the FIFO
@@ -404,22 +393,6 @@ y     = narrow(compute(pb), t, 0, n_out)                ④  §1.7
 consumed = n_out · s;   in flush consumed = min(consumed, L)
 state'   = narrow(buf, t, consumed, L − consumed)       ⑤
 ```
-
-Why each step:
-
-* **① FIFO.** The state holds the frames left over from the previous call (initially `pl` padding frames, chapter 6). With the new frames appended, buf is "everything this layer can currently see".
-* **② Counting.** The same `N(T)` rule as in chapters 6 and 11: forward counts with `k_fwd = max(k_eff, s)`, so a layer with `k < s` never consumes a block that has not fully arrived.
-* **③ Pad to `k_eff`.** With a very short chunk or during warm-up, `L` may be smaller than the kernel (e.g. feeding the §1.1 model a single frame first: `L = 1 + 1 = 2 < 3`), and `F.conv1d` raises an error on input shorter than the kernel. In that case `n_out` is necessarily 0 (`L < k_eff ≤ k_cnt`), so whatever is computed from the padded frames is dropped in ④ by `narrow(..., 0, 0)`; the padding only lets the graph run for any length.
-* **④ Keep only the determined frames.** The compute step produces every frame it can from buf, but only the first `n_out` are exact (chapter 6).
-* **⑤ New state.** The first `consumed = n_out · s` frames are never needed again; the rest is kept for next time.
-
-**The flush graph (`final=True`) differs in three places**, all following from chapter 6 §1.4's flush semantics:
-
-1. **①' Right padding.** The sequence has ended, so the `pr` padding frames an offline conv adds at the end appear only now; each layer adds its own.
-2. **Count with `k_eff`.** `k_fwd` exists to "wait for the next block to arrive completely", but no new frames will come; every frame the padded buf determines must be emitted. With `Conv1d(k=1, s=2)`: when forward is left with one frame it waits for a second (`k_fwd = 2`), whereas at flush that one frame alone yields the last output (`k_eff = 1`).
-3. **Clamp the consumption to `L`.** Continuing the example, `n_out · s = 2` but buf holds 1 frame; without the clamp `narrow(buf, 2, −1)` fails (exercise E2).
-
-The code maps one to one onto those steps:
 
 ```python
 # streamization/builder.py:355-375
@@ -446,15 +419,21 @@ def emit_window(self, n: Node, info: NodeInfo):
     self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
 ```
 
-The first lines gather the ingredients:
+| step | lines | what it does |
+|---|---|---|
+| setup | `:356-362` | the time-bearing input `x` (`_time_src`, `:425-430`), the layer's single `fifo` state `st`, the padding value `v` (`-inf` for max-pool, 0 otherwise) |
+| ① | `:363` | the frames left from last time, followed by the new frames (initially the state holds `pl` padding frames, chapter 6) |
+| ①' | `:364-365` | flush only: append `pr` right-padding frames |
+| ② | `:366-368` | the number of output frames fully determined this call, chapter 6's `N(T)` rule; forward counts with `k_fwd` so a layer with `k < s` never eats a block that has not fully arrived |
+| ③ | `:369` | when `buf` is shorter than the kernel, pad it to `k_eff` frames so the conv does not fail; `n_out` is then necessarily 0 and the padded result is dropped in ④ |
+| ④ | `:370-371` | compute (§1.7), keep only the first `n_out` frames, and record them in `env` for downstream nodes |
+| ⑤ | `:372-375` | drop the `n_out · s` frames that are used up; the rest becomes the new state, returned by `emit_output` (§1.3) |
 
-* `t = spec.time_dim`: the time dim of the input.
-* `src = self._time_src(n, t)` (`:425-430`): the input that carries the time axis. A functional conv `F.conv1d(x, w, b)` has three inputs and only `x` is the signal.
-* `rank`: the number of dims of the input, needed by `pad_time` (§1.4).
-* `st = info.states[0]`: the single `fifo` state chapter 11 created for this window; `self.state_in[st.name]` is its placeholder.
-* `v = spec.pad_value`: the padding value, `-inf` for max-pool and 0 for everything else (chapter 9).
+**The flush graph (`final=True`) differs in three places** (chapter 6 §1.4):
 
-The last two assignments connect the subgraph to the rest of the graph: `self.env[n] = ...` makes downstream nodes that use `n` get the output of ④; `self.state_out[st.name] = ...` lets `emit_output` put the new state into the return value (§1.3).
+1. **①' Right padding**: the sequence has ended, so the `pr` frames offline pads at the end appear only now; each layer adds its own.
+2. **Count with `k_eff`**: no new frames will come, so everything computable is emitted. With `Conv1d(k=1, s=2)` holding 1 frame, forward waits for a second (`k_fwd = 2`), flush computes it right away (`k_eff = 1`).
+3. **Clamp the consumption to `L`**: in the same example `n_out · s = 2` but buf holds 1 frame; without the clamp `narrow` fails (exercise E2).
 
 ### 1.7 The compute step: why wrapper modules
 
