@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import operator
-from typing import Any, Optional
+from typing import Any
 
 import torch
 import torch.fx as fx
@@ -18,117 +18,11 @@ from torch.fx import Graph, GraphModule, Node
 from torch.fx.node import map_arg
 
 from .analysis import Analysis, _convt_consts
+from .wrappers import (AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time)
 from .errors import UnsupportedOpError
 from .temporal import Kind, NodeInfo, StateSpec, TemporalSpec
 
 # --------------------------------------------------------------------------------------
-# wrapper modules (share parameters with the original modules)
-# --------------------------------------------------------------------------------------
-
-_CONV = {1: F.conv1d, 2: F.conv2d}
-_CONVT = {1: F.conv_transpose1d, 2: F.conv_transpose2d}
-_MAXPOOL = {1: F.max_pool1d, 2: F.max_pool2d}
-_AVGPOOL = {1: F.avg_pool1d, 2: F.avg_pool2d}
-
-
-def _zero_time(v, nd: int, ki: int) -> tuple:
-    v = list(v) if isinstance(v, (tuple, list)) else [v] * nd
-    if len(v) == 1 and nd > 1:
-        v = v * nd
-    v[ki] = 0
-    return tuple(v)
-
-
-class _StreamConv(nn.Module):
-    """Conv with the time-axis padding removed (other spatial padding kept)."""
-
-    def __init__(self, m: nn.Module, nd: int, ki: int):
-        super().__init__()
-        self.m = m
-        self.nd, self.ki = nd, ki
-        self.prepad = None
-        if isinstance(m.padding, str):
-            self.pad = (0,) * nd
-            if m.padding == "same" and nd == 2:
-                oi = 1 - ki
-                total = m.dilation[oi] * (m.kernel_size[oi] - 1)
-                l, r = total // 2, total - total // 2
-                # F.pad order: last dim first
-                self.prepad = [0, 0, 0, 0]
-                pos = (nd - 1 - oi) * 2
-                self.prepad[pos], self.prepad[pos + 1] = l, r
-        else:
-            self.pad = _zero_time(m.padding, nd, ki)
-
-    def forward(self, x):
-        if self.prepad is not None:
-            x = F.pad(x, self.prepad)
-        m = self.m
-        return _CONV[self.nd](x, m.weight, m.bias, m.stride, self.pad, m.dilation, m.groups)
-
-
-class _StreamPool(nn.Module):
-    def __init__(self, kind: str, nd: int, ki: int, kernel, stride, padding, dilation=1,
-                 count_include_pad=True, divisor_override=None):
-        super().__init__()
-        self.kind, self.nd = kind, nd
-        self.kernel = kernel
-        self.stride = kernel if stride is None else stride
-        self.pad = _zero_time(padding, nd, ki)
-        self.dilation = dilation
-        self.count_include_pad = count_include_pad
-        self.divisor_override = divisor_override
-
-    def forward(self, x):
-        if self.kind == "max":
-            return _MAXPOOL[self.nd](x, self.kernel, self.stride, self.pad, self.dilation, False)
-        if self.nd == 1:
-            return F.avg_pool1d(x, self.kernel, self.stride, self.pad, False, self.count_include_pad)
-        return F.avg_pool2d(x, self.kernel, self.stride, self.pad, False, self.count_include_pad, self.divisor_override)
-
-
-class _StreamConvT(nn.Module):
-    """Transposed conv without bias and without time padding / output_padding."""
-
-    def __init__(self, m: nn.Module, nd: int, ki: int):
-        super().__init__()
-        self.m = m
-        self.nd = nd
-        self.pad = _zero_time(m.padding, nd, ki)
-        self.opad = _zero_time(m.output_padding, nd, ki)
-
-    def forward(self, x):
-        m = self.m
-        return _CONVT[self.nd](x, m.weight, None, m.stride, self.pad, self.opad, m.groups, m.dilation)
-
-
-class _FnConvT(nn.Module):
-    """Functional transposed conv (weight passed in) without bias / time padding."""
-
-    def __init__(self, nd, ki, stride, padding, output_padding, groups, dilation):
-        super().__init__()
-        self.nd = nd
-        self.stride, self.groups, self.dilation = stride, groups, dilation
-        self.pad = _zero_time(padding, nd, ki)
-        self.opad = _zero_time(output_padding, nd, ki)
-
-    def forward(self, x, weight):
-        return _CONVT[self.nd](x, weight, None, self.stride, self.pad, self.opad, self.groups, self.dilation)
-
-
-class _AddBias(nn.Module):
-    def __init__(self, nd: int, bias_holder: Optional[nn.Module] = None):
-        super().__init__()
-        self.nd = nd
-        self.holder = bias_holder
-
-    def forward(self, y, bias=None):
-        b = self.holder.bias if self.holder is not None else bias
-        if b is None:
-            return y
-        shape = [1] * y.dim()
-        shape[y.dim() - self.nd - 1] = -1
-        return y + b.view(shape)
 
 
 # --------------------------------------------------------------------------------------
@@ -380,11 +274,11 @@ class _Builder:
         ki = spec.kernel_index
         if typ == "conv_module":
             m = self.gm.get_submodule(c["target"])
-            name = self.new_module(f"{c['target']}__stream", _StreamConv(m, c["nd"], ki))
+            name = self.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ki))
             return self.g.call_module(name, (pb,))
         if typ == "pool_module":
             m = self.gm.get_submodule(c["target"])
-            w = _StreamPool(c["kind"], c["nd"], ki, m.kernel_size, m.stride, m.padding, getattr(m, "dilation", 1),
+            w = StreamPool(c["kind"], c["nd"], ki, m.kernel_size, m.stride, m.padding, getattr(m, "dilation", 1),
                             getattr(m, "count_include_pad", True), getattr(m, "divisor_override", None))
             name = self.new_module(f"{c['target']}__stream", w)
             return self.g.call_module(name, (pb,))
@@ -397,15 +291,15 @@ class _Builder:
                     raise UnsupportedOpError(n.name, "functional conv2d with padding='same' is not supported; use nn.Conv2d")
                 pad = 0
             args = (pb, self.lookup(b["weight"]), self.lookup(b["bias"]) if isinstance(b["bias"], Node) else b["bias"],
-                    b["stride"], _zero_time(pad, nd, ki), b["dilation"], b["groups"])
+                    b["stride"], zero_time(pad, nd, ki), b["dilation"], b["groups"])
             return self.g.call_function(n.target, args)
         if typ == "pool_fn":
             b = c["bound"]
             nd = c["nd"]
             if c["kind"] == "max":
-                w = _StreamPool("max", nd, ki, b["kernel_size"], b["stride"], b["padding"], b["dilation"])
+                w = StreamPool("max", nd, ki, b["kernel_size"], b["stride"], b["padding"], b["dilation"])
             else:
-                w = _StreamPool("avg", nd, ki, b["kernel_size"], b["stride"], b["padding"], 1, b["count_include_pad"], b["divisor_override"])
+                w = StreamPool("avg", nd, ki, b["kernel_size"], b["stride"], b["padding"], 1, b["count_include_pad"], b["divisor_override"])
             name = self.new_module(f"{n.name}__stream", w)
             return self.g.call_module(name, (pb,))
         if typ == "pad":
@@ -482,16 +376,16 @@ class _Builder:
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         if c["type"] == "convt_module":
             m = self.gm.get_submodule(c["target"])
-            name = self.new_module(f"{c['target']}__stream", _StreamConvT(m, nd, ki))
+            name = self.new_module(f"{c['target']}__stream", StreamConvT(m, nd, ki))
             full = self.g.call_module(name, (x1,))
-            bias_mod = _AddBias(nd, m)
+            bias_mod = AddBias(nd, m)
             bias_args = ()
         else:
             b = c["bound"]
-            w = _FnConvT(nd, ki, b["stride"], b["padding"], b["output_padding"], b["groups"], b["dilation"])
+            w = FnConvT(nd, ki, b["stride"], b["padding"], b["output_padding"], b["groups"], b["dilation"])
             name = self.new_module(f"{n.name}__stream", w)
             full = self.g.call_module(name, (x1, self.lookup(b["weight"])))
-            bias_mod = _AddBias(nd, None)
+            bias_mod = AddBias(nd, None)
             bias_args = (self.lookup(b["bias"]),) if isinstance(b["bias"], Node) else ()
         Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
         full = self.narrow(full, t, 0, Lf)
