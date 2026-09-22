@@ -114,7 +114,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 |---|---|---|
 | `N(T)` | Frames a node has emitted after the network has seen `T` net-input frames; simulated by `_pass_counts` as a NumPy vector over `T = 0 .. T_max`. For a chain of windows `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`. `analysis.py:189-271`. | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.1](ch11_analysis_counts_and_states.md) |
 | net-input frames | Frames of the network input (the placeholder). All of `S`, `a`, `b`, `hop`, `T`, `rf` and `lookahead` are measured in this unit. | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `wrappers.py:27, 288`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:179, 212`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
 | `NodeInfo` | Per-node analysis record: `time_dim`, `shape`, `dtype`, `spec`, `batch_dim`, `S`, `a`, `b`, `counts` (`N(T)`), per-call frames, `needs_sync`, `sync_surplus`, `states`, plus the properties `rate`, `rf`, `lookahead`. `temporal.py:107-149`. | [ch07 §2.4](ch07_pipeline_and_data_structures.md) |
 
 ### P

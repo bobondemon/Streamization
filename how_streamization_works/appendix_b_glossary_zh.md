@@ -114,7 +114,7 @@
 |---|---|---|
 | `N(T)` | 網路看過 `T` 個網路輸入幀後，某個 node 已吐出的幀數；由 `_pass_counts` 以 NumPy 向量在 `T = 0 .. T_max` 上模擬。window 鏈的封閉式為 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`。`analysis.py:189-271`。 | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.1](ch11_analysis_counts_and_states_zh.md) |
 | net-input frames（網路輸入幀） | 網路輸入（placeholder）的幀。`S`、`a`、`b`、`hop`、`T`、`rf`、`lookahead` 全都以這個單位計量。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`wrappers.py:27, 288`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:179, 212`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
 | `NodeInfo` | 逐 node 的分析紀錄：`time_dim`、`shape`、`dtype`、`spec`、`batch_dim`、`S`、`a`、`b`、`counts`（`N(T)`）、每次呼叫的幀數、`needs_sync`、`sync_surplus`、`states`，以及屬性 `rate`、`rf`、`lookahead`。`temporal.py:107-149`。 | [ch07 §2.4](ch07_pipeline_and_data_structures_zh.md) |
 
 ### P

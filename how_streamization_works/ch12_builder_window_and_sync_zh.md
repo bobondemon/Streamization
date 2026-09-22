@@ -212,7 +212,7 @@ def _emit(self, n: Node) -> None:
 §1.1 裡 `size - 3`、`max(0, add)` 這些整數必須在 *執行期* 計算：warm-up 期間 FIFO 還在長大、使用者可以用任意長度切塊、flush 時 chunk 是空的，所以同一行在不同呼叫裡得到不同的值。但其中很多運算元在建圖時就已知（`k_eff = 3`、`s = 1`），沒必要變成 node。builder 用一組小工具處理這件事 — 兩個運算元都是 Python `int` 就直接算出 `int`，否則才發出 node：
 
 ```python
-# streamization/wrappers.py:39-42, 178-188
+# streamization/builder.py:50-53, 69-79
 def sub(self, a, b):
     if isinstance(a, int) and isinstance(b, int):
         return a - b

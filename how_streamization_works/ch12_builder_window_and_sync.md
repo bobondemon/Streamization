@@ -212,7 +212,7 @@ def _emit(self, n: Node) -> None:
 The integers of §1.1 (`size - 3`, `max(0, add)`) have to be computed at *run time*: during warm-up the FIFO is still growing, the user may cut chunks of any length, and flush is called with an empty chunk, so the same line has different values in different calls. But many operands are already known at build time (`k_eff = 3`, `s = 1`) and need not become nodes. The builder handles this with a few small helpers — if both operands are Python `int`s the result is computed as an `int`, otherwise a node is emitted:
 
 ```python
-# streamization/wrappers.py:39-42, 178-188
+# streamization/builder.py:50-53, 69-79
 def sub(self, a, b):
     if isinstance(a, int) and isinstance(b, int):
         return a - b

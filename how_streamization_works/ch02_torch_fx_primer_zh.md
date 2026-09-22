@@ -94,7 +94,7 @@
 | 依 `op` / `target` 分派 | `streamization/registry/core.py:125-154`：`call_function` 用 `reg.lookup_function(n.target)`、`call_method` 用 `reg.lookup_method(n.target)` | 第 9 章 |
 | `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:26-54` `_Prop`；`axis.py:127-156` 用它跑三次 | 第 8 章 |
 | `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker`：記錄每個 node 輸出所占用的 storage | 第 14 章 |
-| 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/wrappers.py:27, 288`（`node_copy`）、`:304, 317`（`create_node`）、`:324`（`map_arg`）、`:596-607`（`lint`、`GraphModule`） | 第 12–13 章 |
+| 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/builder.py:179, 212`（`node_copy`）、`:195, 208`（`create_node`）、`:215`（`map_arg`）、`:428-439`（`lint`、`GraphModule`） | 第 12–13 章 |
 | 值為 `int` 的 node | `streamization/registry/shape.py:117-134` `_size`、`_int_arith`：分類成 `CONST`，依賴序列長度時標上 `dyn_time` | 第 8–9 章 |
 
 ## 3. 手算範例

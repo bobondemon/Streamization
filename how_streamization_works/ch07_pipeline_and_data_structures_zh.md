@@ -134,7 +134,7 @@ extra: dict = field(default_factory=dict)
 * `time_dim` 是 *輸入* tensor 的時間維，`out_time_dim` 是 *輸出* 的。兩者只在 `LAYOUT` node 不同（CRNN 的 `transpose`：2 → 1）；`CONST` 兩者皆為 `None`。
 * `k_eff, s, pl, pr, pad_value` 是第 3、6 章的視窗參數，只有 `WINDOW` 用。`k_eff = d·(k − 1) + 1` 已把 dilation 折進去；原始的 `k`、`d` 另外保存在 `extra["k"]`、`extra["d"]`。
 * `f`（`UPSAMPLE`）、`p`、`op`（`CONVT`）、`crop`（`CROP_*`）是其他 Kind 各自的參數（第 5 章）。
-* `kernel_index` 指出 2-D op 的哪個空間項是時間（0 = H，1 = W）；builder 需要它把 padding tuple 裡正確的那一項歸零（`builder.py:380, 479`；第 12 章 §1.7）。
+* `kernel_index` 指出 2-D op 的哪個空間項是時間（0 = H，1 = W）；builder 需要它把 padding tuple 裡正確的那一項歸零（`registry/emit.py:68` `EmitCtx.ki`；第 12 章 §1.7）。
 * `batch_first` 只有 RNN 用：輸入是 `(B, T, C)` 還是 `(T, B, C)`。
 * `compute` 是一個給 builder 的小 dict（例如 `{"type": "conv_module", "nd": 1, "target": "c1"}`）：registry 決定「這個 op 是什麼」，builder 看 `compute` 決定「怎麼重新發出它」。
 * `extra` 是一袋各階段之間傳遞的旗標，下面的表列出整個 code base 用到的鍵。很多鍵在後面的章節才會用到，現在只需要知道它們存在：
@@ -143,14 +143,14 @@ extra: dict = field(default_factory=dict)
 |---|---|---|---|
 | `placeholder` | `registry/core.py:132` | `axis.py:236`、`analysis.py:113, 194, 292` | 這是 graph 的輸入；`S = 1, a = b = 0` |
 | `output` | `registry/pointwise.py:141` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry/recurrent.py:35`（RNN） | `registry/context.py:46, 503`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry/recurrent.py:36, 510, 514` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry/shape.py:42, 523, 605, 613, 884` | `axis.py:277`、`registry/shape.py:43, 612` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
-| `shape_of`、`rank` | `registry/shape.py:111, 604` | `registry/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
+| `outputs` | `registry/recurrent.py:35`（RNN） | `registry/context.py:46`, `registry/shape.py:24`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/recurrent.py:36`, `registry/shape.py:31, 35` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/shape.py:42, 44, 126, 134, 150` | `axis.py:277`、`registry/shape.py:43, 133` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `shape_of`、`rank` | `registry/shape.py:111, 125` | `registry/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
 | `rewrite_time_size` | `registry/shape.py:139`（`view` / `reshape`） | `builder.py:199` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
-| `rest_index` | `registry/shape.py:96, 579` | `builder.py:403` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
+| `rest_index` | `registry/shape.py:96, 100` | `builder.py:403` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
 | `runs` | `axis.py:297` | `registry/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
-| `time_inputs` | `registry/helpers.py:77, 684` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
+| `time_inputs` | `registry/helpers.py:77`, `registry/pointwise.py:82` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
 | `k`、`d` | `registry/window.py:18-19`、`registry/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
 | `h0`、`h0_value` | `registry/recurrent.py:37`、`analysis.py:300` | `analysis.py:275-281, 298` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
 
@@ -285,8 +285,8 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 284, 397, 423, 430`（大多是防禦性檢查） |
-| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/helpers.py:58, 155, 179, 570, 680`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 175, 281`, `registry/emit.py:142`, `registry/recipes.py:51`（大多是防禦性檢查） |
+| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/helpers.py:58, 63, 87`, `registry/shape.py:91`, `registry/pointwise.py:78`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 
 ## 3. 手算範例：CRNN 的資料結構
