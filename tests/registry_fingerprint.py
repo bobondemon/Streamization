@@ -106,10 +106,14 @@ def dump_tables(fn_table, method_table, module_table) -> dict:
     out = {
         "functions": {target_key(t): ref(h) for t, h in fn_table.items()},
         "methods": {name: ref(h) for name, h in method_table.items()},
-        "modules": [
+        # Sorted, not in table order: the builtin ordering is provably irrelevant (no entry
+        # shadows another -- see test_no_module_entry_shadows_a_later_one), and grouping the
+        # registrations by op family legitimately changes it. What must not change is the
+        # membership, which this compares, and the band structure, asserted separately.
+        "modules": sorted(
             [sorted(type_key(x) for x in (t if isinstance(t, tuple) else (t,))), ref(h)]
             for t, h in module_table
-        ],
+        ),
     }
     out["handlers"] = pool
     return out

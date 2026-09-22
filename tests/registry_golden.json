@@ -1280,294 +1280,6 @@
  "modules": [
   [
    [
-    "torch.nn.modules.normalization.GroupNorm"
-   ],
-   "forbidden(reason='GroupNorm normalises over time')"
-  ],
-  [
-   [
-    "torch.nn.modules.instancenorm.InstanceNorm1d"
-   ],
-   "forbidden(reason='InstanceNorm normalises over time')"
-  ],
-  [
-   [
-    "torch.nn.modules.instancenorm.InstanceNorm2d"
-   ],
-   "forbidden(reason='InstanceNorm normalises over time')"
-  ],
-  [
-   [
-    "torch.nn.modules.normalization.LocalResponseNorm"
-   ],
-   "forbidden(reason='LocalResponseNorm not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.activation.MultiheadAttention"
-   ],
-   "forbidden(reason='attention over the time axis is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.transformer.TransformerEncoderLayer"
-   ],
-   "forbidden(reason='attention over the time axis is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.transformer.TransformerEncoder"
-   ],
-   "forbidden(reason='attention over the time axis is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AdaptiveAvgPool1d"
-   ],
-   "forbidden(reason='adaptive pooling is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AdaptiveAvgPool2d"
-   ],
-   "forbidden(reason='adaptive pooling is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AdaptiveMaxPool1d"
-   ],
-   "forbidden(reason='adaptive pooling is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AdaptiveMaxPool2d"
-   ],
-   "forbidden(reason='adaptive pooling is not streamable')"
-  ],
-  [
-   [
-    "torch.nn.modules.fold.Unfold"
-   ],
-   "forbidden(reason='unfold is not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.fold.Fold"
-   ],
-   "forbidden(reason='fold is not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ReflectionPad1d"
-   ],
-   "forbidden(reason='reflection pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ReflectionPad2d"
-   ],
-   "forbidden(reason='reflection pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ReplicationPad1d"
-   ],
-   "forbidden(reason='replication pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ReplicationPad2d"
-   ],
-   "forbidden(reason='replication pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.CircularPad1d"
-   ],
-   "forbidden(reason='circular pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.CircularPad2d"
-   ],
-   "forbidden(reason='circular pad')"
-  ],
-  [
-   [
-    "torch.nn.modules.pixelshuffle.PixelShuffle"
-   ],
-   "forbidden(reason='PixelShuffle not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.channelshuffle.ChannelShuffle"
-   ],
-   "forbidden(reason='ChannelShuffle not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.sparse.Embedding"
-   ],
-   "forbidden(reason='Embedding not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.rnn.LSTMCell"
-   ],
-   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
-  ],
-  [
-   [
-    "torch.nn.modules.rnn.GRUCell"
-   ],
-   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
-  ],
-  [
-   [
-    "torch.nn.modules.rnn.RNNCell"
-   ],
-   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
-  ],
-  [
-   [
-    "torch.nn.modules.conv.Conv1d"
-   ],
-   "convmodule(nd=1)"
-  ],
-  [
-   [
-    "torch.nn.modules.conv.Conv2d"
-   ],
-   "convmodule(nd=2)"
-  ],
-  [
-   [
-    "torch.nn.modules.conv.ConvTranspose1d"
-   ],
-   "convtmodule(nd=1)"
-  ],
-  [
-   [
-    "torch.nn.modules.conv.ConvTranspose2d"
-   ],
-   "convtmodule(nd=2)"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.MaxPool1d"
-   ],
-   "poolmodule(kind='max', nd=1)"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.MaxPool2d"
-   ],
-   "poolmodule(kind='max', nd=2)"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AvgPool1d"
-   ],
-   "poolmodule(kind='avg', nd=1)"
-  ],
-  [
-   [
-    "torch.nn.modules.pooling.AvgPool2d"
-   ],
-   "poolmodule(kind='avg', nd=2)"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ConstantPad1d"
-   ],
-   "padmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ConstantPad2d"
-   ],
-   "padmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ZeroPad1d"
-   ],
-   "padmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.padding.ZeroPad2d"
-   ],
-   "padmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.upsampling.Upsample"
-   ],
-   "upsamplemodule"
-  ],
-  [
-   [
-    "torch.nn.modules.rnn.RNNBase"
-   ],
-   "rnnmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.linear.Linear"
-   ],
-   "linear"
-  ],
-  [
-   [
-    "torch.nn.modules.linear.Bilinear"
-   ],
-   "forbidden(reason='Bilinear not supported')"
-  ],
-  [
-   [
-    "torch.nn.modules.batchnorm._BatchNorm"
-   ],
-   "batchnorm"
-  ],
-  [
-   [
-    "torch.nn.modules.normalization.LayerNorm"
-   ],
-   "layernormmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.activation.Softmax"
-   ],
-   "softmaxmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.activation.LogSoftmax"
-   ],
-   "softmaxmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.flatten.Flatten"
-   ],
-   "flattenmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.flatten.Unflatten"
-   ],
-   "flattenmodule"
-  ],
-  [
-   [
-    "torch.nn.modules.activation.GLU"
-   ],
-   "glumodule"
-  ],
-  [
-   [
     "torch.nn.modules.activation.CELU",
     "torch.nn.modules.activation.ELU",
     "torch.nn.modules.activation.GELU",
@@ -1597,6 +1309,294 @@
     "torch.nn.modules.linear.Identity"
    ],
    "elementwise"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.GLU"
+   ],
+   "glumodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.LogSoftmax"
+   ],
+   "softmaxmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.MultiheadAttention"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.Softmax"
+   ],
+   "softmaxmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.batchnorm._BatchNorm"
+   ],
+   "batchnorm"
+  ],
+  [
+   [
+    "torch.nn.modules.channelshuffle.ChannelShuffle"
+   ],
+   "forbidden(reason='ChannelShuffle not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.Conv1d"
+   ],
+   "convmodule(nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.Conv2d"
+   ],
+   "convmodule(nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.ConvTranspose1d"
+   ],
+   "convtmodule(nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.ConvTranspose2d"
+   ],
+   "convtmodule(nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.flatten.Flatten"
+   ],
+   "flattenmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.flatten.Unflatten"
+   ],
+   "flattenmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.fold.Fold"
+   ],
+   "forbidden(reason='fold is not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.fold.Unfold"
+   ],
+   "forbidden(reason='unfold is not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.instancenorm.InstanceNorm1d"
+   ],
+   "forbidden(reason='InstanceNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.instancenorm.InstanceNorm2d"
+   ],
+   "forbidden(reason='InstanceNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.linear.Bilinear"
+   ],
+   "forbidden(reason='Bilinear not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.linear.Linear"
+   ],
+   "linear"
+  ],
+  [
+   [
+    "torch.nn.modules.normalization.GroupNorm"
+   ],
+   "forbidden(reason='GroupNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.normalization.LayerNorm"
+   ],
+   "layernormmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.normalization.LocalResponseNorm"
+   ],
+   "forbidden(reason='LocalResponseNorm not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.CircularPad1d"
+   ],
+   "forbidden(reason='circular pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.CircularPad2d"
+   ],
+   "forbidden(reason='circular pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ConstantPad1d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ConstantPad2d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReflectionPad1d"
+   ],
+   "forbidden(reason='reflection pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReflectionPad2d"
+   ],
+   "forbidden(reason='reflection pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReplicationPad1d"
+   ],
+   "forbidden(reason='replication pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReplicationPad2d"
+   ],
+   "forbidden(reason='replication pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ZeroPad1d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ZeroPad2d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.pixelshuffle.PixelShuffle"
+   ],
+   "forbidden(reason='PixelShuffle not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveAvgPool1d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveAvgPool2d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveMaxPool1d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveMaxPool2d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AvgPool1d"
+   ],
+   "poolmodule(kind='avg', nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AvgPool2d"
+   ],
+   "poolmodule(kind='avg', nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.MaxPool1d"
+   ],
+   "poolmodule(kind='max', nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.MaxPool2d"
+   ],
+   "poolmodule(kind='max', nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.GRUCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.LSTMCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.RNNBase"
+   ],
+   "rnnmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.RNNCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.sparse.Embedding"
+   ],
+   "forbidden(reason='Embedding not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.transformer.TransformerEncoder"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.transformer.TransformerEncoderLayer"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.upsampling.Upsample"
+   ],
+   "upsamplemodule"
   ]
  ]
 }

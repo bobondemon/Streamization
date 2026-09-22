@@ -140,3 +140,39 @@ def test_user_registration_beats_builtin_and_forbidden():
         else:
             reg.restore_module_table(saved)
     assert _resolve_module(nn.Conv1d(2, 2, 3)) is not sentinel
+
+
+# --------------------------------------------------------------------------------------
+# what makes MODULE_TABLE's order safe to change
+# --------------------------------------------------------------------------------------
+
+
+def _module_rows():
+    """[(types tuple, handler)] in resolution order, in either era of the API."""
+    return [(t if isinstance(t, tuple) else (t,), h) for t, h in _tables()[2]]
+
+
+def test_no_module_entry_shadows_a_later_one():
+    """No entry is a base class of a later entry with a different handler.
+
+    This is the property that makes the builtin ordering irrelevant, and therefore makes it
+    safe to group the registrations by op family. If it ever stops holding, the table has
+    become order-sensitive and the census above is no longer a sufficient check.
+    """
+    rows = _module_rows()
+    shadowed = []
+    for i, (ta, ha) in enumerate(rows):
+        for tb, hb in rows[i + 1:]:
+            if ha is hb:
+                continue
+            for x in ta:
+                for y in tb:
+                    if x is not y and issubclass(y, x):
+                        shadowed.append((x.__name__, y.__name__))
+    assert not shadowed, f"MODULE_TABLE is order-sensitive: {shadowed}"
+
+
+def test_fallback_sweep_is_last():
+    """The broad unary-activation tuple must never preempt a specific handler."""
+    types, _ = _module_rows()[-1]
+    assert len(types) > 20 and nn.Dropout in types and nn.Identity in types
