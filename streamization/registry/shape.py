@@ -1,12 +1,17 @@
 """Indexing, layout and shape arithmetic: getitem, getattr, size, int arithmetic, view."""
 from __future__ import annotations
 
+import operator
+
+import torch
 from torch.fx import Node
 
 from ..errors import AxisTrackingError
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import _const, _elementwise, _layout, _norm_dim, _tensor_rank
+from .names import _INT_ARITH_FNS, _VIEW_METHODS
+from .tables import P_FALLBACK
 
 
 def _getitem(ctx: NodeCtx) -> TemporalSpec:
@@ -133,3 +138,33 @@ def _view(ctx: NodeCtx) -> TemporalSpec:
     spec = _layout(ctx)
     spec.extra["rewrite_time_size"] = True
     return spec
+
+
+def _dim_method(ctx: NodeCtx) -> TemporalSpec:
+    """x.dim() -- a rank, never time-varying."""
+    return _const(ctx)
+
+
+def _numel_method(ctx: NodeCtx) -> TemporalSpec:
+    """x.numel() -- an int that varies with the sequence length if x carries time."""
+    return _const(ctx, dyn_time=ctx.in_time(ctx.node.args[0]) is not None)
+
+def install(reg) -> None:
+    """Register indexing, shape arithmetic and the view-like reshapes.
+
+    `torch.reshape` is also swept up by the layout list at P_FALLBACK; registering it here
+    at P_BUILTIN is what makes `view` win, regardless of which install runs first. The
+    difference matters: `view` sets extra["rewrite_time_size"], which the builder uses to
+    substitute a live size() for the baked-in example length.
+    """
+    for f in _INT_ARITH_FNS:
+        reg.function(f, _int_arith, priority=P_FALLBACK)
+    reg.function(torch.reshape, _view)
+    reg.function(operator.getitem, _getitem)
+    reg.function(getattr, _getattr)
+    for m in _VIEW_METHODS:
+        reg.method(m, _view)
+    reg.method("size", _size)
+    reg.method("dim", _dim_method)
+    reg.method("numel", _numel_method)
+    reg.method("__getitem__", _getitem)

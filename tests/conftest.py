@@ -37,13 +37,11 @@ def streams_equal():
 
 def _registry_digest():
     """A cheap identity of the three dispatch tables, for the leak guard below."""
-    from streamization import registry as R
-    reg = getattr(R, "REGISTRY", None)
-    if reg is None:
-        fn, me, mod = R.FUNCTION_TABLE, R.METHOD_TABLE, R.MODULE_TABLE
-    else:
-        fn, me, mod = reg.function_table(), reg.method_table(), reg.module_table()
-    return (len(fn), len(me), tuple((str(t), id(h)) for t, h in mod))
+    from streamization.registry import REGISTRY
+    fn, me, mod = REGISTRY.functions, REGISTRY.methods, REGISTRY.modules
+    return (tuple(sorted((str(k), id(e.handler)) for k, e in fn.items())),
+            tuple(sorted((k, id(e.handler)) for k, e in me.items())),
+            tuple((str(e.types), id(e.handler)) for e in mod))
 
 
 @pytest.fixture(autouse=True)

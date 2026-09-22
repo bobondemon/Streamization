@@ -47,7 +47,7 @@ _REV = _reverse_namespace()
 
 
 def target_key(t) -> str:
-    """A stable, human-readable key for a FUNCTION_TABLE target."""
+    """A stable, human-readable key for a function-table target."""
     if t in _REV:
         return "|".join(sorted(_REV[t]))
     m, q = getattr(t, "__module__", None), getattr(t, "__qualname__", None)

@@ -23,16 +23,13 @@ GOLDEN = pathlib.Path(__file__).parent / "registry_golden.json"
 
 
 def _tables():
-    """The three tables, whichever era of the registry API is in force."""
-    reg = getattr(R, "REGISTRY", None)
-    if reg is None:
-        return R.FUNCTION_TABLE, R.METHOD_TABLE, R.MODULE_TABLE
+    """The three dispatch tables as plain {key: handler} / [(types, handler)]."""
+    reg = R.REGISTRY
     return reg.function_table(), reg.method_table(), reg.module_table()
 
 
 def _resolve_module(m: nn.Module):
-    reg = getattr(R, "REGISTRY", None)
-    return reg.lookup_module(m) if reg is not None else R._lookup_module(m)
+    return R.REGISTRY.lookup_module(m)
 
 
 def _resolve_function(target):
@@ -59,7 +56,7 @@ def test_table_census_matches_golden():
         bad = {k: (want[section][k], got[section][k])
                for k in want[section] if want[section][k] != got[section][k]}
         assert not bad, f"{section}: handler changed for {bad}"
-    assert got["modules"] == want["modules"], "MODULE_TABLE contents or order changed"
+    assert got["modules"] == want["modules"], "the module table gained or lost an entry"
     assert got["handlers"] == want["handlers"], "a handler's body fingerprint changed"
 
 
@@ -126,7 +123,7 @@ def test_method_overrides():
 
 def test_user_registration_beats_builtin_and_forbidden():
     """A register_* call must win over a shipped handler for the same type."""
-    saved = list(_tables()[2])
+    saved = R.REGISTRY.snapshot()
     try:
         sentinel = lambda ctx: None
         R.register_handler(nn.Conv1d, sentinel)          # over a builtin
@@ -134,16 +131,12 @@ def test_user_registration_beats_builtin_and_forbidden():
         R.register_handler(nn.GroupNorm, sentinel)       # over a forbidden entry
         assert _resolve_module(nn.GroupNorm(2, 4)) is sentinel
     finally:
-        reg = getattr(R, "REGISTRY", None)
-        if reg is None:
-            R.MODULE_TABLE[:] = saved
-        else:
-            reg.restore_module_table(saved)
+        R.REGISTRY.restore(saved)
     assert _resolve_module(nn.Conv1d(2, 2, 3)) is not sentinel
 
 
 # --------------------------------------------------------------------------------------
-# what makes MODULE_TABLE's order safe to change
+# what makes the module table's order safe to change
 # --------------------------------------------------------------------------------------
 
 
@@ -169,10 +162,74 @@ def test_no_module_entry_shadows_a_later_one():
                 for y in tb:
                     if x is not y and issubclass(y, x):
                         shadowed.append((x.__name__, y.__name__))
-    assert not shadowed, f"MODULE_TABLE is order-sensitive: {shadowed}"
+    assert not shadowed, f"the module table is order-sensitive: {shadowed}"
 
 
 def test_fallback_sweep_is_last():
     """The broad unary-activation tuple must never preempt a specific handler."""
     types, _ = _module_rows()[-1]
     assert len(types) > 20 and nn.Dropout in types and nn.Identity in types
+
+
+# --------------------------------------------------------------------------------------
+# priority bands: the registrations must not depend on install order
+# --------------------------------------------------------------------------------------
+
+
+def _dump(reg):
+    from registry_fingerprint import dump_tables
+    return dump_tables(reg.function_table(), reg.method_table(), reg.module_table())
+
+
+def test_install_order_does_not_matter():
+    """Installing the op modules in any order produces the same tables."""
+    import itertools
+    import random
+
+    from streamization.registry.core import _OP_MODULES, _install_forbidden
+    from streamization.registry.tables import Registry
+
+    def build(order):
+        reg = Registry()
+        for mod in order:
+            mod.install(reg)
+        _install_forbidden(reg)
+        return reg
+
+    want = _dump(build(_OP_MODULES))
+    orders = [tuple(reversed(_OP_MODULES))]
+    rng = random.Random(0)
+    for _ in range(4):
+        o = list(_OP_MODULES)
+        rng.shuffle(o)
+        orders.append(tuple(o))
+    for order in orders:
+        assert _dump(build(order)) == want, f"tables differ for install order {[m.__name__ for m in order]}"
+
+
+def test_forbidden_installed_first_is_not_required():
+    """Forbidden entries win by band, not by being installed before the builtins."""
+    from streamization.registry.core import _OP_MODULES, _install_forbidden
+    from streamization.registry.tables import P_BUILTIN, P_FORBIDDEN, Registry
+
+    reg = Registry()
+    _install_forbidden(reg)                      # deliberately first this time
+    for mod in _OP_MODULES:
+        mod.install(reg)
+    assert "forbidden" in reg.lookup_module(nn.GroupNorm(2, 4)).__qualname__.replace("_", "")
+    bands = [e.priority for e in reg.modules]
+    assert bands == sorted(bands), "module table is not sorted by band"
+    assert max(i for i, b in enumerate(bands) if b == P_FORBIDDEN) < \
+           min(i for i, b in enumerate(bands) if b == P_BUILTIN)
+
+
+def test_reshape_wins_over_the_layout_sweep_either_way():
+    """torch.reshape is in the layout list (P_FALLBACK) and registered as view (P_BUILTIN)."""
+    from streamization.registry import pointwise, shape
+    from streamization.registry.tables import Registry
+
+    for order in ((pointwise, shape), (shape, pointwise)):
+        reg = Registry()
+        for mod in order:
+            mod.install(reg)
+        assert reg.lookup_function(torch.reshape).__qualname__.replace("_", "") == "view"

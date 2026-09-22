@@ -4,11 +4,21 @@ Reductions / softmax / cat with a `dim`, Linear, matmul, the norms, GLU and flat
 """
 from __future__ import annotations
 
+import operator
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
 from ..errors import AxisTrackingError
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import (_const, _elementwise, _layout, _norm_dim, _single_time_input,
-                      _tensor_rank)
+from .helpers import (_const, _elementwise, _forbidden, _layout, _norm_dim,
+                      _single_time_input, _tensor_rank)
+from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
+                    _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
+                    _UNARY_MODULES)
+from .tables import P_FALLBACK
 from torch.fx import Node
 
 
@@ -129,3 +139,45 @@ def _flatten_module(ctx: NodeCtx) -> TemporalSpec:
 
 def _output(ctx: NodeCtx) -> TemporalSpec:
     return TemporalSpec(Kind.LAYOUT, time_dim=None, out_time_dim=None, extra={"output": True})
+
+
+def install(reg) -> None:
+    """Register the broad pointwise/layout sweeps and the ops that take a `dim`.
+
+    The sweeps go in at P_FALLBACK so that any specific handler -- `view` for reshape, a
+    reduction for `max` -- wins over them whatever order the installs run in.
+    """
+    for f in _UNARY_FNS + _BINARY_FNS:
+        reg.function(f, _elementwise, priority=P_FALLBACK)
+    for f in _LAYOUT_FNS:
+        reg.function(f, _layout, priority=P_FALLBACK)
+    for m in _UNARY_METHODS + _BINARY_METHODS:
+        reg.method(m, _elementwise, priority=P_FALLBACK)
+    for m in _LAYOUT_METHODS:
+        reg.method(m, _layout, priority=P_FALLBACK)
+
+    for f, pos in _REDUCE_FNS.items():
+        reg.function(f, _dim_op(pos))
+    for m, pos in _REDUCE_METHODS.items():
+        reg.method(m, _dim_op(pos))
+    for f in (torch.cat, torch.concat, torch.stack):
+        reg.function(f, _dim_op(1, is_cat=True))
+
+    reg.function(torch.matmul, _matmul)
+    reg.function(operator.matmul, _matmul)
+    reg.method("matmul", _matmul)
+    reg.method("__matmul__", _matmul)
+    reg.function(F.linear, _linear)
+    reg.function(F.layer_norm, _layernorm_fn)
+    reg.function(F.batch_norm, _elementwise)
+
+    reg.module(nn.Linear, _linear)
+    reg.module(nn.Bilinear, _forbidden("Bilinear not supported"))
+    reg.module(nn.modules.batchnorm._BatchNorm, _batchnorm)
+    reg.module(nn.LayerNorm, _layernorm_module)
+    reg.module(nn.Softmax, _softmax_module)
+    reg.module(nn.LogSoftmax, _softmax_module)
+    reg.module(nn.Flatten, _flatten_module)
+    reg.module(nn.Unflatten, _flatten_module)
+    reg.module(nn.GLU, _glu_module)
+    reg.module(_UNARY_MODULES, _elementwise, priority=P_FALLBACK)

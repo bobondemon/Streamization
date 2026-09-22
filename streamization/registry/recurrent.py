@@ -36,3 +36,8 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     spec.extra["final_state_outputs"] = True
     spec.extra["h0"] = h0_attr
     return spec
+
+
+def install(reg) -> None:
+    """Register the RNN family. The single nn.RNNBase entry covers RNN, GRU and LSTM."""
+    reg.module(nn.RNNBase, _rnn_module)

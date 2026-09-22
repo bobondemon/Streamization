@@ -1,6 +1,10 @@
 """Transposed conv (overlap-add) and nearest upsample."""
 from __future__ import annotations
 
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import _bind, _const, _ntuple, _single_time_input, _spatial_index, _tensor_rank
@@ -81,3 +85,16 @@ def _interpolate_fn(ctx: NodeCtx) -> TemporalSpec:
                "recompute_scale_factor": None, "antialias": False})
     return _upsample_spec(ctx, a, t, b["size"], b["scale_factor"], b["mode"], b["align_corners"],
                           {"type": "interpolate_fn", "bound": b})
+
+
+def install(reg) -> None:
+    """Register the transposed-conv and upsample handlers."""
+    reg.function(torch.conv_transpose1d, _convt_fn(1))
+    reg.function(torch.conv_transpose2d, _convt_fn(2))
+    reg.function(F.conv_transpose1d, _convt_fn(1))
+    reg.function(F.conv_transpose2d, _convt_fn(2))
+    reg.function(F.interpolate, _interpolate_fn)
+    reg.function(F.upsample, _interpolate_fn)
+    reg.module(nn.ConvTranspose1d, _convt_module(1))
+    reg.module(nn.ConvTranspose2d, _convt_module(2))
+    reg.module(nn.Upsample, _upsample_module)

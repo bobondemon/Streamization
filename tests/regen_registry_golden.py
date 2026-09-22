@@ -8,10 +8,7 @@ from registry_fingerprint import dump_tables            # noqa: E402
 
 from streamization import registry as R                 # noqa: E402
 
-try:
-    tables = (R.REGISTRY.function_table(), R.REGISTRY.method_table(), R.REGISTRY.module_table())
-except AttributeError:
-    tables = (R.FUNCTION_TABLE, R.METHOD_TABLE, R.MODULE_TABLE)
+tables = (R.REGISTRY.function_table(), R.REGISTRY.method_table(), R.REGISTRY.module_table())
 
 out = pathlib.Path(__file__).parent / "registry_golden.json"
 with out.open("w") as f:

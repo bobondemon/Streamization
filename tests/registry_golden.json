@@ -188,11 +188,6 @@
   "torch.where": "elementwise"
  },
  "handlers": {
-  "<lambda>": [
-   "<lambda>",
-   [],
-   []
-  ],
   "batchnorm": [
    "batchnorm",
    [],
@@ -336,6 +331,13 @@
     "ConvTranspose with explicit output_size is not supported",
     "convt_module",
     "output_size"
+   ]
+  ],
+  "dimmethod": [
+   "dimmethod",
+   [],
+   [
+    "x.dim() -- a rank, never time-varying."
    ]
   ],
   "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)": [
@@ -883,6 +885,13 @@
     "time_inputs"
    ]
   ],
+  "numelmethod": [
+   "numelmethod",
+   [],
+   [
+    "x.numel() -- an int that varies with the sequence length if x carries time."
+   ]
+  ],
   "padfn": [
    "padfn",
    [],
@@ -1170,7 +1179,7 @@
   "cumsum": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
   "detach": "elementwise",
   "diff": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
-  "dim": "<lambda>",
+  "dim": "dimmethod",
   "div": "elementwise",
   "div_": "elementwise",
   "double": "elementwise",
@@ -1222,7 +1231,7 @@
   "neg_": "elementwise",
   "new_tensor": "elementwise",
   "norm": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
-  "numel": "<lambda>",
+  "numel": "numelmethod",
   "numpy": "forbidden(reason='numpy() is not supported')",
   "permute": "layout",
   "pow": "elementwise",

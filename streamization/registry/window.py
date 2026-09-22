@@ -4,6 +4,9 @@ from __future__ import annotations
 import torch.nn as nn
 from torch.fx import Node
 
+import torch
+import torch.nn.functional as F
+
 from ..temporal import NEG_INF, Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import _bind, _const, _ntuple, _single_time_input, _spatial_index, _tensor_rank
@@ -169,3 +172,24 @@ def _pad_module(ctx: NodeCtx) -> TemporalSpec:
     mode = "constant" if isinstance(m, (nn.ConstantPad1d, nn.ConstantPad2d, nn.ConstantPad3d)) else "non-constant"
     value = getattr(m, "value", 0.0)
     return _pad_spec(ctx, a, t, tuple(m.padding), mode, value)
+
+
+def install(reg) -> None:
+    """Register the conv / pool / pad handlers."""
+    reg.function(F.pad, _pad_fn)
+    reg.function(torch.conv1d, _conv_fn(1))
+    reg.function(torch.conv2d, _conv_fn(2))
+    reg.function(F.conv1d, _conv_fn(1))
+    reg.function(F.conv2d, _conv_fn(2))
+    reg.function(F.max_pool1d, _pool_fn("max", 1))
+    reg.function(F.max_pool2d, _pool_fn("max", 2))
+    reg.function(F.avg_pool1d, _pool_fn("avg", 1))
+    reg.function(F.avg_pool2d, _pool_fn("avg", 2))
+    reg.module(nn.Conv1d, _conv_module(1))
+    reg.module(nn.Conv2d, _conv_module(2))
+    reg.module(nn.MaxPool1d, _pool_module("max", 1))
+    reg.module(nn.MaxPool2d, _pool_module("max", 2))
+    reg.module(nn.AvgPool1d, _pool_module("avg", 1))
+    reg.module(nn.AvgPool2d, _pool_module("avg", 2))
+    for t in (nn.ConstantPad1d, nn.ConstantPad2d, nn.ZeroPad1d, nn.ZeroPad2d):
+        reg.module(t, _pad_module)

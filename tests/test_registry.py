@@ -140,13 +140,13 @@ def test_register_pointwise_unknown_module():
     g = T().trace(M())
     gm = fx.GraphModule(M(), g)
     from streamization.axis import classify_graph
-    from streamization.registry import MODULE_TABLE
+    from streamization.registry import REGISTRY
     with pytest.raises(UnsupportedOpError, match="unknown module"):
         classify_graph(gm, torch.randn(1, 2, 10))
-    saved = list(MODULE_TABLE)
+    saved = REGISTRY.snapshot()
     try:
         register_pointwise(Weird)
         infos = classify_graph(gm, torch.randn(1, 2, 10))
         assert infos["w"].spec.kind is Kind.POINTWISE
     finally:
-        MODULE_TABLE[:] = saved
+        REGISTRY.restore(saved)
