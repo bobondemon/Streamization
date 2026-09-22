@@ -45,7 +45,6 @@
   "torch.complex": "elementwisespec",
   "torch.concat": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=True)",
   "torch.conj": "layoutspec",
-  "torch.contiguous_format|torch.legacy_contiguous_format": "layoutspec",
   "torch.conv1d|torch.nn.functional.conv1d": "convfn(nd=1)",
   "torch.conv2d|torch.nn.functional.conv2d": "convfn(nd=2)",
   "torch.conv_transpose1d|torch.nn.functional.conv_transpose1d": "convtfn(nd=1)",

@@ -26,7 +26,7 @@ _BINARY_FNS = [
 ]
 _LAYOUT_FNS = [torch.transpose, torch.permute, torch.reshape, torch.unsqueeze, torch.squeeze, torch.flatten,
                torch.swapaxes, torch.swapdims, torch.movedim, torch.moveaxis, torch.t, torch.view_as_real,
-               torch.view_as_complex, torch.real, torch.imag, torch.conj, torch.contiguous_format]
+               torch.view_as_complex, torch.real, torch.imag, torch.conj]
 _UNARY_METHODS = ["relu", "sigmoid", "tanh", "abs", "exp", "log", "sqrt", "neg", "clamp", "clip", "float", "double",
                   "half", "int", "long", "bool", "to", "type", "type_as", "contiguous", "clone", "detach", "pow",
                   "square", "sin", "cos", "exp_", "relu_", "sigmoid_", "tanh_", "clamp_", "mul_", "add_", "sub_",

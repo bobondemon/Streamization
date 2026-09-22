@@ -8,10 +8,7 @@ from __future__ import annotations
 
 import copy
 import operator
-from typing import Any
-
 import torch
-import torch.fx as fx
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.fx import Graph, GraphModule, Node
@@ -20,7 +17,7 @@ from torch.fx.node import map_arg
 from .analysis import Analysis, _convt_consts
 from .registry.emit import EmitCtx, lookup_compute
 from .errors import UnsupportedOpError
-from .temporal import Kind, NodeInfo, StateSpec, TemporalSpec
+from .temporal import Kind, NodeInfo, TemporalSpec
 
 # --------------------------------------------------------------------------------------
 

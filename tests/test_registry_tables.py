@@ -61,10 +61,11 @@ def test_table_census_matches_golden():
 
 
 def test_table_sizes():
-    """The counts quoted in ch09 section 1.2, pinned."""
+    """Pinned. ch09 section 1.2 quotes 186 functions; that included torch.contiguous_format,
+    a memory_format enum that is not callable and so could never be a call target."""
     fn, me, mod = _tables()
     n_types = sum(len(t) if isinstance(t, tuple) else 1 for t, _ in mod)
-    assert (len(fn), len(me), len(mod), n_types) == (186, 143, 49, 75)
+    assert (len(fn), len(me), len(mod), n_types) == (185, 143, 49, 75)
 
 
 # --------------------------------------------------------------------------------------
