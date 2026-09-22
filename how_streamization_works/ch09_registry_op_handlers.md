@@ -826,7 +826,7 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`builder.py:411-422`).
+It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes.py:74-87`).
 </details>
 
 **E3.** On `(B, C, T)`, `x.cumsum(dim=1)` is accepted and `x.cumsum(dim=-1)` is not. Where is that decided, and what `Kind` does the accepted one get?

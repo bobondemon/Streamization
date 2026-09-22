@@ -745,7 +745,7 @@ The same block of the forward graph is `cat = …; size = cat.size(2); sub = siz
 
 <details><summary>Answer</summary>
 
-The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`wrappers.py:54-55`) and the same `b == 1` branch in `mul` (`builder.py:65-66`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
+The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`builder.py:72-73`) and the same `b == 1` branch in `mul` (`builder.py:65-66`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
 </details>
 
 **E2.** Streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))` on a 7-frame input, feed `[0:3]`, `[3:6]`, then `flush(x[..., 6:])`. Predict the frames emitted per call and explain why the flush graph needs `min(consumed, L)`.

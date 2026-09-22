@@ -58,7 +58,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| delay line / sync surplus | Per-branch FIFO at a `SYNC` node holding the frames a faster branch has already emitted but the slowest branch has not: `surplus_i(T) = N_i(T) − min_j N_j(T)`, measured in frames of branch `i`. A `sync` state exists only if the surplus is ever positive. `analysis.py:207-216`, `builder.py:111-134` `emit_sync`. | [ch04 §1.3](ch04_multipath_alignment.md), [ch12 §1.8](ch12_builder_window_and_sync.md) |
+| delay line / sync surplus | Per-branch FIFO at a `SYNC` node holding the frames a faster branch has already emitted but the slowest branch has not: `surplus_i(T) = N_i(T) − min_j N_j(T)`, measured in frames of branch `i`. A `sync` state exists only if the surplus is ever positive. `analysis.py:207-216`, `builder.py:220-243` `emit_sync`. | [ch04 §1.3](ch04_multipath_alignment.md), [ch12 §1.8](ch12_builder_window_and_sync.md) |
 | dilation / `k_eff` | A kernel of size `k` with dilation `d` behaves like a dense kernel of size `k_eff = d·(k − 1) + 1`; every formula uses `k_eff`. `temporal.py:33`, `registry/window.py:15-16`. | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | drop state | An `int8` tensor of shape `('T',)` whose *length* counts the frames still to be discarded at the start of the stream: `max(0, p − s·N_in)` for a transposed conv, `max(0, c − N_in)` for `CROP_HEAD`; 0 bytes at steady state. `analysis.py:234-236, 242-245`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.3](ch13_builder_rnn_convt_upsample_crop.md) |
 
@@ -81,7 +81,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `wrappers.py:55-89` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
+| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `builder.py:284-318` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
 | hold state | Frames that are already computed but may still be removed by the offline right crop, so the forward path keeps them back: `min(N2, h)` frames for a transposed conv, `min(N_in, c)` for `CROP_TAIL`. Released by `flush`. `analysis.py:237-239, 246-249`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.5](ch13_builder_rnn_convt_upsample_crop.md) |
 | hop | Net-input frames per `feed()` call. `result.hop` is the user's value or the minimal hop; at a multiple of `min_hop` every per-call shape is constant after warm-up, otherwise periodic (with a warning). `analysis.py:311-315`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md), [ch06 §1.6](ch06_exact_fifo_semantics.md) |
 

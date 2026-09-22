@@ -19,7 +19,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transpo
 
 ### 1.2 `emit_rnn`: the empty-chunk gate
 
-`emit_rnn` (`wrappers.py:55-89`):
+`emit_rnn` (`builder.py:284-318`):
 
 ```
 nfr  = size(x, t)
@@ -74,10 +74,10 @@ Two design decisions deserve a *why*:
 
 | concept | code | note |
 |---|---|---|
-| RNN emitter | `streamization/wrappers.py:55-89` `emit_rnn` | `gate` at `builder.py:301`, `select` at `builder.py:303-306`, tuple `env` at `:463/:467` |
+| RNN emitter | `streamization/builder.py:284-318` `emit_rnn` | `gate` at `builder.py:301`, `select` at `builder.py:303-306`, tuple `env` at `:463/:467` |
 | tuple `getitem` resolution | `wrappers.py:31-32` | inside `_emit` |
 | convT emitter | `builder.py:321-374` `emit_convt` | `Lf` at `builder.py:332`, overlap-add `builder.py:337-340`, forward/flush `builder.py:341-346`, drop `builder.py:348-354`, hold `builder.py:358-372`, bias `builder.py:373-374` |
-| bias-free wrappers | `wrappers.py:79-105` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
+| bias-free wrappers | `wrappers.py:79-106` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)` with `-1` on the channel dim |
 | constants | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
 | upsample emitter | `builder.py:377-386` `emit_upsample` | `narrow(…, nfr·f)` |

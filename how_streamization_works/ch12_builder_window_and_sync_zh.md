@@ -745,7 +745,7 @@ forward graph 的同一區塊是 `cat = …; size = cat.size(2); sub = size - 3;
 
 <details><summary>參考解答</summary>
 
-`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`wrappers.py:54-55`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:65-66`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
+`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`builder.py:72-73`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:65-66`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
 </details>
 
 **E2.** 對 7 幀的輸入 streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))`，餵 `[0:3]`、`[3:6]`，再 `flush(x[..., 6:])`。預測每次呼叫吐的幀數，並解釋為什麼 flush graph 需要 `min(consumed, L)`。

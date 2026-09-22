@@ -19,7 +19,7 @@
 
 ### 1.2 `emit_rnn`：空 chunk 的 gate
 
-`emit_rnn`（`wrappers.py:55-89`）：
+`emit_rnn`（`builder.py:284-318`）：
 
 ```
 nfr  = size(x, t)
@@ -74,10 +74,10 @@ out  = AddBias(y)                                 # bias 在這裡加、只加�
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| RNN emitter | `streamization/wrappers.py:55-89` `emit_rnn` | `gate` 在 `builder.py:301`、`select` 在 `builder.py:303-306`、tuple `env` 在 `:463/:467` |
+| RNN emitter | `streamization/builder.py:284-318` `emit_rnn` | `gate` 在 `builder.py:301`、`select` 在 `builder.py:303-306`、tuple `env` 在 `:463/:467` |
 | tuple `getitem` 解析 | `wrappers.py:31-32` | 在 `_emit` 裡 |
 | convT emitter | `builder.py:321-374` `emit_convt` | `Lf` 在 `builder.py:332`、overlap-add `builder.py:337-340`、forward/flush `builder.py:341-346`、drop `builder.py:348-354`、hold `builder.py:358-372`、bias `builder.py:373-374` |
-| 無 bias 的 wrapper | `wrappers.py:79-105` `StreamConvT`、`FnConvT` | 對 padding 與 output_padding 做 `zero_time` |
+| 無 bias 的 wrapper | `wrappers.py:79-106` `StreamConvT`、`FnConvT` | 對 padding 與 output_padding 做 `zero_time` |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)`，channel 維是 `-1` |
 | 常數 | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
 | upsample emitter | `builder.py:377-386` `emit_upsample` | `narrow(…, nfr·f)` |

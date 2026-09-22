@@ -826,7 +826,7 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-結果仍是 `WINDOW`（`k = s = 1`、`pl = pr = 0`），因為 `_pad_spec` 一律回傳 `WINDOW`；builder 會把時間那一對 pad 歸零（這裡本來就沒有），再用剩下的 pad 重新發出 `F.pad`（`builder.py:411-422`）。
+結果仍是 `WINDOW`（`k = s = 1`、`pl = pr = 0`），因為 `_pad_spec` 一律回傳 `WINDOW`；builder 會把時間那一對 pad 歸零（這裡本來就沒有），再用剩下的 pad 重新發出 `F.pad`（`registry/recipes.py:74-87`）。
 </details>
 
 **E3.** `(B, C, T)` 上的 `x.cumsum(dim=1)` 被接受，`x.cumsum(dim=-1)` 不被接受。決定在哪裡做？被接受的那個是什麼 `Kind`？
