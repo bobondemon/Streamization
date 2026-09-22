@@ -5,21 +5,46 @@ multi-run ShapeProp) and returns a TemporalSpec, or raises UnsupportedOpError.
 
 The handlers live in sibling modules by op family -- `window` (conv / pool / pad),
 `resample` (transposed conv / upsample), `recurrent`, `shape` (indexing and shape
-arithmetic) and `pointwise` -- over the shared `context` and `helpers`. `core` assembles
-them into the three dispatch tables and holds `extract`.
+arithmetic) and `pointwise` -- over the shared `context` and `helpers`. `tables` holds the
+Registry and its priority bands; `core` assembles the builtins and holds `extract`.
+
+To teach the library an op of your own, bind a handler to it and let the spec constructors
+do the bookkeeping:
+
+    from streamization.registry import handler_for, single_time_input, const_spec, window_spec
+
+    @handler_for(MyCausalPool)
+    def my_spec(ctx):
+        a, t = single_time_input(ctx)
+        if a is None:
+            return const_spec(ctx)
+        k = ctx.module.k
+        return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "my_pool", "k": k})
+
+A handler must return a fresh TemporalSpec per node -- later passes write into `spec.extra`,
+so a cached or shared spec object would be mutated across nodes. Raise `ctx.err(reason)` for
+"this cannot be streamed"; AxisTrackingError is reserved for a genuinely lost time axis.
 """
 from __future__ import annotations
 
 from .context import NodeCtx
-from .core import _lookup_module, extract, install_builtins, register_handler, register_pointwise
-from .helpers import (_bind, _const, _elementwise, _forbidden, _layout, _norm_dim, _ntuple,
-                      _single_time_input, _spatial_index, _tensor_rank)
-from .resample import _convt_spec, _upsample_spec
+from .core import (extract, handler_for, install_builtins, register_handler,
+                   register_pointwise, scoped)
+from .helpers import (bind_args, const_spec, elementwise_spec, forbidden, layout_spec,
+                      norm_dim, ntuple, single_time_input, spatial_index, tensor_rank)
+from .resample import convt_spec, upsample_spec
 from .tables import P_BUILTIN, P_FALLBACK, P_FORBIDDEN, P_USER, REGISTRY, Registry
-from .window import _window_spec
+from .window import window_spec
 
 __all__ = [
-    "NodeCtx", "extract", "register_pointwise", "register_handler",
-    "Registry", "REGISTRY", "install_builtins",
+    # dispatch
+    "NodeCtx", "extract", "Registry", "REGISTRY", "install_builtins",
+    # registration
+    "register_pointwise", "register_handler", "handler_for", "scoped",
     "P_USER", "P_FORBIDDEN", "P_BUILTIN", "P_FALLBACK",
+    # spec constructors
+    "const_spec", "elementwise_spec", "layout_spec", "window_spec", "convt_spec",
+    "upsample_spec", "forbidden",
+    # argument / shape helpers
+    "single_time_input", "spatial_index", "bind_args", "ntuple", "norm_dim", "tensor_rank",
 ]

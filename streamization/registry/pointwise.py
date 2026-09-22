@@ -13,8 +13,8 @@ import torch.nn.functional as F
 from ..errors import AxisTrackingError
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import (_const, _elementwise, _forbidden, _layout, _norm_dim,
-                      _single_time_input, _tensor_rank)
+from .helpers import (const_spec, elementwise_spec, forbidden, layout_spec, norm_dim,
+                      single_time_input, tensor_rank)
 from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
                     _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
                     _UNARY_MODULES)
@@ -31,41 +31,41 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
             tensors = None
             ta = ctx.time_args()
         if not ta:
-            return _const(ctx)
+            return const_spec(ctx)
         a, t = ta[0]
-        rank = _tensor_rank(ctx.in_shape(a))
+        rank = tensor_rank(ctx.in_shape(a))
         d = ctx.arg(dim_pos, dim_name, None)
         if d is None:
             if allow_none:
-                return _elementwise(ctx, tensors, check_align=is_cat)
+                return elementwise_spec(ctx, tensors, check_align=is_cat)
             raise ctx.err("reduction over all dims (including time) is not streamable")
         dims = d if isinstance(d, (tuple, list)) else (d,)
         for dd in dims:
             if isinstance(dd, Node):
                 raise ctx.err("dynamic dim argument")
-            if _norm_dim(dd, rank) == t:
+            if norm_dim(dd, rank) == t:
                 raise ctx.err("operates along the time axis (not streamable)")
-        return _elementwise(ctx, tensors, check_align=is_cat)
+        return elementwise_spec(ctx, tensors, check_align=is_cat)
     return h
 
 
 def _linear(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
-    rank = _tensor_rank(ctx.in_shape(a))
+        return const_spec(ctx)
+    rank = tensor_rank(ctx.in_shape(a))
     if t == rank - 1:
         raise ctx.err("Linear applied along the time axis")
-    return _elementwise(ctx, [a])
+    return elementwise_spec(ctx, [a])
 
 
 def _matmul(ctx: NodeCtx) -> TemporalSpec:
     x, y = ctx.node.args[0], ctx.node.args[1]
     tx, ty = ctx.in_time(x), ctx.in_time(y)
     if tx is None and ty is None:
-        return _const(ctx)
-    rx = _tensor_rank(ctx.in_shape(x)) if isinstance(x, Node) else None
-    ry = _tensor_rank(ctx.in_shape(y)) if isinstance(y, Node) else None
+        return const_spec(ctx)
+    rx = tensor_rank(ctx.in_shape(x)) if isinstance(x, Node) else None
+    ry = tensor_rank(ctx.in_shape(y)) if isinstance(y, Node) else None
     if tx is not None and ty is not None:
         if tx >= rx - 2 or ty >= ry - 2 or rx - tx != ry - ty:
             raise ctx.err("matmul mixes the time axis of both operands")
@@ -86,55 +86,55 @@ def _matmul(ctx: NodeCtx) -> TemporalSpec:
 def _batchnorm(ctx: NodeCtx) -> TemporalSpec:
     if ctx.module.training:
         raise ctx.err("BatchNorm in training mode uses batch statistics over time; call .eval()")
-    return _elementwise(ctx)
+    return elementwise_spec(ctx)
 
 
 def _layernorm_module(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
+        return const_spec(ctx)
     n = len(ctx.module.normalized_shape)
-    rank = _tensor_rank(ctx.in_shape(a))
+    rank = tensor_rank(ctx.in_shape(a))
     if t >= rank - n:
         raise ctx.err("LayerNorm normalises over the time axis")
-    return _elementwise(ctx, [a])
+    return elementwise_spec(ctx, [a])
 
 
 def _layernorm_fn(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
+        return const_spec(ctx)
     ns = ctx.arg(1, "normalized_shape")
     n = len(ns) if isinstance(ns, (tuple, list)) else 1
-    rank = _tensor_rank(ctx.in_shape(a))
+    rank = tensor_rank(ctx.in_shape(a))
     if t >= rank - n:
         raise ctx.err("layer_norm normalises over the time axis")
-    return _elementwise(ctx, [a])
+    return elementwise_spec(ctx, [a])
 
 
 def _softmax_module(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
+        return const_spec(ctx)
     d = ctx.module.dim
-    rank = _tensor_rank(ctx.in_shape(a))
-    if d is None or _norm_dim(d, rank) == t:
+    rank = tensor_rank(ctx.in_shape(a))
+    if d is None or norm_dim(d, rank) == t:
         raise ctx.err("softmax along the time axis")
-    return _elementwise(ctx, [a])
+    return elementwise_spec(ctx, [a])
 
 
 def _glu_module(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
-    rank = _tensor_rank(ctx.in_shape(a))
-    if _norm_dim(ctx.module.dim, rank) == t:
+        return const_spec(ctx)
+    rank = tensor_rank(ctx.in_shape(a))
+    if norm_dim(ctx.module.dim, rank) == t:
         raise ctx.err("GLU splits along the time axis")
-    return _elementwise(ctx, [a])
+    return elementwise_spec(ctx, [a])
 
 
 def _flatten_module(ctx: NodeCtx) -> TemporalSpec:
-    return _layout(ctx)
+    return layout_spec(ctx)
 
 
 def _output(ctx: NodeCtx) -> TemporalSpec:
@@ -148,13 +148,13 @@ def install(reg) -> None:
     reduction for `max` -- wins over them whatever order the installs run in.
     """
     for f in _UNARY_FNS + _BINARY_FNS:
-        reg.function(f, _elementwise, priority=P_FALLBACK)
+        reg.function(f, elementwise_spec, priority=P_FALLBACK)
     for f in _LAYOUT_FNS:
-        reg.function(f, _layout, priority=P_FALLBACK)
+        reg.function(f, layout_spec, priority=P_FALLBACK)
     for m in _UNARY_METHODS + _BINARY_METHODS:
-        reg.method(m, _elementwise, priority=P_FALLBACK)
+        reg.method(m, elementwise_spec, priority=P_FALLBACK)
     for m in _LAYOUT_METHODS:
-        reg.method(m, _layout, priority=P_FALLBACK)
+        reg.method(m, layout_spec, priority=P_FALLBACK)
 
     for f, pos in _REDUCE_FNS.items():
         reg.function(f, _dim_op(pos))
@@ -169,10 +169,10 @@ def install(reg) -> None:
     reg.method("__matmul__", _matmul)
     reg.function(F.linear, _linear)
     reg.function(F.layer_norm, _layernorm_fn)
-    reg.function(F.batch_norm, _elementwise)
+    reg.function(F.batch_norm, elementwise_spec)
 
     reg.module(nn.Linear, _linear)
-    reg.module(nn.Bilinear, _forbidden("Bilinear not supported"))
+    reg.module(nn.Bilinear, forbidden("Bilinear not supported"))
     reg.module(nn.modules.batchnorm._BatchNorm, _batchnorm)
     reg.module(nn.LayerNorm, _layernorm_module)
     reg.module(nn.Softmax, _softmax_module)
@@ -180,4 +180,4 @@ def install(reg) -> None:
     reg.module(nn.Flatten, _flatten_module)
     reg.module(nn.Unflatten, _flatten_module)
     reg.module(nn.GLU, _glu_module)
-    reg.module(_UNARY_MODULES, _elementwise, priority=P_FALLBACK)
+    reg.module(_UNARY_MODULES, elementwise_spec, priority=P_FALLBACK)

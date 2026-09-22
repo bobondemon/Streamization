@@ -73,7 +73,10 @@ class Registry:
                 self.modules[i] = _ModuleEntry(priority, e.seq, ts, handler)
                 return
         self.modules.append(_ModuleEntry(priority, self._next(), ts, handler))
-        self.modules.sort(key=lambda e: (e.priority, e.seq))
+        # Later registrations win inside a band, which is what MODULE_TABLE.insert(0, ...)
+        # used to give: registering a corrected handler for a type must override the first
+        # one even when the two entries are not the same set of types.
+        self.modules.sort(key=lambda e: (e.priority, -e.seq))
 
     def compute(self, kind, type_name: str, recipe, *, priority: int = P_BUILTIN) -> None:
         self._put(self.computes, (kind, type_name), recipe, priority)

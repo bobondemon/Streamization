@@ -7,17 +7,17 @@ from torch.utils._pytree import tree_flatten
 
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import _const, _single_time_input, _tensor_rank
+from .helpers import const_spec, single_time_input, tensor_rank
 
 
 def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
-    a, t = _single_time_input(ctx)
+    a, t = single_time_input(ctx)
     if a is None:
-        return _const(ctx)
+        return const_spec(ctx)
     m = ctx.module
     if m.bidirectional:
         raise ctx.err("bidirectional RNN is not streamable")
-    rank = _tensor_rank(ctx.in_shape(a))
+    rank = tensor_rank(ctx.in_shape(a))
     expected_t = (1 if m.batch_first else 0) if rank == 3 else 0
     if t != expected_t:
         raise ctx.err(f"RNN expects time axis {expected_t} (batch_first={m.batch_first}), got {t}")

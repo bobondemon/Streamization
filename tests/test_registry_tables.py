@@ -77,8 +77,8 @@ def test_table_sizes():
     (nn.GRU(4, 4), "rnnmodule"),                  # via nn.RNNBase
     (nn.ZeroPad2d(1), "padmodule"),               # subclass of nn.ConstantPad2d
     (nn.ConstantPad1d(1, 0.0), "padmodule"),
-    (nn.Dropout(), "elementwise"),                # via the _UNARY_MODULES fallback tuple
-    (nn.ReLU6(), "elementwise"),                  # subclass of nn.Hardtanh, same handler
+    (nn.Dropout(), "elementwisespec"),                # via the _UNARY_MODULES fallback tuple
+    (nn.ReLU6(), "elementwisespec"),                  # subclass of nn.Hardtanh, same handler
     (nn.BatchNorm1d(4), "batchnorm"),
     (nn.Conv1d(2, 2, 3), "convmodule"),
     (nn.MaxPool1d(3), "poolmodule"),
@@ -100,19 +100,19 @@ def test_forbidden_modules_are_rejected():
 def test_function_overrides():
     """torch.reshape is written twice (layout, then view); view must win."""
     assert _resolve_function(torch.reshape).__qualname__.replace("_", "") == "view"
-    assert _resolve_function(torch.flatten).__qualname__.replace("_", "") == "layout"
+    assert _resolve_function(torch.flatten).__qualname__.replace("_", "") == "layoutspec"
     # reductions beat the binary sweep; operator.* int arithmetic beats the unary sweep
     assert "dimop" in _resolve_function(torch.max).__qualname__.replace("_", "").lower()
-    assert _resolve_function(torch.maximum).__qualname__.replace("_", "") == "elementwise"
+    assert _resolve_function(torch.maximum).__qualname__.replace("_", "") == "elementwisespec"
     import operator
     assert _resolve_function(operator.pow).__qualname__.replace("_", "") == "intarith"
-    assert _resolve_function(torch.pow).__qualname__.replace("_", "") == "elementwise"
+    assert _resolve_function(torch.pow).__qualname__.replace("_", "") == "elementwisespec"
 
 
 def test_method_overrides():
     assert _resolve_method("reshape").__qualname__.replace("_", "") == "view"
     assert _resolve_method("view").__qualname__.replace("_", "") == "view"
-    assert _resolve_method("flatten").__qualname__.replace("_", "") == "layout"
+    assert _resolve_method("flatten").__qualname__.replace("_", "") == "layoutspec"
     assert "dimop" in _resolve_method("max").__qualname__.replace("_", "").lower()
 
 

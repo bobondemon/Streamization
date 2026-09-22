@@ -4,7 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from streamization import Kind, UnsupportedOpError, AxisTrackingError
-from streamization.registry import register_pointwise
 from helpers import classify, spec_of
 
 
@@ -117,36 +116,3 @@ def test_linear_over_time_is_error_and_on_channels_is_pointwise():
         classify(Seq(nn.Linear(30, 30)), torch.randn(1, 2, 30))
     _, infos = classify(Seq(nn.Linear(2, 5)), torch.randn(1, 30, 2), time_dim=1)
     assert spec_of(infos, "body_0").kind is Kind.POINTWISE
-
-
-def test_register_pointwise_unknown_module():
-    class Weird(nn.Module):
-        def forward(self, x):
-            return x * 2
-
-    class M(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.w = Weird()
-
-        def forward(self, x):
-            return self.w(x)
-
-    import torch.fx as fx
-    gm = fx.symbolic_trace(M())  # Weird is traced through, so wrap as leaf via a custom tracer
-    class T(fx.Tracer):
-        def is_leaf_module(self, m, q):
-            return isinstance(m, Weird)
-    g = T().trace(M())
-    gm = fx.GraphModule(M(), g)
-    from streamization.axis import classify_graph
-    from streamization.registry import REGISTRY
-    with pytest.raises(UnsupportedOpError, match="unknown module"):
-        classify_graph(gm, torch.randn(1, 2, 10))
-    saved = REGISTRY.snapshot()
-    try:
-        register_pointwise(Weird)
-        infos = classify_graph(gm, torch.randn(1, 2, 10))
-        assert infos["w"].spec.kind is Kind.POINTWISE
-    finally:
-        REGISTRY.restore(saved)

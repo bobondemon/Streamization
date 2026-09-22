@@ -2,7 +2,7 @@
 
 Strategy: run ShapeProp three times — at sequence length L, at 2L, and at batch B+1 —
 and for every node take the unique dim whose size changes with L as its time axis
-(and the one that changes with B as its batch axis). Per-op handlers (registry.py)
+(and the one that changes with B as its batch axis). Per-op handlers (the registry package)
 then validate that the op is really streamable and extract its window parameters.
 """
 from __future__ import annotations

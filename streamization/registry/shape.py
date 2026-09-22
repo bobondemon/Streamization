@@ -9,7 +9,7 @@ from torch.fx import Node
 from ..errors import AxisTrackingError
 from ..temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import _const, _elementwise, _layout, _norm_dim, _tensor_rank
+from .helpers import const_spec, elementwise_spec, layout_spec, norm_dim, tensor_rank
 from .names import _INT_ARITH_FNS, _VIEW_METHODS
 from .tables import P_FALLBACK
 
@@ -18,7 +18,7 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
     base, idx = ctx.node.args[0], ctx.node.args[1]
     info = ctx.info(base)
     if info is None:
-        return _const(ctx)
+        return const_spec(ctx)
     spec_in = info.spec
     # tuple outputs (RNN) --------------------------------------------------------------
     outs = spec_in.extra.get("outputs")
@@ -27,26 +27,26 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
             raise ctx.err("only integer getitem on tuple outputs")
         sel = outs[idx]
         if isinstance(sel, (tuple, list)):
-            spec = _const(ctx, outputs=list(sel))
+            spec = const_spec(ctx, outputs=list(sel))
             spec.extra["final_state"] = spec_in.extra.get("final_state_outputs", False)
             return spec
         if sel is None:
-            spec = _const(ctx)
+            spec = const_spec(ctx)
             spec.extra["final_state"] = spec_in.extra.get("final_state_outputs", False) or spec_in.extra.get("final_state", False)
             return spec
         return TemporalSpec(Kind.LAYOUT, time_dim=sel, out_time_dim=sel)
     # shape tuples ----------------------------------------------------------------------
     if spec_in.extra.get("shape_of") is not None:
         tdim = spec_in.extra["shape_of"]
-        dyn = tdim is not None and (not isinstance(idx, int) or _norm_dim(idx, spec_in.extra["rank"]) == tdim)
-        return _const(ctx, dyn_time=dyn)
+        dyn = tdim is not None and (not isinstance(idx, int) or norm_dim(idx, spec_in.extra["rank"]) == tdim)
+        return const_spec(ctx, dyn_time=dyn)
     if spec_in.kind is Kind.CONST and spec_in.extra.get("dyn_time"):
-        return _const(ctx, dyn_time=True)
+        return const_spec(ctx, dyn_time=True)
     # tensor indexing -------------------------------------------------------------------
     t = ctx.in_time(base)
     if t is None:
-        return _const(ctx)
-    rank = _tensor_rank(ctx.in_shape(base))
+        return const_spec(ctx)
+    rank = tensor_rank(ctx.in_shape(base))
     items = idx if isinstance(idx, tuple) else (idx,)
     for it in items:
         if isinstance(it, Node):
@@ -104,13 +104,13 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
 def _getattr(ctx: NodeCtx) -> TemporalSpec:
     base, attr = ctx.node.args[0], ctx.node.args[1]
     if attr in ("T", "mT", "H", "mH"):
-        return _layout(ctx)
+        return layout_spec(ctx)
     if attr == "shape":
         t = ctx.in_time(base)
-        rank = _tensor_rank(ctx.in_shape(base))
-        return _const(ctx, shape_of=t, rank=rank)
+        rank = tensor_rank(ctx.in_shape(base))
+        return const_spec(ctx, shape_of=t, rank=rank)
     if attr in ("dtype", "device", "ndim", "is_cuda"):
-        return _const(ctx)
+        return const_spec(ctx)
     raise ctx.err(f"getattr '{attr}' is not supported")
 
 
@@ -119,35 +119,35 @@ def _size(ctx: NodeCtx) -> TemporalSpec:
     t = ctx.in_time(base)
     d = ctx.arg(1, "dim", None)
     if t is None:
-        return _const(ctx)
-    rank = _tensor_rank(ctx.in_shape(base))
+        return const_spec(ctx)
+    rank = tensor_rank(ctx.in_shape(base))
     if d is None:
-        return _const(ctx, shape_of=t, rank=rank)
-    return _const(ctx, dyn_time=_norm_dim(d, rank) == t)
+        return const_spec(ctx, shape_of=t, rank=rank)
+    return const_spec(ctx, dyn_time=norm_dim(d, rank) == t)
 
 
 def _int_arith(ctx: NodeCtx) -> TemporalSpec:
     """operator.* on python ints (shape arithmetic) or on tensors (elementwise)."""
     if ctx.out_rank is not None:          # tensor result
-        return _elementwise(ctx)
+        return elementwise_spec(ctx)
     dyn = any((ctx.info(a) is not None and ctx.info(a).spec.extra.get("dyn_time")) for a in ctx.arg_nodes())
-    return _const(ctx, dyn_time=dyn)
+    return const_spec(ctx, dyn_time=dyn)
 
 
 def _view(ctx: NodeCtx) -> TemporalSpec:
-    spec = _layout(ctx)
+    spec = layout_spec(ctx)
     spec.extra["rewrite_time_size"] = True
     return spec
 
 
 def _dim_method(ctx: NodeCtx) -> TemporalSpec:
     """x.dim() -- a rank, never time-varying."""
-    return _const(ctx)
+    return const_spec(ctx)
 
 
 def _numel_method(ctx: NodeCtx) -> TemporalSpec:
     """x.numel() -- an int that varies with the sequence length if x carries time."""
-    return _const(ctx, dyn_time=ctx.in_time(ctx.node.args[0]) is not None)
+    return const_spec(ctx, dyn_time=ctx.in_time(ctx.node.args[0]) is not None)
 
 def install(reg) -> None:
     """Register indexing, shape arithmetic and the view-like reshapes.

@@ -6,14 +6,15 @@ order-independent by construction -- every registration declares a priority band
 """
 from __future__ import annotations
 
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 import torch.nn as nn
 
 from ..temporal import Kind, TemporalSpec
 from . import pointwise, recurrent, resample, shape, window
 from .context import NodeCtx
-from .helpers import _const, _elementwise, _forbidden
+from .helpers import const_spec, elementwise_spec, forbidden
 from .names import _FORBIDDEN_FNS, _FORBIDDEN_METHODS, _FORBIDDEN_MODULES
 from .pointwise import _output
 from .tables import P_FORBIDDEN, P_USER, REGISTRY, Registry
@@ -24,11 +25,11 @@ _OP_MODULES = (pointwise, window, resample, recurrent, shape)
 def _install_forbidden(reg: Registry) -> None:
     """Explicit rejections. They sit above the builtins so they win for the same target."""
     for f, why in _FORBIDDEN_FNS.items():
-        reg.function(f, _forbidden(why), priority=P_FORBIDDEN)
+        reg.function(f, forbidden(why), priority=P_FORBIDDEN)
     for m, why in _FORBIDDEN_METHODS.items():
-        reg.method(m, _forbidden(why), priority=P_FORBIDDEN)
+        reg.method(m, forbidden(why), priority=P_FORBIDDEN)
     for t, why in _FORBIDDEN_MODULES.items():
-        reg.module(t, _forbidden(why), priority=P_FORBIDDEN)
+        reg.module(t, forbidden(why), priority=P_FORBIDDEN)
 
 
 def install_builtins(reg: Registry = REGISTRY) -> Registry:
@@ -47,19 +48,69 @@ install_builtins()
 # --------------------------------------------------------------------------------------
 
 
-def register_pointwise(target) -> None:
-    """Escape hatch: declare a function / method name / module type as pointwise along time."""
-    register_handler(target, _elementwise)
+def _register(reg: Registry, target, handler: Callable, priority: int) -> None:
+    """File `target` under the table its type calls for.
 
-
-def register_handler(target, handler: Callable) -> None:
-    """Bind `handler(ctx) -> TemporalSpec` to a function, a method name or a module type."""
+    A tuple of nn.Module subclasses is a module entry, not a function one: MODULE_TABLE
+    stores tuples itself (the unary-activation sweep is one), so `(A, B)` must not fall
+    through to the function table, where it could never match.
+    """
     if isinstance(target, str):
-        REGISTRY.method(target, handler, priority=P_USER)
-    elif isinstance(target, type) and issubclass(target, nn.Module):
-        REGISTRY.module(target, handler, priority=P_USER)
+        reg.method(target, handler, priority=priority)
+    elif _is_module_target(target):
+        reg.module(target, handler, priority=priority)
     else:
-        REGISTRY.function(target, handler, priority=P_USER)
+        reg.function(target, handler, priority=priority)
+
+
+def _is_module_target(target) -> bool:
+    ts = target if isinstance(target, tuple) else (target,)
+    return bool(ts) and all(isinstance(t, type) and issubclass(t, nn.Module) for t in ts)
+
+
+def register_pointwise(target, *, priority: int = P_USER):
+    """Declare a function / method name / module type pointwise along time.
+
+    Accepts a tuple of module types too. Returns `target`, so it also works as a decorator:
+
+        @register_pointwise
+        class Swish(nn.Module): ...
+    """
+    _register(REGISTRY, target, elementwise_spec, priority)
+    return target
+
+
+def register_handler(target, handler: Callable, *, priority: int = P_USER) -> None:
+    """Bind `handler(ctx) -> TemporalSpec` to a function, a method name or a module type."""
+    _register(REGISTRY, target, handler, priority)
+
+
+def handler_for(target, *, priority: int = P_USER):
+    """Decorator form of register_handler.
+
+        @handler_for(CausalAvgPool1d)
+        def causal_avg_spec(ctx): ...
+    """
+    def deco(handler: Callable) -> Callable:
+        _register(REGISTRY, target, handler, priority)
+        return handler
+    return deco
+
+
+@contextmanager
+def scoped(reg: Registry = None) -> Iterator[Registry]:
+    """Undo every registration made inside the block, handlers and compute recipes alike.
+
+    Registration is otherwise global and permanent, which makes a test that registers an op
+    change every later test in the session. Restores on the way out even if the body raises.
+    Not thread-safe -- neither is registering without it.
+    """
+    reg = REGISTRY if reg is None else reg
+    snap = reg.snapshot()
+    try:
+        yield reg
+    finally:
+        reg.restore(snap)
 
 
 def _lookup_module(m: nn.Module) -> Optional[Callable]:
@@ -77,10 +128,10 @@ def extract(ctx: NodeCtx, reg: Registry = None) -> TemporalSpec:
     if n.op == "placeholder":
         t = ctx.runs.time_dim
         if t is None:
-            return _const(ctx)
+            return const_spec(ctx)
         return TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=t, extra={"placeholder": True})
     if n.op == "get_attr":
-        return _const(ctx)
+        return const_spec(ctx)
     if n.op == "output":
         return _output(ctx)
     if n.op == "call_module":

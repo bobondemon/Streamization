@@ -9,10 +9,14 @@ from streamization.runner import verify_equivalence
 
 
 def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
-                         n_random=2):
-    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
+                         n_random=2, gm=None):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings.
+
+    Pass `gm` when the model needs a custom tracer -- a registered leaf module would be
+    traced through by symbolic_trace and never reach its handler.
+    """
     model = model.eval()
-    gm = fx.symbolic_trace(model)
+    gm = fx.symbolic_trace(model) if gm is None else gm
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
     H = res.min_hop
     L = x.shape[time_dim if time_dim >= 0 else x.dim() + time_dim]
