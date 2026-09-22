@@ -12,14 +12,14 @@ from typing import Callable, Iterator, Optional
 import torch.nn as nn
 
 from ..temporal import Kind, TemporalSpec
-from . import pointwise, recurrent, resample, shape, window
+from . import pointwise, recipes, recurrent, resample, shape, window
 from .context import NodeCtx
 from .helpers import const_spec, elementwise_spec, forbidden
 from .names import _FORBIDDEN_FNS, _FORBIDDEN_METHODS, _FORBIDDEN_MODULES
 from .pointwise import _output
 from .tables import P_FORBIDDEN, P_USER, REGISTRY, Registry
 
-_OP_MODULES = (pointwise, window, resample, recurrent, shape)
+_OP_MODULES = (pointwise, window, resample, recurrent, shape, recipes)
 
 
 def _install_forbidden(reg: Registry) -> None:

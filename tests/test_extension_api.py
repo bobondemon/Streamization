@@ -166,8 +166,7 @@ def causal_avg_spec(pl_override=None):
         k = ctx.module.k
         pl = k - 1 if pl_override is None else pl_override
         #                      t, k, s, d, pl, pr, pad_value, ki, compute
-        return window_spec(ctx, t, k, 1, 1, pl, 0, 0.0, 0,
-                           {"type": "pool_module", "kind": "avg", "nd": 1, "target": ctx.node.target})
+        return window_spec(ctx, t, k, 1, 1, pl, 0, 0.0, 0, {"type": "causal_avg", "k": k})
     return h
 
 
@@ -181,31 +180,18 @@ class _Model(nn.Module):
         return torch.relu(self.avg(self.conv(x)))
 
 
-def test_register_handler_window_op_end_to_end(streams_equal):
-    """A user-registered WINDOW op, streamed and checked against offline."""
-    torch.manual_seed(0)
-    model = _Model().eval()
-    gm = trace_with_leaves(model, CausalAvgPool1d)
+def test_register_handler_window_op_spec():
+    """register_handler had no coverage at all. The end-to-end streaming of a custom op,
+    with its own compute recipe, lives in test_compute_registry.py."""
+    gm = trace_with_leaves(_Model().eval(), CausalAvgPool1d)
     x = torch.randn(1, 2, 32)
     with pytest.raises(UnsupportedOpError, match="unknown module type CausalAvgPool1d"):
         classify_graph(gm, x)
     with scoped():
-        # the module exposes only `k`; the pool_module recipe reads kernel_size/stride/padding
-        CausalAvgPool1d.kernel_size = property(lambda s: s.k)
-        CausalAvgPool1d.stride = property(lambda s: 1)
-        CausalAvgPool1d.padding = property(lambda s: 0)
-        try:
-            register_handler(CausalAvgPool1d, causal_avg_spec())
-            infos = classify_graph(gm, x)
-            s = infos["avg"].spec
-            assert (s.kind, s.k_eff, s.s, s.pl, s.pr) == (Kind.WINDOW, 4, 1, 3, 0)
-            res, worst = streams_equal(model, x, hops=(1, 3, 8, 32), gm=gm)
-            assert worst < 1e-5
-            fifo = [st for st in res.state_specs if st.owner == "avg"][0]
-            assert fifo.role == "fifo" and fifo.init_frames == 3
-        finally:
-            for n in ("kernel_size", "stride", "padding"):
-                delattr(CausalAvgPool1d, n)
+        register_handler(CausalAvgPool1d, causal_avg_spec())
+        s = classify_graph(gm, x)["avg"].spec
+        assert (s.kind, s.k_eff, s.s, s.pl, s.pr) == (Kind.WINDOW, 4, 1, 3, 0)
+        assert s.compute["type"] == "causal_avg"
 
 
 def test_handler_with_wrong_padding_is_caught_by_the_length_probe():

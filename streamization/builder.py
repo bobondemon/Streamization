@@ -18,7 +18,7 @@ from torch.fx import Graph, GraphModule, Node
 from torch.fx.node import map_arg
 
 from .analysis import Analysis, _convt_consts
-from .wrappers import (AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time)
+from .registry.emit import EmitCtx, lookup_compute
 from .errors import UnsupportedOpError
 from .temporal import Kind, NodeInfo, StateSpec, TemporalSpec
 
@@ -269,52 +269,12 @@ class _Builder:
         self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
 
     def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
-        c = spec.compute
-        typ = c["type"]
-        ki = spec.kernel_index
-        if typ == "conv_module":
-            m = self.gm.get_submodule(c["target"])
-            name = self.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ki))
-            return self.g.call_module(name, (pb,))
-        if typ == "pool_module":
-            m = self.gm.get_submodule(c["target"])
-            w = StreamPool(c["kind"], c["nd"], ki, m.kernel_size, m.stride, m.padding, getattr(m, "dilation", 1),
-                            getattr(m, "count_include_pad", True), getattr(m, "divisor_override", None))
-            name = self.new_module(f"{c['target']}__stream", w)
-            return self.g.call_module(name, (pb,))
-        if typ == "conv_fn":
-            b = c["bound"]
-            nd = c["nd"]
-            pad = b["padding"]
-            if isinstance(pad, str):
-                if pad == "same" and nd == 2:
-                    raise UnsupportedOpError(n.name, "functional conv2d with padding='same' is not supported; use nn.Conv2d")
-                pad = 0
-            args = (pb, self.lookup(b["weight"]), self.lookup(b["bias"]) if isinstance(b["bias"], Node) else b["bias"],
-                    b["stride"], zero_time(pad, nd, ki), b["dilation"], b["groups"])
-            return self.g.call_function(n.target, args)
-        if typ == "pool_fn":
-            b = c["bound"]
-            nd = c["nd"]
-            if c["kind"] == "max":
-                w = StreamPool("max", nd, ki, b["kernel_size"], b["stride"], b["padding"], b["dilation"])
-            else:
-                w = StreamPool("avg", nd, ki, b["kernel_size"], b["stride"], b["padding"], 1, b["count_include_pad"], b["divisor_override"])
-            name = self.new_module(f"{n.name}__stream", w)
-            return self.g.call_module(name, (pb,))
-        if typ == "pad":
-            pad = list(c["pad"])
-            e = c["e"]
-            if 2 * e + 1 < len(pad):
-                pad[2 * e] = 0
-                pad[2 * e + 1] = 0
-            if not any(pad):
-                return pb
-            kw = {"mode": c["mode"]}
-            if c["value"] is not None:
-                kw["value"] = c["value"]
-            return self.g.call_function(F.pad, (pb, tuple(pad)), kw)
-        raise UnsupportedOpError(n.name, f"unknown window compute {typ}")
+        """Hand the buffered, padded input to the op's registered recipe."""
+        recipe = lookup_compute(Kind.WINDOW, spec, n)
+        return recipe(self._emit_ctx(n, spec, pb))
+
+    def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> EmitCtx:
+        return EmitCtx(self, n, spec, x, src)
 
     def _time_src(self, n: Node, t: int) -> Node:
         for a in n.all_input_nodes:
@@ -368,25 +328,10 @@ class _Builder:
         x = self.lookup(src)
         rank = len(self.infos[src.name].shape)
         tau, D, h = _convt_consts(spec)
-        c = spec.compute
-        nd = c["nd"]
-        ki = spec.kernel_index
         states = {st.role: st for st in info.states}
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
-        if c["type"] == "convt_module":
-            m = self.gm.get_submodule(c["target"])
-            name = self.new_module(f"{c['target']}__stream", StreamConvT(m, nd, ki))
-            full = self.g.call_module(name, (x1,))
-            bias_mod = AddBias(nd, m)
-            bias_args = ()
-        else:
-            b = c["bound"]
-            w = FnConvT(nd, ki, b["stride"], b["padding"], b["output_padding"], b["groups"], b["dilation"])
-            name = self.new_module(f"{n.name}__stream", w)
-            full = self.g.call_module(name, (x1, self.lookup(b["weight"])))
-            bias_mod = AddBias(nd, None)
-            bias_args = (self.lookup(b["bias"]),) if isinstance(b["bias"], Node) else ()
+        full, bias_mod, bias_args = lookup_compute(Kind.CONVT, spec, n)(self._emit_ctx(n, spec, x1, src))
         Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
         full = self.narrow(full, t, 0, Lf)
         full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -440,11 +385,7 @@ class _Builder:
         rank = len(self.infos[src.name].shape)
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
-        if spec.compute["type"] == "upsample_module":
-            self.root[n.target] = self.gm.get_submodule(n.target)
-            y = self.g.call_module(n.target, (x1,))
-        else:
-            y = self._copy_with(n, {src: x1})
+        y = lookup_compute(Kind.UPSAMPLE, spec, n)(self._emit_ctx(n, spec, x1, src))
         self.env[n] = self.narrow(y, t, 0, self.mul(nfr, spec.f))
 
     # ---- CROP --------------------------------------------------------------------------
