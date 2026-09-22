@@ -1,0 +1,171 @@
+"""Window ops: conv, pool and pad -- the Kind.WINDOW family."""
+from __future__ import annotations
+
+import torch.nn as nn
+from torch.fx import Node
+
+from ..temporal import NEG_INF, Kind, TemporalSpec
+from .context import NodeCtx
+from .helpers import _bind, _const, _ntuple, _single_time_input, _spatial_index, _tensor_rank
+
+
+def _window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, compute) -> TemporalSpec:
+    spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
+                        pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, compute=compute)
+    spec.extra["k"] = k
+    spec.extra["d"] = d
+    return spec
+
+
+def _conv_module(nd: int):
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        m = ctx.module
+        rank = _tensor_rank(ctx.in_shape(a))
+        ki = _spatial_index(ctx, t, rank, nd)
+        if m.padding_mode != "zeros":
+            raise ctx.err(f"padding_mode='{m.padding_mode}' not supported (only zeros)")
+        k = m.kernel_size[ki]
+        s = m.stride[ki]
+        d = m.dilation[ki]
+        if isinstance(m.padding, str):
+            if m.padding == "valid":
+                pl = pr = 0
+            else:  # same
+                if s != 1:
+                    raise ctx.err("padding='same' with stride != 1")
+                total = d * (k - 1)
+                pl, pr = total // 2, total - total // 2
+        else:
+            pl = pr = m.padding[ki]
+        return _window_spec(ctx, t, k, s, d, pl, pr, 0.0, ki,
+                            {"type": "conv_module", "nd": nd, "target": ctx.node.target})
+    return h
+
+
+_CONV_FN_NAMES = ["input", "weight", "bias", "stride", "padding", "dilation", "groups"]
+
+
+def _conv_fn(nd: int):
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        b = _bind(ctx, _CONV_FN_NAMES, {"bias": None, "stride": 1, "padding": 0, "dilation": 1, "groups": 1})
+        if b["input"] is not a:
+            raise ctx.err("time axis must be on the conv input, not the weight")
+        rank = _tensor_rank(ctx.in_shape(a))
+        ki = _spatial_index(ctx, t, rank, nd)
+        wshape = ctx.in_shape(b["weight"])
+        if wshape is None:
+            raise ctx.err("conv weight must be a graph node (get_attr)")
+        k = wshape[2 + ki]
+        s = _ntuple(b["stride"], nd)[ki]
+        d = _ntuple(b["dilation"], nd)[ki]
+        pad = b["padding"]
+        if isinstance(pad, str):
+            if pad == "valid":
+                pl = pr = 0
+            else:
+                if s != 1:
+                    raise ctx.err("padding='same' with stride != 1")
+                total = d * (k - 1)
+                pl, pr = total // 2, total - total // 2
+        else:
+            pl = pr = _ntuple(pad, nd)[ki]
+        return _window_spec(ctx, t, k, s, d, pl, pr, 0.0, ki,
+                            {"type": "conv_fn", "nd": nd, "bound": b})
+    return h
+
+
+def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    k = _ntuple(kernel, nd)[ki]
+    s = _ntuple(kernel if stride is None else stride, nd)[ki]
+    p = _ntuple(padding, nd)[ki]
+    d = _ntuple(dilation, nd)[ki]
+    if ceil_mode:
+        raise ctx.err("ceil_mode=True pooling is not streamable")
+    if kind == "avg" and not count_include_pad and p > 0:
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+    return k, s, p, d
+
+
+def _pool_module(kind: str, nd: int):
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        m = ctx.module
+        rank = _tensor_rank(ctx.in_shape(a))
+        ki = _spatial_index(ctx, t, rank, nd)
+        dil = getattr(m, "dilation", 1)
+        cip = getattr(m, "count_include_pad", True)
+        if getattr(m, "return_indices", False):
+            raise ctx.err("return_indices=True not supported")
+        k, s, p, d = _pool_params(ctx, kind, nd, ki, m.kernel_size, m.stride, m.padding, dil, m.ceil_mode, cip)
+        pv = NEG_INF if kind == "max" else 0.0
+        return _window_spec(ctx, t, k, s, d, p, p, pv, ki,
+                            {"type": "pool_module", "kind": kind, "nd": nd, "target": ctx.node.target})
+    return h
+
+
+_MAXPOOL_FN = ["input", "kernel_size", "stride", "padding", "dilation", "ceil_mode", "return_indices"]
+_AVGPOOL_FN = ["input", "kernel_size", "stride", "padding", "ceil_mode", "count_include_pad", "divisor_override"]
+
+
+def _pool_fn(kind: str, nd: int):
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = _single_time_input(ctx)
+        if a is None:
+            return _const(ctx)
+        rank = _tensor_rank(ctx.in_shape(a))
+        ki = _spatial_index(ctx, t, rank, nd)
+        if kind == "max":
+            b = _bind(ctx, _MAXPOOL_FN, {"stride": None, "padding": 0, "dilation": 1, "ceil_mode": False, "return_indices": False})
+            if b["return_indices"]:
+                raise ctx.err("return_indices=True not supported")
+            k, s, p, d = _pool_params(ctx, kind, nd, ki, b["kernel_size"], b["stride"], b["padding"], b["dilation"], b["ceil_mode"], True)
+        else:
+            b = _bind(ctx, _AVGPOOL_FN, {"stride": None, "padding": 0, "ceil_mode": False, "count_include_pad": True, "divisor_override": None})
+            k, s, p, d = _pool_params(ctx, kind, nd, ki, b["kernel_size"], b["stride"], b["padding"], 1, b["ceil_mode"], b["count_include_pad"])
+        pv = NEG_INF if kind == "max" else 0.0
+        return _window_spec(ctx, t, k, s, d, p, p, pv, ki,
+                            {"type": "pool_fn", "kind": kind, "nd": nd, "bound": b})
+    return h
+
+
+def _pad_spec(ctx, a, t, pad: tuple, mode: str, value) -> TemporalSpec:
+    rank = _tensor_rank(ctx.in_shape(a))
+    e = rank - 1 - t                       # distance of the time axis from the last dim
+    pl = pr = 0
+    if 2 * e + 1 < len(pad):
+        pl, pr = pad[2 * e], pad[2 * e + 1]
+    if isinstance(pl, Node) or isinstance(pr, Node):
+        raise ctx.err("dynamic padding amounts are not supported")
+    if (pl or pr) and mode != "constant":
+        raise ctx.err(f"pad mode '{mode}' along the time axis is not streamable")
+    if pl < 0 or pr < 0:
+        raise ctx.err("negative (cropping) pad along the time axis is not supported; slice instead")
+    spec = _window_spec(ctx, t, 1, 1, 1, pl, pr, 0.0 if value is None else float(value), None,
+                        {"type": "pad", "pad": tuple(pad), "e": e, "mode": mode, "value": value})
+    return spec
+
+
+def _pad_fn(ctx: NodeCtx) -> TemporalSpec:
+    a, t = _single_time_input(ctx)
+    if a is None:
+        return _const(ctx)
+    b = _bind(ctx, ["input", "pad", "mode", "value"], {"mode": "constant", "value": None})
+    return _pad_spec(ctx, a, t, tuple(b["pad"]), b["mode"], b["value"])
+
+
+def _pad_module(ctx: NodeCtx) -> TemporalSpec:
+    a, t = _single_time_input(ctx)
+    if a is None:
+        return _const(ctx)
+    m = ctx.module
+    mode = "constant" if isinstance(m, (nn.ConstantPad1d, nn.ConstantPad2d, nn.ConstantPad3d)) else "non-constant"
+    value = getattr(m, "value", 0.0)
+    return _pad_spec(ctx, a, t, tuple(m.padding), mode, value)
