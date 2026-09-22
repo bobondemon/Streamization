@@ -33,3 +33,26 @@ def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, at
 @pytest.fixture
 def streams_equal():
     return assert_streams_equal
+
+
+def _registry_digest():
+    """A cheap identity of the three dispatch tables, for the leak guard below."""
+    from streamization import registry as R
+    reg = getattr(R, "REGISTRY", None)
+    if reg is None:
+        fn, me, mod = R.FUNCTION_TABLE, R.METHOD_TABLE, R.MODULE_TABLE
+    else:
+        fn, me, mod = reg.function_table(), reg.method_table(), reg.module_table()
+    return (len(fn), len(me), tuple((str(t), id(h)) for t, h in mod))
+
+
+@pytest.fixture(autouse=True)
+def _registry_clean():
+    """Fail the test that leaks a registration instead of the unrelated one that trips over it.
+
+    register_pointwise / register_handler mutate global tables; without this, a test that
+    forgets to undo its registration silently changes every later test in the session.
+    """
+    before = _registry_digest()
+    yield
+    assert _registry_digest() == before, "test leaked a registry registration; undo it"

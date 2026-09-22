@@ -1,0 +1,1602 @@
+{
+ "functions": {
+  "builtins.getattr": "getattr",
+  "operator.abs": "elementwise",
+  "operator.add": "intarith",
+  "operator.and_": "elementwise",
+  "operator.eq": "elementwise",
+  "operator.floordiv": "intarith",
+  "operator.ge": "elementwise",
+  "operator.getitem": "getitem",
+  "operator.gt": "elementwise",
+  "operator.invert": "elementwise",
+  "operator.le": "elementwise",
+  "operator.lt": "elementwise",
+  "operator.matmul": "matmul",
+  "operator.mod": "intarith",
+  "operator.mul": "intarith",
+  "operator.ne": "elementwise",
+  "operator.neg": "intarith",
+  "operator.or_": "elementwise",
+  "operator.pow": "intarith",
+  "operator.sub": "intarith",
+  "operator.truediv": "intarith",
+  "operator.xor": "elementwise",
+  "torch.abs": "elementwise",
+  "torch.adaptive_avg_pool1d|torch.nn.functional.adaptive_avg_pool1d": "forbidden(reason='adaptive pooling is not streamable')",
+  "torch.add": "elementwise",
+  "torch.addcmul": "elementwise",
+  "torch.all": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.amax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.amin": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.any": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.arange": "forbidden(reason='arange over a dynamic length')",
+  "torch.argmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.argmin": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.atan2": "elementwise",
+  "torch.avg_pool1d|torch.nn.functional.avg_pool1d": "poolfn(kind='avg', nd=1)",
+  "torch.bmm": "forbidden(reason='bmm mixes batch/time; use matmul with time as a batch dim')",
+  "torch.cat": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=True)",
+  "torch.ceil": "elementwise",
+  "torch.chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.clamp": "elementwise",
+  "torch.clip": "elementwise",
+  "torch.clone": "elementwise",
+  "torch.complex": "elementwise",
+  "torch.concat": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=True)",
+  "torch.conj": "layout",
+  "torch.contiguous_format|torch.legacy_contiguous_format": "layout",
+  "torch.conv1d|torch.nn.functional.conv1d": "convfn(nd=1)",
+  "torch.conv2d|torch.nn.functional.conv2d": "convfn(nd=2)",
+  "torch.conv_transpose1d|torch.nn.functional.conv_transpose1d": "convtfn(nd=1)",
+  "torch.conv_transpose2d|torch.nn.functional.conv_transpose2d": "convtfn(nd=2)",
+  "torch.cos": "elementwise",
+  "torch.cumprod": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.cumsum": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.detach": "elementwise",
+  "torch.diff": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "torch.div": "elementwise",
+  "torch.dropout": "elementwise",
+  "torch.einsum": "forbidden(reason='einsum is not supported in v1')",
+  "torch.eq": "elementwise",
+  "torch.erf": "elementwise",
+  "torch.exp": "elementwise",
+  "torch.fft.fft": "forbidden(reason='fft over time is not streamable')",
+  "torch.flatten": "layout",
+  "torch.flip": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.floor": "elementwise",
+  "torch.fmod": "elementwise",
+  "torch.gather": "forbidden(reason='gather/scatter are not supported')",
+  "torch.ge": "elementwise",
+  "torch.gt": "elementwise",
+  "torch.hypot": "elementwise",
+  "torch.imag": "layout",
+  "torch.index_select": "forbidden(reason='index_select is not supported')",
+  "torch.isnan": "elementwise",
+  "torch.istft": "forbidden(reason='istft is not streamable')",
+  "torch.le": "elementwise",
+  "torch.lerp": "elementwise",
+  "torch.log": "elementwise",
+  "torch.log1p": "elementwise",
+  "torch.log_softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.logical_and": "elementwise",
+  "torch.logical_not": "elementwise",
+  "torch.logical_or": "elementwise",
+  "torch.logsumexp": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.lt": "elementwise",
+  "torch.matmul": "matmul",
+  "torch.max": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.maximum": "elementwise",
+  "torch.mean": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.median": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.min": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.minimum": "elementwise",
+  "torch.moveaxis": "layout",
+  "torch.movedim": "layout",
+  "torch.mul": "elementwise",
+  "torch.nan_to_num": "elementwise",
+  "torch.ne": "elementwise",
+  "torch.neg": "elementwise",
+  "torch.nn.functional._threshold|torch.nn.functional.threshold": "elementwise",
+  "torch.nn.functional.adaptive_avg_pool2d": "forbidden(reason='adaptive pooling is not streamable')",
+  "torch.nn.functional.adaptive_max_pool1d": "forbidden(reason='adaptive pooling is not streamable')",
+  "torch.nn.functional.adaptive_max_pool2d": "forbidden(reason='adaptive pooling is not streamable')",
+  "torch.nn.functional.avg_pool2d": "poolfn(kind='avg', nd=2)",
+  "torch.nn.functional.batch_norm": "elementwise",
+  "torch.nn.functional.celu": "elementwise",
+  "torch.nn.functional.dropout": "elementwise",
+  "torch.nn.functional.elu": "elementwise",
+  "torch.nn.functional.fold": "forbidden(reason='fold/unfold are not supported')",
+  "torch.nn.functional.gelu": "elementwise",
+  "torch.nn.functional.glu": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.nn.functional.group_norm": "forbidden(reason='GroupNorm normalises over time')",
+  "torch.nn.functional.gumbel_softmax": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "torch.nn.functional.hardsigmoid": "elementwise",
+  "torch.nn.functional.hardswish": "elementwise",
+  "torch.nn.functional.hardtanh": "elementwise",
+  "torch.nn.functional.instance_norm": "forbidden(reason='InstanceNorm normalises over time')",
+  "torch.nn.functional.interpolate": "interpolatefn",
+  "torch.nn.functional.layer_norm": "layernormfn",
+  "torch.nn.functional.leaky_relu": "elementwise",
+  "torch.nn.functional.linear": "linear",
+  "torch.nn.functional.log_softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.nn.functional.logsigmoid": "elementwise",
+  "torch.nn.functional.max_pool1d": "poolfn(kind='max', nd=1)",
+  "torch.nn.functional.max_pool2d": "poolfn(kind='max', nd=2)",
+  "torch.nn.functional.mish": "elementwise",
+  "torch.nn.functional.multi_head_attention_forward": "forbidden(reason='attention over the time axis is not streamable')",
+  "torch.nn.functional.normalize": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "torch.nn.functional.pad": "padfn",
+  "torch.nn.functional.prelu|torch.prelu": "elementwise",
+  "torch.nn.functional.relu": "elementwise",
+  "torch.nn.functional.relu6": "elementwise",
+  "torch.nn.functional.relu_|torch.relu_": "elementwise",
+  "torch.nn.functional.scaled_dot_product_attention": "forbidden(reason='attention over the time axis is not streamable')",
+  "torch.nn.functional.selu": "elementwise",
+  "torch.nn.functional.sigmoid": "elementwise",
+  "torch.nn.functional.silu": "elementwise",
+  "torch.nn.functional.softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.nn.functional.softmin": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.nn.functional.softplus": "elementwise",
+  "torch.nn.functional.tanh": "elementwise",
+  "torch.nn.functional.unfold": "forbidden(reason='fold/unfold are not supported')",
+  "torch.nn.functional.upsample": "interpolatefn",
+  "torch.norm": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "torch.permute": "layout",
+  "torch.polar": "elementwise",
+  "torch.pow": "elementwise",
+  "torch.prod": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.real": "layout",
+  "torch.relu": "elementwise",
+  "torch.remainder": "elementwise",
+  "torch.reshape": "view",
+  "torch.roll": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "torch.round": "elementwise",
+  "torch.rsqrt": "elementwise",
+  "torch.rsub": "elementwise",
+  "torch.sigmoid": "elementwise",
+  "torch.sigmoid_": "elementwise",
+  "torch.sign": "elementwise",
+  "torch.sin": "elementwise",
+  "torch.softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.sort": "forbidden(reason='sort is not supported')",
+  "torch.split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.sqrt": "elementwise",
+  "torch.square": "elementwise",
+  "torch.squeeze": "layout",
+  "torch.stack": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=True)",
+  "torch.std": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.std_mean": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.stft": "forbidden(reason='stft over time is not streamable')",
+  "torch.sub": "elementwise",
+  "torch.sum": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.swapaxes": "layout",
+  "torch.swapdims": "layout",
+  "torch.t": "layout",
+  "torch.tanh": "elementwise",
+  "torch.tanh_": "elementwise",
+  "torch.threshold": "elementwise",
+  "torch.topk": "forbidden(reason='topk is not supported')",
+  "torch.transpose": "layout",
+  "torch.true_divide": "elementwise",
+  "torch.unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.unsqueeze": "layout",
+  "torch.var": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.var_mean": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "torch.view_as_complex": "layout",
+  "torch.view_as_real": "layout",
+  "torch.where": "elementwise"
+ },
+ "handlers": {
+  "<lambda>": [
+   "<lambda>",
+   [],
+   []
+  ],
+  "batchnorm": [
+   "batchnorm",
+   [],
+   [
+    "BatchNorm in training mode uses batch statistics over time; call .eval()"
+   ]
+  ],
+  "convfn(nd=1)": [
+   "convfn.<locals>.h",
+   [
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "conv weight must be a graph node (get_attr)",
+    "conv_fn",
+    "dilation",
+    "input",
+    "padding",
+    "padding='same' with stride != 1",
+    "stride",
+    "time axis must be on the conv input, not the weight",
+    "valid",
+    "weight"
+   ]
+  ],
+  "convfn(nd=2)": [
+   "convfn.<locals>.h",
+   [
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "conv weight must be a graph node (get_attr)",
+    "conv_fn",
+    "dilation",
+    "input",
+    "padding",
+    "padding='same' with stride != 1",
+    "stride",
+    "time axis must be on the conv input, not the weight",
+    "valid",
+    "weight"
+   ]
+  ],
+  "convmodule(nd=1)": [
+   "convmodule.<locals>.h",
+   [
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "' not supported (only zeros)",
+    "conv_module",
+    "padding='same' with stride != 1",
+    "padding_mode='",
+    "valid",
+    "zeros"
+   ]
+  ],
+  "convmodule(nd=2)": [
+   "convmodule.<locals>.h",
+   [
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "' not supported (only zeros)",
+    "conv_module",
+    "padding='same' with stride != 1",
+    "padding_mode='",
+    "valid",
+    "zeros"
+   ]
+  ],
+  "convtfn(nd=1)": [
+   "convtfn.<locals>.h",
+   [
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "convt_fn",
+    "dilation",
+    "output_padding",
+    "padding",
+    "stride",
+    "weight"
+   ]
+  ],
+  "convtfn(nd=2)": [
+   "convtfn.<locals>.h",
+   [
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "convt_fn",
+    "dilation",
+    "output_padding",
+    "padding",
+    "stride",
+    "weight"
+   ]
+  ],
+  "convtmodule(nd=1)": [
+   "convtmodule.<locals>.h",
+   [
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "ConvTranspose with explicit output_size is not supported",
+    "convt_module",
+    "output_size"
+   ]
+  ],
+  "convtmodule(nd=2)": [
+   "convtmodule.<locals>.h",
+   [
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "ConvTranspose with explicit output_size is not supported",
+    "convt_module",
+    "output_size"
+   ]
+  ],
+  "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)": [
+   "dimop.<locals>.h",
+   [
+    [
+     "allownone",
+     false
+    ],
+    [
+     "dimname",
+     "dim"
+    ],
+    [
+     "dimpos",
+     1
+    ],
+    [
+     "iscat",
+     false
+    ]
+   ],
+   [
+    "_dim_op.<locals>.h.<locals>.<listcomp>",
+    "dynamic dim argument",
+    "operates along the time axis (not streamable)",
+    "reduction over all dims (including time) is not streamable",
+    "tensors"
+   ]
+  ],
+  "dimop(allownone=False, dimname='dim', dimpos=1, iscat=True)": [
+   "dimop.<locals>.h",
+   [
+    [
+     "allownone",
+     false
+    ],
+    [
+     "dimname",
+     "dim"
+    ],
+    [
+     "dimpos",
+     1
+    ],
+    [
+     "iscat",
+     true
+    ]
+   ],
+   [
+    "_dim_op.<locals>.h.<locals>.<listcomp>",
+    "dynamic dim argument",
+    "operates along the time axis (not streamable)",
+    "reduction over all dims (including time) is not streamable",
+    "tensors"
+   ]
+  ],
+  "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)": [
+   "dimop.<locals>.h",
+   [
+    [
+     "allownone",
+     false
+    ],
+    [
+     "dimname",
+     "dim"
+    ],
+    [
+     "dimpos",
+     2
+    ],
+    [
+     "iscat",
+     false
+    ]
+   ],
+   [
+    "_dim_op.<locals>.h.<locals>.<listcomp>",
+    "dynamic dim argument",
+    "operates along the time axis (not streamable)",
+    "reduction over all dims (including time) is not streamable",
+    "tensors"
+   ]
+  ],
+  "elementwise": [
+   "elementwise",
+   [],
+   [
+    "' has no time axis but varies along it (size ",
+    "' time axis misaligned with output",
+    ")",
+    "Pointwise op over any number of (broadcasting) tensor inputs.",
+    "_elementwise.<locals>.<listcomp>",
+    "_elementwise.<locals>.<setcomp>",
+    "input '",
+    "time axis lost in elementwise op",
+    "time_inputs"
+   ]
+  ],
+  "flattenmodule": [
+   "flattenmodule",
+   [],
+   []
+  ],
+  "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "*Cell modules: use nn.LSTM/GRU/RNN"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='Bilinear not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "Bilinear not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='ChannelShuffle not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "ChannelShuffle not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='Embedding not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "Embedding not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='GroupNorm normalises over time')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "GroupNorm normalises over time"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='InstanceNorm normalises over time')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "InstanceNorm normalises over time"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='LocalResponseNorm not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "LocalResponseNorm not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='PixelShuffle not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "PixelShuffle not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='adaptive pooling is not streamable')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "adaptive pooling is not streamable"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='arange over a dynamic length')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "arange over a dynamic length"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='attention over the time axis is not streamable')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "attention over the time axis is not streamable"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='bmm mixes batch/time; use matmul with time as a batch dim')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "bmm mixes batch/time; use matmul with time as a batch dim"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='circular pad')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "circular pad"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='einsum is not supported in v1')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "einsum is not supported in v1"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='fft over time is not streamable')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "fft over time is not streamable"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='fold is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "fold is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='fold/unfold are not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "fold/unfold are not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='gather is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "gather is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='gather/scatter are not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "gather/scatter are not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='index_select is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "index_select is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='istft is not streamable')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "istft is not streamable"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='item() is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "item() is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='numpy() is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "numpy() is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='reflection pad')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "reflection pad"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='repeat is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "repeat is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='repeat_interleave is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "repeat_interleave is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='replication pad')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "replication pad"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='sort is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "sort is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='split/chunk/unbind are not supported in v1')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "split/chunk/unbind are not supported in v1"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='stft over time is not streamable')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "stft over time is not streamable"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='tile is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "tile is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='tolist() is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "tolist() is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='topk is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "topk is not supported"
+    ]
+   ],
+   []
+  ],
+  "forbidden(reason='unfold is not supported')": [
+   "forbidden.<locals>.h",
+   [
+    [
+     "reason",
+     "unfold is not supported"
+    ]
+   ],
+   []
+  ],
+  "getattr": [
+   "getattr",
+   [],
+   [
+    "' is not supported",
+    "getattr '",
+    "shape"
+   ]
+  ],
+  "getitem": [
+   "getitem",
+   [],
+   [
+    "_getitem.<locals>.<genexpr>",
+    "boolean indexing is not supported",
+    "dyn_time",
+    "final_state",
+    "final_state_outputs",
+    "integer indexing on the time axis removes it",
+    "only integer getitem on tuple outputs",
+    "outputs",
+    "rank",
+    "rest_index",
+    "shape_of",
+    "slicing the time axis with a dynamic (data-dependent) bound is not streamable",
+    "slicing the time axis with both start and stop is not supported",
+    "strided slicing on the time axis is not supported",
+    "tensor-valued indexing is not supported",
+    "time axis lost in getitem",
+    "unsupported index on the time axis",
+    "x[..., -c:] (suffix of the time axis) is not streamable",
+    "x[..., :c] (fixed-length prefix of the time axis) is not streamable"
+   ]
+  ],
+  "glumodule": [
+   "glumodule",
+   [],
+   [
+    "GLU splits along the time axis"
+   ]
+  ],
+  "intarith": [
+   "intarith",
+   [],
+   [
+    "_int_arith.<locals>.<genexpr>",
+    "operator.* on python ints (shape arithmetic) or on tensors (elementwise)."
+   ]
+  ],
+  "interpolatefn": [
+   "interpolatefn",
+   [],
+   [
+    "align_corners",
+    "interpolate_fn",
+    "mode",
+    "nearest",
+    "scale_factor",
+    "size"
+   ]
+  ],
+  "layernormfn": [
+   "layernormfn",
+   [],
+   [
+    "layer_norm normalises over the time axis",
+    "normalized_shape"
+   ]
+  ],
+  "layernormmodule": [
+   "layernormmodule",
+   [],
+   [
+    "LayerNorm normalises over the time axis"
+   ]
+  ],
+  "layout": [
+   "layout",
+   [],
+   [
+    "time axis lost / merged by layout op"
+   ]
+  ],
+  "linear": [
+   "linear",
+   [],
+   [
+    "Linear applied along the time axis"
+   ]
+  ],
+  "matmul": [
+   "matmul",
+   [],
+   [
+    "_matmul.<locals>.<listcomp>",
+    "matmul contracts over the time axis",
+    "matmul mixes the time axis of both operands",
+    "time axis lost in matmul",
+    "time_inputs"
+   ]
+  ],
+  "padfn": [
+   "padfn",
+   [],
+   [
+    "constant",
+    "mode",
+    "pad",
+    "value"
+   ]
+  ],
+  "padmodule": [
+   "padmodule",
+   [],
+   [
+    "constant",
+    "non-constant",
+    "value"
+   ]
+  ],
+  "poolfn(kind='avg', nd=1)": [
+   "poolfn.<locals>.h",
+   [
+    [
+     "kind",
+     "avg"
+    ],
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "ceil_mode",
+    "count_include_pad",
+    "dilation",
+    "kernel_size",
+    "max",
+    "padding",
+    "pool_fn",
+    "return_indices",
+    "return_indices=True not supported",
+    "stride"
+   ]
+  ],
+  "poolfn(kind='avg', nd=2)": [
+   "poolfn.<locals>.h",
+   [
+    [
+     "kind",
+     "avg"
+    ],
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "ceil_mode",
+    "count_include_pad",
+    "dilation",
+    "kernel_size",
+    "max",
+    "padding",
+    "pool_fn",
+    "return_indices",
+    "return_indices=True not supported",
+    "stride"
+   ]
+  ],
+  "poolfn(kind='max', nd=1)": [
+   "poolfn.<locals>.h",
+   [
+    [
+     "kind",
+     "max"
+    ],
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "ceil_mode",
+    "count_include_pad",
+    "dilation",
+    "kernel_size",
+    "max",
+    "padding",
+    "pool_fn",
+    "return_indices",
+    "return_indices=True not supported",
+    "stride"
+   ]
+  ],
+  "poolfn(kind='max', nd=2)": [
+   "poolfn.<locals>.h",
+   [
+    [
+     "kind",
+     "max"
+    ],
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "ceil_mode",
+    "count_include_pad",
+    "dilation",
+    "kernel_size",
+    "max",
+    "padding",
+    "pool_fn",
+    "return_indices",
+    "return_indices=True not supported",
+    "stride"
+   ]
+  ],
+  "poolmodule(kind='avg', nd=1)": [
+   "poolmodule.<locals>.h",
+   [
+    [
+     "kind",
+     "avg"
+    ],
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "count_include_pad",
+    "dilation",
+    "max",
+    "pool_module",
+    "return_indices",
+    "return_indices=True not supported"
+   ]
+  ],
+  "poolmodule(kind='avg', nd=2)": [
+   "poolmodule.<locals>.h",
+   [
+    [
+     "kind",
+     "avg"
+    ],
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "count_include_pad",
+    "dilation",
+    "max",
+    "pool_module",
+    "return_indices",
+    "return_indices=True not supported"
+   ]
+  ],
+  "poolmodule(kind='max', nd=1)": [
+   "poolmodule.<locals>.h",
+   [
+    [
+     "kind",
+     "max"
+    ],
+    [
+     "nd",
+     1
+    ]
+   ],
+   [
+    "count_include_pad",
+    "dilation",
+    "max",
+    "pool_module",
+    "return_indices",
+    "return_indices=True not supported"
+   ]
+  ],
+  "poolmodule(kind='max', nd=2)": [
+   "poolmodule.<locals>.h",
+   [
+    [
+     "kind",
+     "max"
+    ],
+    [
+     "nd",
+     2
+    ]
+   ],
+   [
+    "count_include_pad",
+    "dilation",
+    "max",
+    "pool_module",
+    "return_indices",
+    "return_indices=True not supported"
+   ]
+  ],
+  "rnnmodule": [
+   "rnnmodule",
+   [],
+   [
+    " (batch_first=",
+    "), got ",
+    "RNN expects time axis ",
+    "RNN initial state must be None or a constant attribute",
+    "bidirectional RNN is not streamable",
+    "final_state_outputs",
+    "get_attr",
+    "h0",
+    "hx",
+    "outputs",
+    "rnn"
+   ]
+  ],
+  "size": [
+   "size",
+   [],
+   [
+    "dim"
+   ]
+  ],
+  "softmaxmodule": [
+   "softmaxmodule",
+   [],
+   [
+    "softmax along the time axis"
+   ]
+  ],
+  "upsamplemodule": [
+   "upsamplemodule",
+   [],
+   [
+    "upsample_module"
+   ]
+  ],
+  "view": [
+   "view",
+   [],
+   [
+    "rewrite_time_size"
+   ]
+  ]
+ },
+ "methods": {
+  "__add__": "elementwise",
+  "__getitem__": "getitem",
+  "__matmul__": "matmul",
+  "__mul__": "elementwise",
+  "__radd__": "elementwise",
+  "__rmul__": "elementwise",
+  "__rsub__": "elementwise",
+  "__rtruediv__": "elementwise",
+  "__sub__": "elementwise",
+  "__truediv__": "elementwise",
+  "abs": "elementwise",
+  "abs_": "elementwise",
+  "add": "elementwise",
+  "add_": "elementwise",
+  "addcmul": "elementwise",
+  "all": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "amax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "amin": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "any": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "argmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "argmin": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "as_strided": "layout",
+  "atan2": "elementwise",
+  "bool": "elementwise",
+  "ceil": "elementwise",
+  "chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "clamp": "elementwise",
+  "clamp_": "elementwise",
+  "clip": "elementwise",
+  "clone": "elementwise",
+  "conj": "layout",
+  "contiguous": "elementwise",
+  "cos": "elementwise",
+  "cumprod": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "cumsum": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "detach": "elementwise",
+  "diff": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "dim": "<lambda>",
+  "div": "elementwise",
+  "div_": "elementwise",
+  "double": "elementwise",
+  "eq": "elementwise",
+  "erf": "elementwise",
+  "exp": "elementwise",
+  "exp_": "elementwise",
+  "expand": "layout",
+  "expand_as": "layout",
+  "fill_": "elementwise",
+  "flatten": "layout",
+  "flip": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "float": "elementwise",
+  "floor": "elementwise",
+  "fmod": "elementwise",
+  "gather": "forbidden(reason='gather is not supported')",
+  "ge": "elementwise",
+  "gt": "elementwise",
+  "half": "elementwise",
+  "imag": "layout",
+  "index_select": "forbidden(reason='index_select is not supported')",
+  "int": "elementwise",
+  "item": "forbidden(reason='item() is not supported')",
+  "le": "elementwise",
+  "lerp": "elementwise",
+  "log": "elementwise",
+  "log1p": "elementwise",
+  "log_softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "logical_and": "elementwise",
+  "logical_or": "elementwise",
+  "logsumexp": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "long": "elementwise",
+  "lt": "elementwise",
+  "masked_fill": "elementwise",
+  "matmul": "matmul",
+  "max": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "maximum": "elementwise",
+  "mean": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "median": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "min": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "minimum": "elementwise",
+  "moveaxis": "layout",
+  "movedim": "layout",
+  "mul": "elementwise",
+  "mul_": "elementwise",
+  "nan_to_num": "elementwise",
+  "ne": "elementwise",
+  "neg": "elementwise",
+  "neg_": "elementwise",
+  "new_tensor": "elementwise",
+  "norm": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "numel": "<lambda>",
+  "numpy": "forbidden(reason='numpy() is not supported')",
+  "permute": "layout",
+  "pow": "elementwise",
+  "prod": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "real": "layout",
+  "relu": "elementwise",
+  "relu_": "elementwise",
+  "remainder": "elementwise",
+  "repeat": "forbidden(reason='repeat is not supported')",
+  "repeat_interleave": "forbidden(reason='repeat_interleave is not supported')",
+  "reshape": "view",
+  "reshape_as": "layout",
+  "roll": "dimop(allownone=False, dimname='dim', dimpos=2, iscat=False)",
+  "round": "elementwise",
+  "rsqrt": "elementwise",
+  "rsub": "elementwise",
+  "sigmoid": "elementwise",
+  "sigmoid_": "elementwise",
+  "sign": "elementwise",
+  "sin": "elementwise",
+  "size": "size",
+  "softmax": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "sort": "forbidden(reason='sort is not supported')",
+  "split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "sqrt": "elementwise",
+  "square": "elementwise",
+  "squeeze": "layout",
+  "std": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "sub": "elementwise",
+  "sub_": "elementwise",
+  "sum": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "swapaxes": "layout",
+  "swapdims": "layout",
+  "t": "layout",
+  "tanh": "elementwise",
+  "tanh_": "elementwise",
+  "tile": "forbidden(reason='tile is not supported')",
+  "to": "elementwise",
+  "tolist": "forbidden(reason='tolist() is not supported')",
+  "topk": "forbidden(reason='topk is not supported')",
+  "transpose": "layout",
+  "true_divide": "elementwise",
+  "type": "elementwise",
+  "type_as": "elementwise",
+  "unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "unflatten": "layout",
+  "unfold": "forbidden(reason='unfold is not supported')",
+  "unsqueeze": "layout",
+  "var": "dimop(allownone=False, dimname='dim', dimpos=1, iscat=False)",
+  "view": "view",
+  "view_as": "layout",
+  "where": "elementwise",
+  "zero_": "elementwise"
+ },
+ "modules": [
+  [
+   [
+    "torch.nn.modules.normalization.GroupNorm"
+   ],
+   "forbidden(reason='GroupNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.instancenorm.InstanceNorm1d"
+   ],
+   "forbidden(reason='InstanceNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.instancenorm.InstanceNorm2d"
+   ],
+   "forbidden(reason='InstanceNorm normalises over time')"
+  ],
+  [
+   [
+    "torch.nn.modules.normalization.LocalResponseNorm"
+   ],
+   "forbidden(reason='LocalResponseNorm not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.MultiheadAttention"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.transformer.TransformerEncoderLayer"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.transformer.TransformerEncoder"
+   ],
+   "forbidden(reason='attention over the time axis is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveAvgPool1d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveAvgPool2d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveMaxPool1d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AdaptiveMaxPool2d"
+   ],
+   "forbidden(reason='adaptive pooling is not streamable')"
+  ],
+  [
+   [
+    "torch.nn.modules.fold.Unfold"
+   ],
+   "forbidden(reason='unfold is not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.fold.Fold"
+   ],
+   "forbidden(reason='fold is not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReflectionPad1d"
+   ],
+   "forbidden(reason='reflection pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReflectionPad2d"
+   ],
+   "forbidden(reason='reflection pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReplicationPad1d"
+   ],
+   "forbidden(reason='replication pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ReplicationPad2d"
+   ],
+   "forbidden(reason='replication pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.CircularPad1d"
+   ],
+   "forbidden(reason='circular pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.CircularPad2d"
+   ],
+   "forbidden(reason='circular pad')"
+  ],
+  [
+   [
+    "torch.nn.modules.pixelshuffle.PixelShuffle"
+   ],
+   "forbidden(reason='PixelShuffle not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.channelshuffle.ChannelShuffle"
+   ],
+   "forbidden(reason='ChannelShuffle not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.sparse.Embedding"
+   ],
+   "forbidden(reason='Embedding not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.LSTMCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.GRUCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.RNNCell"
+   ],
+   "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.Conv1d"
+   ],
+   "convmodule(nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.Conv2d"
+   ],
+   "convmodule(nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.ConvTranspose1d"
+   ],
+   "convtmodule(nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.conv.ConvTranspose2d"
+   ],
+   "convtmodule(nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.MaxPool1d"
+   ],
+   "poolmodule(kind='max', nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.MaxPool2d"
+   ],
+   "poolmodule(kind='max', nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AvgPool1d"
+   ],
+   "poolmodule(kind='avg', nd=1)"
+  ],
+  [
+   [
+    "torch.nn.modules.pooling.AvgPool2d"
+   ],
+   "poolmodule(kind='avg', nd=2)"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ConstantPad1d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ConstantPad2d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ZeroPad1d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.padding.ZeroPad2d"
+   ],
+   "padmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.upsampling.Upsample"
+   ],
+   "upsamplemodule"
+  ],
+  [
+   [
+    "torch.nn.modules.rnn.RNNBase"
+   ],
+   "rnnmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.linear.Linear"
+   ],
+   "linear"
+  ],
+  [
+   [
+    "torch.nn.modules.linear.Bilinear"
+   ],
+   "forbidden(reason='Bilinear not supported')"
+  ],
+  [
+   [
+    "torch.nn.modules.batchnorm._BatchNorm"
+   ],
+   "batchnorm"
+  ],
+  [
+   [
+    "torch.nn.modules.normalization.LayerNorm"
+   ],
+   "layernormmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.Softmax"
+   ],
+   "softmaxmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.LogSoftmax"
+   ],
+   "softmaxmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.flatten.Flatten"
+   ],
+   "flattenmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.flatten.Unflatten"
+   ],
+   "flattenmodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.GLU"
+   ],
+   "glumodule"
+  ],
+  [
+   [
+    "torch.nn.modules.activation.CELU",
+    "torch.nn.modules.activation.ELU",
+    "torch.nn.modules.activation.GELU",
+    "torch.nn.modules.activation.Hardshrink",
+    "torch.nn.modules.activation.Hardsigmoid",
+    "torch.nn.modules.activation.Hardswish",
+    "torch.nn.modules.activation.Hardtanh",
+    "torch.nn.modules.activation.LeakyReLU",
+    "torch.nn.modules.activation.LogSigmoid",
+    "torch.nn.modules.activation.Mish",
+    "torch.nn.modules.activation.PReLU",
+    "torch.nn.modules.activation.ReLU",
+    "torch.nn.modules.activation.ReLU6",
+    "torch.nn.modules.activation.SELU",
+    "torch.nn.modules.activation.SiLU",
+    "torch.nn.modules.activation.Sigmoid",
+    "torch.nn.modules.activation.Softplus",
+    "torch.nn.modules.activation.Softshrink",
+    "torch.nn.modules.activation.Softsign",
+    "torch.nn.modules.activation.Tanh",
+    "torch.nn.modules.activation.Tanhshrink",
+    "torch.nn.modules.activation.Threshold",
+    "torch.nn.modules.dropout.AlphaDropout",
+    "torch.nn.modules.dropout.Dropout",
+    "torch.nn.modules.dropout.Dropout1d",
+    "torch.nn.modules.dropout.Dropout2d",
+    "torch.nn.modules.linear.Identity"
+   ],
+   "elementwise"
+  ]
+ ]
+}
