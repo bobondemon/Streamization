@@ -38,7 +38,9 @@ Streamization/
     errors.py       StreamizationError, UnsupportedOpError(node, reason), AxisTrackingError, AlignmentError
     temporal.py     Kind, TemporalSpec, StateSpec, NodeInfo, StreamizeResult(init_state / runner)
     axis.py         ShapeProp 三次（L、2L、B+1）推論時間/batch 軸；classify_graph；一致性檢查
-    registry.py     (op, target / module type) -> handler；pointwise / reduction / 禁止 op 表；register_pointwise(), register_handler()
+    registry/       (op, target / module type) -> handler；pointwise / reduction / 禁止 op 表；
+                    priority band 表格、register_pointwise() / register_handler() / scoped()、
+                    以及 emit 端的 register_compute()
     analysis.py     S/a/b、最小 hop H、frame 數模擬 N_n(T)、sync 判定與 surplus、StateSpec 大小、sync_details()
     builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（_StreamConv/_StreamPool/_StreamConvT/_FnConvT/_AddBias）
     runner.py       StreamRunner(feed / flush / run / reset)、concat_outputs、verify_equivalence
@@ -81,7 +83,7 @@ Streamization/
 - 動態長度整數（`x.size(t)`、`x.shape[t]`、其整數運算）只允許流入 view/reshape/expand/new_*；流入 tensor 運算（`arange`、`x * x.size(-1)`）→ 報錯。
 - RNN 的 final state（`getitem 1`）只允許被 output 或 tuple-getitem 消費。
 
-## registry 規則摘要（`registry.py`）
+## registry 規則摘要（`registry/`）
 
 - getitem：時間軸整數索引 / 有 step / `:c` 前綴 / `-c:` 後綴 / 同時有 start+stop / **[新增]** 動態邊界 → 報錯；`x[..., c:]` → CROP_HEAD、`x[..., :-c]` → CROP_TAIL，
   **[變更]** 其餘維度的索引存於 `extra["rest_index"]`，builder 在 narrow 後補一個 getitem（如 `y[:, :1, 1:]`）。
@@ -91,7 +93,8 @@ Streamization/
 - Conv `padding='same'`：`pl = total//2, pr = total - pl`；`padding_mode != 'zeros'` 報錯；functional conv/pool/convT/pad/interpolate 以位置/關鍵字綁定。
 - Pool：MaxPool `pad_value=-inf`；`ceil_mode`、`return_indices`、AvgPool `count_include_pad=False` 且有時間 padding → 報錯。
 - RNN：`bidirectional` 報錯；h0 只能是 None 或 get_attr 常數；time 位置依 batch_first 檢查；輸出 tuple 樹 `[t, None]` / `[t, (None, None)]`。
-- 未知 op 預設報錯；`register_pointwise(target)` / `register_handler(target, fn)` 可擴充。
+- 未知 op 預設報錯；`register_pointwise(target)` / `register_handler(target, fn)` 可擴充，
+  自訂的 WINDOW / CONVT / UPSAMPLE op 再用 `register_compute(kind, type, recipe)` 補上 emit 端。
 
 ## 數學（`analysis.py`）
 

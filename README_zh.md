@@ -95,6 +95,35 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 
 以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、雙向 RNN、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
+## 教它你自己的 op
+
+新增一個 op 分成兩半，兩半都不需要改 library。**handler** 說這個 op 對時間軸做了什麼；
+**compute recipe** 說拿到一段 buffer 好的 chunk 要怎麼算。`scoped()` 可以把兩者一起還原，
+所以註冊不必是全域且永久的：
+
+```python
+from streamization import Kind
+from streamization.registry import (handler_for, compute_for, single_time_input,
+                                    const_spec, window_spec, EmitCtx)
+
+@handler_for(CausalAvgPool1d)                 # 對時間軸做了什麼
+def causal_avg_spec(ctx):
+    a, t = single_time_input(ctx)
+    if a is None:
+        return const_spec(ctx)
+    k = ctx.module.k
+    #                      t, k, s, d,    pl, pr, pad_value, ki, compute
+    return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
+
+@compute_for(Kind.WINDOW, "causal_avg")       # 拿到 chunk 要怎麼算
+def causal_avg_emit(ec: EmitCtx):
+    # ec.x 前面已經接上 k-1 幀的歷史，所以這裡刻意沒有 F.pad
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+```
+
+長度探測會幫你檢查 handler：`pl` 寫錯時 `classify_graph` 會報出它預期的幀數，而不是安靜地
+產生錯誤的串流結果。`register_pointwise` 是最常見情況的一行寫法，也可以當 class decorator。
+
 ## 串流化你自己的 backbone
 
 `streamize()` 可以用在任何 `nn.Module` / `GraphModule` 上；model zoo 只是回歸測試的語料庫。真實模型通常需要先包一層薄薄的 **adapter**，因為它們的 `forward` 常把可串流的核心包在整句層級的 glue 裡：

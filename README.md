@@ -137,6 +137,36 @@ positional `arange`), bidirectional RNNs, `ceil_mode` pooling, `count_include_pa
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
 
+## Teaching it an op of your own
+
+An op is taught in two halves, and neither needs a library edit. A **handler** says what the
+op does to the time axis; a **compute recipe** says how to recompute it on a buffered chunk.
+`scoped()` undoes both, so a registration need not be global and permanent:
+
+```python
+from streamization import Kind
+from streamization.registry import (handler_for, compute_for, single_time_input,
+                                    const_spec, window_spec, EmitCtx)
+
+@handler_for(CausalAvgPool1d)                 # what it does to time
+def causal_avg_spec(ctx):
+    a, t = single_time_input(ctx)
+    if a is None:
+        return const_spec(ctx)
+    k = ctx.module.k
+    #                      t, k, s, d,    pl, pr, pad_value, ki, compute
+    return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
+
+@compute_for(Kind.WINDOW, "causal_avg")       # how to compute it on a chunk
+def causal_avg_emit(ec: EmitCtx):
+    # ec.x already has the k-1 frames of history prepended, so there is no F.pad here
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+```
+
+The length probes check your handler: get `pl` wrong and `classify_graph` reports the frame
+count it expected rather than producing a silently wrong stream. `register_pointwise` is the
+one-liner for the common case, and also works as a class decorator.
+
 ## Streamizing your own backbone
 
 `streamize()` works on any `nn.Module` / `GraphModule`; the model zoo is only the regression corpus. Real models
