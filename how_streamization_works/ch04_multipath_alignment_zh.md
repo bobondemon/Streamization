@@ -112,30 +112,30 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # 剩下的 → 新的
 add_2 = narrow_4 + narrow_5                               # 原本的 add
 ```
 
-注意 `relu_1` 沒有「剩下的幀成為新 delay line」那一步：它的 surplus 恆為 0，`size_2 - min_1` 一定是 0，所以 builder 只為有 delay line 的分支產生 `narrow_6` 這種取出剩餘幀的程式碼（`builder.py:350-351`）。產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
+注意 `relu_1` 沒有「剩下的幀成為新 delay line」那一步：它的 surplus 恆為 0，`size_2 - min_1` 一定是 0，所以 builder 只為有 delay line 的分支產生 `narrow_6` 這種取出剩餘幀的程式碼（`builder.py:132-133`）。產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| `SYNC` 與 `POINTWISE` | `streamization/registry.py:142-170` `_elementwise`（分類在 `:166-167`） | 有 > 1 個不同的帶時間軸輸入才是 `SYNC` |
-| 時間軸靠右對齊 | `registry.py:151-155` | 每個輸入的時間維度離右端的距離必須相同（練習 E4） |
-| 沒時間軸的輸入 | `registry.py:156-165` | 在時間的位置上必須是 size 1（可廣播） |
+| `SYNC` 與 `POINTWISE` | `streamization/registry/helpers.py:50-78` `elementwise_spec`（分類在 `:166-167`） | 有 > 1 個不同的帶時間軸輸入才是 `SYNC` |
+| 時間軸靠右對齊 | `registry/helpers.py:59-63` | 每個輸入的時間維度離右端的距離必須相同（練習 E4） |
+| 沒時間軸的輸入 | `registry/helpers.py:64-73` | 在時間的位置上必須是 size 1（可廣播） |
 | Eq.(11)：相同 `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
 | 聯集區間 | `streamization/analysis.py:127-129` | `a = min`、`b = max` |
 | 幀數與 surplus | `streamization/analysis.py:207-216` | `N = min`，每條 surplus > 0 的分支一個 `sync` state |
 | 中心與標記 | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`、`misaligned`、`centre_spread` |
 | 報表行 | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
-| 不需要 delay 時照常複製 | `streamization/builder.py:262` | `needs_sync == False` → 一般的 op（第 12 章） |
-| delay line 的串流程式碼 | `streamization/builder.py:329-352` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
+| 不需要 delay 時照常複製 | `streamization/builder.py:44` | `needs_sync == False` → 一般的 op（第 12 章） |
+| delay line 的串流程式碼 | `streamization/builder.py:111-134` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
 | 測試 | `tests/test_sync.py:9-19, 22-32, 61-70`、`tests/test_analysis.py:49-65, 77-112`、`tests/test_report.py:54-77` | |
 | zoo 模型 | `model_zoo/residual.py:9-18` `ResBlock`、`:26-28` causal 與非 causal 混合、`:75-87` 有 stride 的分支 | |
 
-**分類。** registry 為每個逐元素 op 呼叫 `_elementwise`。其中 `ta` 是「帶時間軸的輸入」列表（每項是 `(輸入 node, 它的時間維)`）。函數前半做兩個 layout 檢查（上表第 2、3 列），最後幾行決定 kind：
+**分類。** registry 為每個逐元素 op 呼叫 `elementwise_spec`。其中 `ta` 是「帶時間軸的輸入」列表（每項是 `(輸入 node, 它的時間維)`）。函數前半做兩個 layout 檢查（上表第 2、3 列），最後幾行決定 kind：
 
 ```python
-# streamization/registry.py:166-170
+# streamization/registry/helpers.py:74-78
 names = {a.name for a, _ in ta}
 kind = Kind.SYNC if len(names) > 1 else Kind.POINTWISE
 spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
@@ -178,7 +178,7 @@ elif k is Kind.SYNC:
 
 * `N` 是各分支 `counts` 逐元素取 min；`surplus` 是每個分支多出來的幀數（也是陣列），存在 `sync_surplus` 給報表用。
 * 只有 surplus 曾經大於 0 的分支才需要 delay line：設 `needs_sync = True`，並用 `_mk_state` 登記一個角色為 `sync` 的 state。它的大小就是 `surplus` 陣列（steady state 與最大值由它算出），初始為 0 幀，數值 0.0。
-* 沒有任何分支需要 delay line 時 `needs_sync` 保持 `False`，builder 就把它當普通 op 複製（`builder.py:262`）。
+* 沒有任何分支需要 delay line 時 `needs_sync` 保持 `False`，builder 就把它當普通 op 複製（`builder.py:44`）。
 
 **中心與標記（Eq. 12）。** 報表的「branch alignment」段落來自 `sync_details`，對每個合流點的每個分支：
 
@@ -383,13 +383,13 @@ Repo 的形式對合流 node 本身（聯集區間）也適用，而且在分數
 延遲只取決於 lookahead 的差，與運算元順序無關：第一個 `add`（`x + relu`）得到 `x` delay 2、`relu` delay 0；第二個（`add + relu_1`）得到 `relu_1`（$b = 1$）delay 1。報表印出 `add: x [0, 0] centre=0 delay=2 | relu [0, 2] centre=1 delay=0` 與 `add_1: add [0, 2] centre=1 delay=0 | relu_1 [-1, 1] centre=0 delay=1`；state 為 `s2_add_sync_x`（2 幀）與 `s4_add_1_sync_relu_1`（1 幀）— 同樣 3 幀的延遲，只是掛在不同 node 上。兩個 node 仍都被標記。
 </details>
 
-**E4.** `tests/test_sync.py:61-70` 計算 `x * y.unsqueeze(1) + y[0]`，其中 `x` 是 `(B, C, T)`、`y` 是 `(B, T)`，所以三個運算元的形狀是 `(B, C, T)`、`(B, 1, T)`、`(T,)`。(a) 最後的 `add` 是 `SYNC` 還是 `POINTWISE`？(b) `_elementwise` 怎麼確認 `(T,)` 的時間軸和其他運算元對得上？(c) 改成加一個固定長度的常數 `x + torch.ones(1, 1, 30)`（輸入長度也是 30）會怎樣？
+**E4.** `tests/test_sync.py:61-70` 計算 `x * y.unsqueeze(1) + y[0]`，其中 `x` 是 `(B, C, T)`、`y` 是 `(B, T)`，所以三個運算元的形狀是 `(B, C, T)`、`(B, 1, T)`、`(T,)`。(a) 最後的 `add` 是 `SYNC` 還是 `POINTWISE`？(b) `elementwise_spec` 怎麼確認 `(T,)` 的時間軸和其他運算元對得上？(c) 改成加一個固定長度的常數 `x + torch.ones(1, 1, 30)`（輸入長度也是 30）會怎樣？
 
 <details><summary>參考解答</summary>
 
 (a) `SYNC`：它的兩個輸入 `mul` 與 `getitem`（`y[0]`）都帶時間軸，而且是不同的 node。兩者的 $b$ 相同，所以不需要 delay line。
 
-(b) `registry.py:151-155`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 $1 - 0 = 1$，`(B, C, T)` 是 $3 - 2 = 1$，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
+(b) `registry/helpers.py:59-63`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 $1 - 0 = 1$，`(B, C, T)` 是 $3 - 2 = 1$，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
 
 (c) offline 在長度 30 時可以跑，但 streamize 用另一個長度試跑模型時就失敗了：
 

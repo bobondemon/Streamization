@@ -42,7 +42,7 @@
 | lookahead（前瞻） | $\max(b, 0)$ | Distill 沒有 | `temporal.py:147-149` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md) |
 | rate（幀率） | $1/S$ = 每個網路輸入幀吐出的幀數 | — | `temporal.py:135-137` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | centre（中心） | $(a + b)/2$（$= -P + (r - 1)/2$）；$a = -\infty$ 時無定義 | $j = 0$ 時的 $c_0$（式 10） | `analysis.py:65` `sync_details` | [ch04 §1.2](ch04_multipath_alignment_zh.md) |
-| $k_{\mathrm{eff}}$ | $d (k - 1) + 1$（dilation $d$） | 擴張後的 kernel | `temporal.py:33`、`registry.py:214-215` `_window_spec` | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
+| $k_{\mathrm{eff}}$ | $d (k - 1) + 1$（dilation $d$） | 擴張後的 kernel | `temporal.py:33`、`registry/window.py:15-16` `window_spec` | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | $k_{\mathrm{fwd}}$ | $\max(k_{\mathrm{eff}}, s)$ — forward 呼叫中用來 *計數* 的 kernel | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.3](ch11_analysis_counts_and_states_zh.md) |
 | 輸出摘要 | `S_out`、`receptive_field`、`lookahead` 讀 `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
 | 界限品質 | 整數 stride 路徑上是緊的；跨過 `CONVT` / `UPSAMPLE` 只保證真正的依賴 $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$（superset） | — | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |

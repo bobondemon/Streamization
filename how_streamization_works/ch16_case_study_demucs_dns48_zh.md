@@ -334,7 +334,7 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>參考解答</summary>
 
-`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry.py:648-649`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。不必載入 dns48，用一個只做這個正規化的小 module 就能看到同樣的錯誤：
+`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry/pointwise.py:46-47`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。不必載入 dns48，用一個只做這個正規化的小 module 就能看到同樣的錯誤：
 
 ```python
 class Norm(nn.Module):

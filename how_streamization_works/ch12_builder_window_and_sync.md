@@ -98,10 +98,10 @@ The key observation: **most nodes do the same thing to a chunk as they do to the
 | `WINDOW` (conv, pool, pad) | FIFO subgraph (`emit_window`) | §1.6–1.7 |
 | `RNN`, `CONVT`, `UPSAMPLE`, `CROP_HEAD`, `CROP_TAIL` | their own emitters | chapter 13 |
 
-One `_Builder` object builds *one* graph. What it carries (`builder.py:139-150`):
+One `_Builder` object builds *one* graph. What it carries (`wrappers.py:19-28`):
 
 ```python
-# streamization/builder.py:139-150
+# streamization/builder.py:30-41
 class _Builder:
     def __init__(self, gm: GraphModule, an: Analysis, final: bool, root: dict):
         self.gm = gm
@@ -127,7 +127,7 @@ class _Builder:
 ### 1.3 `build()`: four steps
 
 ```python
-# streamization/builder.py:226-247
+# streamization/builder.py:117-138
 def build(self) -> Graph:
     g = self.g
     order = list(self.gm.graph.nodes)
@@ -158,7 +158,7 @@ def build(self) -> Graph:
 4. **The output**: `emit_output` turns the return value into `(original output, *new states)`, again in `state_specs` order:
 
 ```python
-# streamization/builder.py:323-326
+# streamization/builder.py:214-217
 def emit_output(self, n: Node):
     out = map_arg(n.args[0], self.lookup)
     states = [self.state_out[st.name] for st in self.an.state_specs]
@@ -168,7 +168,7 @@ def emit_output(self, n: Node):
 `_emit` is the table of §1.2 in code:
 
 ```python
-# streamization/builder.py:249-279
+# streamization/builder.py:140-170
 def _emit(self, n: Node) -> None:
     g = self.g
     if True:
@@ -204,7 +204,7 @@ def _emit(self, n: Node) -> None:
 
 (The `if True:` is an indentation leftover with no effect.) The body is the final `if / elif` chain; the five emitters from `emit_rnn` on are in chapter 13. The two special cases before it:
 
-* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `:589-593`), put into `root`, and the node is copied.
+* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `builder.py:421-425`), put into `root`, and the node is copied.
 * `getitem` on a tuple: the RNN emitter stores a *tuple of new nodes* in `env`, and a later `y[0]` just picks the corresponding node at build time, emitting nothing. Chapter 13 uses this; it can be ignored here.
 
 ### 1.4 Length arithmetic: integer-valued nodes and constant folding
@@ -212,7 +212,7 @@ def _emit(self, n: Node) -> None:
 The integers of §1.1 (`size - 3`, `max(0, add)`) have to be computed at *run time*: during warm-up the FIFO is still growing, the user may cut chunks of any length, and flush is called with an empty chunk, so the same line has different values in different calls. But many operands are already known at build time (`k_eff = 3`, `s = 1`) and need not become nodes. The builder handles this with a few small helpers — if both operands are Python `int`s the result is computed as an `int`, otherwise a node is emitted:
 
 ```python
-# streamization/builder.py:159-162, 178-188
+# streamization/wrappers.py:39-42, 178-188
 def sub(self, a, b):
     if isinstance(a, int) and isinstance(b, int):
         return a - b
@@ -231,7 +231,7 @@ def max_(self, a, b):
     return self.g.call_function(max, (a, b))
 ```
 
-`add / mul / min_` follow the same pattern (`:164-193`), and `add(a, 0)`, `mul(a, 1)`, `floordiv(a, 1)` return `a` itself. The effect: the stride-1 conv of §1.1 has no `floordiv` or `mul` node at all; only the stride-2 CRNN `c1` has them:
+`add / mul / min_` follow the same pattern (`builder.py:55-84`), and `add(a, 0)`, `mul(a, 1)`, `floordiv(a, 1)` return `a` itself. The effect: the stride-1 conv of §1.1 has no `floordiv` or `mul` node at all; only the stride-2 CRNN `c1` has them:
 
 ```python
 sub = size - 5                 # L − k_fwd
@@ -246,7 +246,7 @@ sub_2 = size - mul
 Three tensor helpers likewise avoid pointless nodes:
 
 ```python
-# streamization/builder.py:200-214
+# streamization/builder.py:91-105
 def cat(self, xs: list, dim: int) -> Node:
     xs = [x for x in xs if x is not None]
     if len(xs) == 1:
@@ -275,7 +275,7 @@ The flow: register the module first → rewrite an in-place method if needed →
 **Default: copy as is.** The last line:
 
 ```python
-# streamization/builder.py:321
+# streamization/builder.py:212
 self.env[n] = self._copy_with(n, {})
 ```
 
@@ -284,7 +284,7 @@ copies this node of the original graph into the new one, with its arguments tran
 `_copy_with` copies the node with `node_copy`, looking each argument up in `local` first (`emit_sync` uses it to substitute the aligned branches, §1.8) and falling back to `lookup`; plain copies pass an empty dict:
 
 ```python
-# streamization/builder.py:287-289
+# streamization/builder.py:178-180
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
@@ -293,7 +293,7 @@ def _copy_with(self, n: Node, local: dict) -> Node:
 `lookup` is a lookup in `env`: original node → its counterpart in the streaming graph (a tuple found there raises an error; that is an RNN output, chapter 13):
 
 ```python
-# streamization/builder.py:281-285
+# streamization/builder.py:172-176
 def lookup(self, n: Node):
     v = self.env[n]
     if isinstance(v, (tuple, list)):
@@ -304,14 +304,14 @@ def lookup(self, n: Node):
 **Fix (a): in-place modules.**
 
 ```python
-# streamization/builder.py:302
+# streamization/builder.py:193
 self._register_module_node(n)
 ```
 
 `_register_module_node`:
 
 ```python
-# streamization/builder.py:291-297
+# streamization/builder.py:182-188
 def _register_module_node(self, n: Node):
     if n.op == "call_module":
         m = self.gm.get_submodule(n.target)
@@ -328,7 +328,7 @@ Why: many tensors in a streaming graph are views produced by `narrow` that share
 **Fix (b): in-place methods.**
 
 ```python
-# streamization/builder.py:303-307
+# streamization/builder.py:194-198
 if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
     new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
     new.meta = dict(n.meta)
@@ -345,7 +345,7 @@ Effect: `y.mul_(2)` in the original graph becomes `y.mul(2)` in the streaming gr
 So this part replaces the time entry of the shape by "how long this node's own input currently is":
 
 ```python
-# streamization/builder.py:308-320
+# streamization/builder.py:199-211
 if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
     x = n.args[0]
     t_in = spec.time_dim
@@ -395,7 +395,7 @@ state'   = narrow(buf, t, consumed, L − consumed)       ⑤
 ```
 
 ```python
-# streamization/builder.py:355-375
+# streamization/builder.py:246-266
 def emit_window(self, n: Node, info: NodeInfo):
     spec: TemporalSpec = info.spec
     t = spec.time_dim
@@ -421,13 +421,13 @@ def emit_window(self, n: Node, info: NodeInfo):
 
 | step | lines | what it does |
 |---|---|---|
-| setup | `:356-362` | the time-bearing input `x` (`_time_src`, `:425-430`), the layer's single `fifo` state `st`, the padding value `v` (`-inf` for max-pool, 0 otherwise) |
-| ① | `:363` | the frames left from last time, followed by the new frames (initially the state holds `pl` padding frames, chapter 6) |
-| ①' | `:364-365` | flush only: append `pr` right-padding frames |
-| ② | `:366-368` | the number of output frames fully determined this call, chapter 6's `N(T)` rule; forward counts with `k_fwd` so a layer with `k < s` never eats a block that has not fully arrived |
-| ③ | `:369` | when `buf` is shorter than the kernel, pad it to `k_eff` frames so the conv does not fail; `n_out` is then necessarily 0 and the padded result is dropped in ④ |
-| ④ | `:370-371` | compute (§1.7), keep only the first `n_out` frames, and record them in `env` for downstream nodes |
-| ⑤ | `:372-375` | drop the `n_out · s` frames that are used up; the rest becomes the new state, returned by `emit_output` (§1.3) |
+| setup | `builder.py:247-253` | the time-bearing input `x` (`_time_src`, `builder.py:276-281`), the layer's single `fifo` state `st`, the padding value `v` (`-inf` for max-pool, 0 otherwise) |
+| ① | `builder.py:254` | the frames left from last time, followed by the new frames (initially the state holds `pl` padding frames, chapter 6) |
+| ①' | `builder.py:255-256` | flush only: append `pr` right-padding frames |
+| ② | `builder.py:257-259` | the number of output frames fully determined this call, chapter 6's `N(T)` rule; forward counts with `k_fwd` so a layer with `k < s` never eats a block that has not fully arrived |
+| ③ | `builder.py:260` | when `buf` is shorter than the kernel, pad it to `k_eff` frames so the conv does not fail; `n_out` is then necessarily 0 and the padded result is dropped in ④ |
+| ④ | `builder.py:261-262` | compute (§1.7), keep only the first `n_out` frames, and record them in `env` for downstream nodes |
+| ⑤ | `builder.py:263-266` | drop the `n_out · s` frames that are used up; the rest becomes the new state, returned by `emit_output` (§1.3) |
 
 **The flush graph (`final=True`) differs in three places** (chapter 6 §1.4):
 
@@ -440,8 +440,8 @@ def emit_window(self, n: Node, info: NodeInfo):
 The `compute(pb)` of ④ cannot simply call the original conv: the original `Conv1d(padding=1)` would pad one frame at each end of the time axis by itself, but the left padding is already in the FIFO (the initial state) and the right padding is added by flush (①') — padding again would be wrong. On the other hand, the padding of a `Conv2d` on its *non-time* axis (e.g. frequency) must be kept. So the builder wraps it: **the original weights, with the time entry of the padding set to 0**.
 
 ```python
-# streamization/builder.py:34-39
-def _zero_time(v, nd: int, ki: int) -> tuple:
+# streamization/wrappers.py:23-28
+def zero_time(v, nd: int, ki: int) -> tuple:
     v = list(v) if isinstance(v, (tuple, list)) else [v] * nd
     if len(v) == 1 and nd > 1:
         v = v * nd
@@ -452,8 +452,8 @@ def _zero_time(v, nd: int, ki: int) -> tuple:
 `nd` is the number of spatial dims of the conv (1 or 2), `ki` is `TemporalSpec.kernel_index`: which entry of the padding tuple is time (chapter 7; 0 in 1-D). `padding=1` is first expanded to `[1] * nd`, then the time entry is set to 0: `(0,)` in 1-D, `(0, 1)` for a 2-D op whose time is the H axis.
 
 ```python
-# streamization/builder.py:42-67
-class _StreamConv(nn.Module):
+# streamization/wrappers.py:31-56
+class StreamConv(nn.Module):
     """Conv with the time-axis padding removed (other spatial padding kept)."""
 
     def __init__(self, m: nn.Module, nd: int, ki: int):
@@ -472,7 +472,7 @@ class _StreamConv(nn.Module):
                 pos = (nd - 1 - oi) * 2
                 self.prepad[pos], self.prepad[pos + 1] = l, r
         else:
-            self.pad = _zero_time(m.padding, nd, ki)
+            self.pad = zero_time(m.padding, nd, ki)
 
     def forward(self, x):
         if self.prepad is not None:
@@ -482,39 +482,53 @@ class _StreamConv(nn.Module):
 ```
 
 * `self.m = m` stores **the original module**, not a copy: `forward` uses `m.weight` and `m.bias` directly, so the parameters are shared with the offline model (§1.9).
-* In the usual case (`padding` is a number or a tuple) only the final `else` branch runs: `self.pad = _zero_time(...)`.
+* In the usual case (`padding` is a number or a tuple) only the final `else` branch runs: `self.pad = zero_time(...)`.
 * When `padding` is a string (`'valid'` / `'same'`), `F.conv`'s padding argument is all zeros; but a 2-D `'same'` still needs padding on the non-time axis, so the left/right amounts for that axis are computed (`prepad`) and applied with `F.pad` in `forward`. The time-axis padding of a 1-D `'same'` is, as in every other case, provided by the FIFO and flush.
 * `forward` ends by calling `F.conv1d` / `F.conv2d` (`_CONV[nd]`) with the original module's stride, dilation and groups.
 
-`_StreamPool` (`:70-87`) is the same idea: time padding set to 0, `ceil_mode` always `False` (`ceil_mode` is dealt with in the registry, chapter 9). A max-pool's FIFO is padded with `-inf`, so padding frames can never be the maximum; with 0 an all-negative input would come out wrong (exercise E4).
+`StreamPool` (`wrappers.py:59-76`) is the same idea: time padding set to 0, `ceil_mode` always `False` (`ceil_mode` is dealt with in the registry, chapter 9). A max-pool's FIFO is padded with `-inf`, so padding frames can never be the maximum; with 0 an all-negative input would come out wrong (exercise E4).
 
-`emit_window_compute` (`:377-423`) chooses what to emit from `spec.compute["type"]`, which the registry has filled in beforehand (chapter 7):
+`emit_window_compute` (`builder.py:268-271`) looks the recipe up by `spec.compute["type"]`, which the registry has filled in beforehand (chapter 7); the recipes themselves are in `registry/recipes.py`:
 
 | `compute["type"]` | emitted compute step |
 |---|---|
-| `conv_module` (`nn.Conv1d/2d`) | a `_StreamConv` wrapper, called with `call_module` |
-| `pool_module`, `pool_fn` (`nn.MaxPool1d`, `F.avg_pool1d`, ...) | a `_StreamPool` wrapper |
-| `conv_fn` (`F.conv1d(x, w, b, ...)`) | a call of the original function, with the padding argument passed through `_zero_time` |
+| `conv_module` (`nn.Conv1d/2d`) | a `StreamConv` wrapper, called with `call_module` |
+| `pool_module`, `pool_fn` (`nn.MaxPool1d`, `F.avg_pool1d`, ...) | a `StreamPool` wrapper |
+| `conv_fn` (`F.conv1d(x, w, b, ...)`) | a call of the original function, with the padding argument passed through `zero_time` |
 | `pad` (`F.pad`, `nn.ConstantPad1d`) | the original `F.pad` with the two time entries set to 0; if nothing is left, no node at all — `pb` is returned |
 
-The last row deserves a remark: the registry treats `F.pad` as a window with `k = 1, s = 1` (chapter 9), whose time-axis padding frames are supplied by the FIFO (left) and flush (right), so the compute step is left with the non-time padding only. The `conv_module` branch:
+The last row deserves a remark: the registry treats `F.pad` as a window with `k = 1, s = 1` (chapter 9), whose time-axis padding frames are supplied by the FIFO (left) and flush (right), so the compute step is left with the non-time padding only.
+
+The recipes are not branches of a function here; they are entries in the same registry as the handlers, keyed by `(Kind, compute["type"])` (chapter 9 §2.11). `emit_window_compute` is the lookup:
 
 ```python
-# streamization/builder.py:377-384
+# streamization/builder.py:268-274
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
-    c = spec.compute
-    typ = c["type"]
-    ki = spec.kernel_index
-    if typ == "conv_module":
-        m = self.gm.get_submodule(c["target"])
-        name = self.new_module(f"{c['target']}__stream", _StreamConv(m, c["nd"], ki))
-        return self.g.call_module(name, (pb,))
+    """Hand the buffered, padded input to the op's registered recipe."""
+    recipe = lookup_compute(Kind.WINDOW, spec, n)
+    return recipe(self._emit_ctx(n, spec, pb))
+
+def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> EmitCtx:
+    return EmitCtx(self, n, spec, x, src)
 ```
+
+and the `conv_module` recipe is:
+
+```python
+# streamization/registry/recipes.py:27-31
+def conv_module(ec: EmitCtx):
+    c = ec.compute
+    m = ec.submodule(c["target"])
+    name = ec.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ec.ki))
+    return ec.call_module(name, (ec.x,))
+```
+
+An unregistered `compute["type"]` raises `unknown window compute <type>`, which is also what a third-party op gets if it declares a type but forgets the recipe.
 
 A wrapper needs a name to be put into `root`; `new_module` picks one that is not taken yet:
 
 ```python
-# streamization/builder.py:216-223
+# streamization/builder.py:107-114
 def new_module(self, name: str, m: nn.Module) -> str:
     name = name.replace(".", "_")
     base, i = name, 0
@@ -541,7 +555,7 @@ What `emit_sync` does is straightforward:
 With the CRNN at hop 4 (`c1` emits 2 frames per call): in the first call `relu_1` still has 0 frames and `relu`'s buf has `0 + 1 = 1`, so `m = 0`, `add` outputs 0 frames and the state keeps 1; from then on `relu_1` has 2 frames and `relu`'s buf `1 + 2 = 3`, so `m = 2` and the state always keeps 1.
 
 ```python
-# streamization/builder.py:329-352
+# streamization/builder.py:220-243
 def emit_sync(self, n: Node, info: NodeInfo):
     self._register_module_node(n)
     by_src = {st.name.split(f"_{n.name}_sync_", 1)[1]: st for st in info.states}
@@ -579,7 +593,7 @@ A SYNC node with `needs_sync == False` (branches already in step) never gets her
 Finally, `build_graphs` puts it all together:
 
 ```python
-# streamization/builder.py:596-607
+# streamization/builder.py:428-439
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -602,16 +616,16 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 
 | concept | code (`streamization/builder.py`) | here |
 |---|---|---|
-| what a builder carries | `:139-150` `_Builder.__init__` | §1.2 |
-| the four steps | `:226-247` `build`, `:323-326` `emit_output` | §1.3 |
-| dispatch by `Kind` | `:249-279` `_emit` (`get_attr` at `:254-257`, tuple `getitem` at `:259-261`) | §1.3 |
-| integer arithmetic and constant folding | `:153-198` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
-| tensor helpers | `:200-214` `cat / narrow / pad_time` | §1.4 |
-| copying and the three fixes | `:281-289` `lookup / _copy_with`, `:291-297` `_register_module_node`, `:300-321` `emit_copy` | §1.5 |
-| the window's FIFO subgraph | `:355-375` `emit_window`, `:425-430` `_time_src` | §1.6 |
-| compute step and wrappers | `:34-39` `_zero_time`, `:42-67` `_StreamConv`, `:70-87` `_StreamPool`, `:377-423` `emit_window_compute`, `:216-223` `new_module` | §1.7 |
-| aligning branches | `:329-352` `emit_sync` | §1.8 |
-| two graphs, shared root | `:596-607` `build_graphs` | §1.9 |
+| what a builder carries | `builder.py:30-41` `_Builder.__init__` | §1.2 |
+| the four steps | `builder.py:117-138` `build`, `builder.py:214-217` `emit_output` | §1.3 |
+| dispatch by `Kind` | `builder.py:140-170` `_emit` (`get_attr` at `builder.py:145-148`, tuple `getitem` at `builder.py:150-152`) | §1.3 |
+| integer arithmetic and constant folding | `builder.py:44-89` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
+| tensor helpers | `builder.py:91-105` `cat / narrow / pad_time` | §1.4 |
+| copying and the three fixes | `builder.py:172-180` `lookup / _copy_with`, `builder.py:182-188` `_register_module_node`, `builder.py:191-212` `emit_copy` | §1.5 |
+| the window's FIFO subgraph | `builder.py:246-266` `emit_window`, `builder.py:276-281` `_time_src` | §1.6 |
+| compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:268-271` `emit_window_compute`, `registry/recipes.py` the recipes, `builder.py:107-114` `new_module` | §1.7 |
+| aligning branches | `builder.py:220-243` `emit_sync` | §1.8 |
+| two graphs, shared root | `builder.py:428-439` `build_graphs` | §1.9 |
 
 ## 3. Worked example
 
@@ -635,7 +649,7 @@ max_1 = max(0, add)                         #    n_out
 sub_1 = 5 - size                            # ③ k_eff − L
 max_2 = max(0, sub_1)                       #    pad so the conv sees at least k_eff frames
 pad = torch.nn.functional.pad(cat, [0, max_2])                    # pad_time            §1.4
-c1__stream = self.c1__stream(pad)           # ④ _StreamConv: conv1d with padding=(0,)  §1.7
+c1__stream = self.c1__stream(pad)           # ④ StreamConv: conv1d with padding=(0,)  §1.7
 narrow = c1__stream.narrow(2, 0, max_1)     #    y = first n_out frames
 mul = max_1 * 2                             # ⑤ consumed = n_out · s
 sub_2 = size - mul                          #    L − consumed
@@ -658,7 +672,7 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # rest → new sync st
 add_2 = narrow_4 + narrow_5                               # the original op, copied with local
 ```
 
-**The `pool` block** (`emit_window` with `pad_value = -inf`): like `c1`, except that the pad carries `value = -inf` (`pad_time` adds `value` only when it is not 0, §1.4) and the compute is `_StreamPool("max", …)` (§1.7):
+**The `pool` block** (`emit_window` with `pad_value = -inf`): like `c1`, except that the pad carries `value = -inf` (`pad_time` adds `value` only when it is not 0, §1.4) and the compute is `StreamPool("max", …)` (§1.7):
 
 ```python
 pad_2 = torch.nn.functional.pad(cat_3, [0, max_6], value = -inf)
@@ -731,7 +745,7 @@ The same block of the forward graph is `cat = …; size = cat.size(2); sub = siz
 
 <details><summary>Answer</summary>
 
-The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`builder.py:181-182`) and the same `b == 1` branch in `mul` (`:174-175`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
+The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`wrappers.py:54-55`) and the same `b == 1` branch in `mul` (`builder.py:65-66`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
 </details>
 
 **E2.** Streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))` on a 7-frame input, feed `[0:3]`, `[3:6]`, then `flush(x[..., 6:])`. Predict the frames emitted per call and explain why the flush graph needs `min(consumed, L)`.
@@ -770,14 +784,14 @@ The last line is the flush graph's `min(consumed, L)` (`mul` is `n_out · s`, `s
 
 <details><summary>Answer</summary>
 
-Wrappers are registered through `new_module` (§1.7): each graph builds a new `_StreamConv`, and the name gets `_1` when taken, so each graph has its own wrapper (sharing `m` and its parameters). Ordinary modules are stored under their original target by `_register_module_node` (§1.5); the second build just overwrites `root["fc"]` with the same object — one entry, used by two graphs. (`gru` is registered under its original target as well, by chapter 13's `emit_rnn`.)
+Wrappers are registered through `new_module` (§1.7): each graph builds a new `StreamConv`, and the name gets `_1` when taken, so each graph has its own wrapper (sharing `m` and its parameters). Ordinary modules are stored under their original target by `_register_module_node` (§1.5); the second build just overwrites `root["fc"]` with the same object — one entry, used by two graphs. (`gru` is registered under its original target as well, by chapter 13's `emit_rnn`.)
 </details>
 
 **E4.** `s3_pool_fifo` has `init_value = -inf`. Find the three places that make sure `-inf` is handled correctly.
 
 <details><summary>Answer</summary>
 
-(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:170-171`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `_StreamPool` zeroes the time padding (`builder.py:77`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
+(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:170-171`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `StreamPool` zeroes the time padding (`wrappers.py:66`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
 </details>
 
 ## Next

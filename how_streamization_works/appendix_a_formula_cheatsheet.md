@@ -42,7 +42,7 @@ The repo walks **forward** in topological order from the input ($S = 1,\ a = b =
 | lookahead | $\max(b, 0)$ | not in Distill | `temporal.py:147-149` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md) |
 | rate | $1/S$ = frames emitted per net-input frame | — | `temporal.py:135-137` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
 | centre | $(a + b)/2$ ($= -P + (r - 1)/2$); undefined when $a = -\infty$ | $c_0$ for $j = 0$ (Eq. 10) | `analysis.py:65` `sync_details` | [ch04 §1.2](ch04_multipath_alignment.md) |
-| $k_{\mathrm{eff}}$ | $d (k - 1) + 1$ (dilation $d$) | dilated kernel | `temporal.py:33`, `registry.py:214-215` `_window_spec` | [ch03 §1.2](ch03_receptive_field_single_path.md) |
+| $k_{\mathrm{eff}}$ | $d (k - 1) + 1$ (dilation $d$) | dilated kernel | `temporal.py:33`, `registry/window.py:15-16` `window_spec` | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | $k_{\mathrm{fwd}}$ | $\max(k_{\mathrm{eff}}, s)$ — kernel used for *counting* in forward calls | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | output summary | `S_out`, `receptive_field`, `lookahead` read `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
 | bound quality | tight on integer-stride paths; across `CONVT` / `UPSAMPLE` only true dependencies $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$ (a superset) | — | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |

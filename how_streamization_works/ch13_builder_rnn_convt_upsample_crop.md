@@ -19,7 +19,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transpo
 
 ### 1.2 `emit_rnn`: the empty-chunk gate
 
-`emit_rnn` (`builder.py:433-467`):
+`emit_rnn` (`wrappers.py:55-89`):
 
 ```
 nfr  = size(x, t)
@@ -32,17 +32,17 @@ h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
 
-With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_in`; the gate is `False`, so `(h1 − h_in)·False = 0` and the state is returned unchanged. `tests/test_rnn.py:35-56` checks exactly this: four 1-frame calls into a `k = 5` valid conv deliver nothing to the GRU and the hidden state stays all-zero (`:54`). Writing the selection as arithmetic rather than `torch.where` keeps it a plain elementwise op with a Python bool, so it traces and runs on any device without a mask tensor.
+With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_in`; the gate is `False`, so `(h1 − h_in)·False = 0` and the state is returned unchanged. `tests/test_rnn.py:35-56` checks exactly this: four 1-frame calls into a `k = 5` valid conv deliver nothing to the GRU and the hidden state stays all-zero (`wrappers.py:43`). Writing the selection as arithmetic rather than `torch.where` keeps it a plain elementwise op with a Python bool, so it traces and runs on any device without a mask tensor.
 
-`env[n]` is a **tuple** `(y_out, h')`. The original graph reads the RNN through `getitem` nodes (`y, _ = self.gru(...)`); `_emit` resolves a `getitem` on a tuple-valued `env` entry at build time (`builder.py:259-261`) instead of emitting a node, so those original `getitem`s vanish from the streaming graph. For an LSTM `h_in` is the pair of state placeholders, `h1` is unpacked with two builder-emitted `getitem`s, and `select` is applied to each (`:458-463`).
+`env[n]` is a **tuple** `(y_out, h')`. The original graph reads the RNN through `getitem` nodes (`y, _ = self.gru(...)`); `_emit` resolves a `getitem` on a tuple-valued `env` entry at build time (`wrappers.py:31-32`) instead of emitting a node, so those original `getitem`s vanish from the streaming graph. For an LSTM `h_in` is the pair of state placeholders, `h1` is unpacked with two builder-emitted `getitem`s, and `select` is applied to each (`builder.py:309-314`).
 
 ### 1.3 `emit_convt`: overlap-add with tail, drop and hold
 
-`emit_convt` (`builder.py:470-538`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
+`emit_convt` (`builder.py:321-374`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
 
 ```
 x1   = pad_to_≥1(x)
-full = convT_nobias(x1)                            # _StreamConvT / _FnConvT: bias None, time padding & output_padding zeroed
+full = convT_nobias(x1)                            # StreamConvT / FnConvT: bias None, time padding & output_padding zeroed
 Lf   = max(0, (n − 1)·s + k_eff)                   # real length of the contribution of n frames
 full = narrow(full, 0, Lf) · (n > 0)               # dummy frame contributes nothing
 ext  = pad(tail, right = n·s)                      # tau + n·s frames: old tail, then zeros
@@ -52,43 +52,43 @@ flush:   emit e1 = pad(acc, right = op) — everything, plus the output padding;
 drop : d = min(len(drop), len(e1)); e2 = e1[d:]; drop' = drop[:len(drop) − d]
 hold : buf = cat(hold, e2); keep = h (forward) or D (flush)
        y = buf[: max(0, len(buf) − keep)]; hold' = the rest
-out  = _AddBias(y)                                 # bias added once, here
+out  = AddBias(y)                                 # bias added once, here
 ```
 
 Two design decisions deserve a *why*:
 
-* **Bias after overlap-add.** `ConvTranspose` adds its bias once per output frame. Inside the overlap region two contributions are summed; if each carried the bias, overlapped frames would get it twice. Frames also sit in the `tail` across calls, so a bias would have to be subtracted and re-added. Hence `_StreamConvT` (`builder.py:90-102`) calls `F.conv_transpose*d` with `bias=None`, the tail is bias-free, and `_AddBias` (`:119-131`) adds `b.view(1, C, 1, …)` exactly once to the frames that are emitted. `tests/test_convtranspose.py:26-33` sets every bias to 3.0 to catch a double add.
+* **Bias after overlap-add.** `ConvTranspose` adds its bias once per output frame. Inside the overlap region two contributions are summed; if each carried the bias, overlapped frames would get it twice. Frames also sit in the `tail` across calls, so a bias would have to be subtracted and re-added. Hence `StreamConvT` (`wrappers.py:79-91`) calls `F.conv_transpose*d` with `bias=None`, the tail is bias-free, and `AddBias` (`wrappers.py:108-120`) adds `b.view(1, C, 1, …)` exactly once to the frames that are emitted. `tests/test_convtranspose.py:26-33` sets every bias to 3.0 to catch a double add.
 * **Drop as a length-only `int8` tensor.** The graph is functional: every piece of state must be a tensor that goes out and comes back. The only information "frames still to drop" needs is an integer, so it is stored as the *length* of a tensor of shape `(T,)` and dtype `int8` — `size(drop, 0)` reads it, `narrow(drop, 0, 0, L − d)` decrements it, and it costs one byte per remaining frame (zero at steady state, ch11 §3.2). `emit_crop_head` uses the same device.
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample` (`builder.py:541-554`): `x1 = pad_to_≥1(x)`, apply the original `nn.Upsample` module or the functional call with `x1` substituted, then `narrow(y, t, 0, nfr·f)`. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05.
+`emit_upsample` (`builder.py:377-386`): `x1 = pad_to_≥1(x)`, apply the original `nn.Upsample` module or the functional call with `x1` substituted, then `narrow(y, t, 0, nfr·f)`. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05.
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
-* `emit_crop_head` (`builder.py:557-568`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
-* `emit_crop_tail` (`:576-586`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
-* `_rest_index` (`:570-574`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry.py:557`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
+* `emit_crop_head` (`builder.py:389-400`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
+* `emit_crop_tail` (`builder.py:408-418`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
+* `_rest_index` (`builder.py:402-406`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/shape.py:78`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:433-467` `emit_rnn` | `gate` at `:450`, `select` at `:452-455`, tuple `env` at `:463/:467` |
-| tuple `getitem` resolution | `builder.py:259-261` | inside `_emit` |
-| convT emitter | `builder.py:470-538` `emit_convt` | `Lf` at `:496`, overlap-add `:501-504`, forward/flush `:505-510`, drop `:512-518`, hold `:522-536`, bias `:537-538` |
-| bias-free wrappers | `builder.py:90-116` `_StreamConvT`, `_FnConvT` | `_zero_time` on padding and output_padding |
-| bias module | `builder.py:119-131` `_AddBias` | `b.view(shape)` with `-1` on the channel dim |
+| RNN emitter | `streamization/wrappers.py:55-89` `emit_rnn` | `gate` at `builder.py:301`, `select` at `builder.py:303-306`, tuple `env` at `:463/:467` |
+| tuple `getitem` resolution | `wrappers.py:31-32` | inside `_emit` |
+| convT emitter | `builder.py:321-374` `emit_convt` | `Lf` at `builder.py:332`, overlap-add `builder.py:337-340`, forward/flush `builder.py:341-346`, drop `builder.py:348-354`, hold `builder.py:358-372`, bias `builder.py:373-374` |
+| bias-free wrappers | `wrappers.py:79-105` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
+| bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)` with `-1` on the channel dim |
 | constants | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:541-554` `emit_upsample` | `narrow(…, nfr·f)` |
-| crop emitters | `builder.py:557-586` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
+| upsample emitter | `builder.py:377-386` `emit_upsample` | `narrow(…, nfr·f)` |
+| crop emitters | `builder.py:389-418` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
 | empty-chunk test | `tests/test_rnn.py:35-56` | hidden untouched |
 | convT state test | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |
 
 `emit_rnn` in full:
 
 ```python
-# streamization/builder.py:433-467
+# streamization/builder.py:284-318
 def emit_rnn(self, n: Node, info: NodeInfo):
     spec = info.spec
     t = spec.time_dim
@@ -135,7 +135,7 @@ def emit_rnn(self, n: Node, info: NodeInfo):
 The overlap-add core and the forward / flush split:
 
 ```python
-# streamization/builder.py:496-510
+# streamization/builder.py:332-346
 Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
 full = self.narrow(full, t, 0, Lf)
 full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -156,7 +156,7 @@ else:
 The drop counter:
 
 ```python
-# streamization/builder.py:512-518
+# streamization/builder.py:348-354
 if "drop" in states:
     drop = self.state_in[states["drop"].name]
     Ld = self.size(drop, 0)
@@ -223,7 +223,7 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
     sub_4 = size_1 - min_1
     narrow_6 = s1_body_0_drop.narrow(0, 0, sub_4)               # drop' (shorter by d)               :518
     size_3 = narrow_5.size(2);  size_3 = None                   # Lb (unused: h = 0, no hold)        :526
-    body_0__bias = self.body_0__bias(narrow_5)                  # _AddBias                           :537-538
+    body_0__bias = self.body_0__bias(narrow_5)                  # AddBias                           :537-538
     body_1 = getattr(self.body, "1")(body_0__bias)              # ReLU: emit_copy
     ...
     return (body_2__bias, narrow_4, narrow_6, narrow_11, narrow_13)
@@ -311,7 +311,7 @@ The generated GRU block (`r.forward_gm.code`, trimmed) shows the gate:
     return (narrow_2, narrow_1, add_1)
 ```
 
-For an LSTM that returns its state tuple (`model_zoo/rnn.py:42-52`, `y * 2, (h, c)`), the code additionally has `getitem_2 = getitem_1[0]`, `getitem_3 = getitem_1[1]` (builder-emitted, `:459`), one `select` per state, and the output line `return ((mul_2, (add, add_1)), add, add_1)` — the original `(h, c)` getitems were resolved through the `env` tuple and the gated states appear both inside the model's output and as the carried states.
+For an LSTM that returns its state tuple (`model_zoo/rnn.py:42-52`, `y * 2, (h, c)`), the code additionally has `getitem_2 = getitem_1[0]`, `getitem_3 = getitem_1[1]` (builder-emitted, `builder.py:310`), one `select` per state, and the output line `return ((mul_2, (add, add_1)), add, add_1)` — the original `(h, c)` getitems were resolved through the `env` tuple and the gated states appear both inside the model's output and as the carried states.
 
 ## 4. Exercises
 
@@ -335,7 +335,7 @@ print([run1.feed(x[..., i:i + 1]).shape[-1] for i in range(4)])
 ```
 </details>
 
-**E2.** Explain, using `_AddBias.forward` (`builder.py:125-131`), what shape the bias is viewed as for a 2d transposed conv with time on the width axis, and why the same module works for both `nd = 1` and `nd = 2`.
+**E2.** Explain, using `AddBias.forward` (`wrappers.py:114-120`), what shape the bias is viewed as for a 2d transposed conv with time on the width axis, and why the same module works for both `nd = 1` and `nd = 2`.
 
 <details><summary>Answer</summary>
 

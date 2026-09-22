@@ -18,7 +18,7 @@ English version: [table_of_content.md](table_of_content.md)（每章皆有對應
 | 1 | [總覽：offline 與 streaming](ch01_overview_zh.md) | 什麼是 streamization、10 行 API、六階段 pipeline、如何跑 examples 與 tests | `README.md`、`streamization/__init__.py`、`examples/crnn.py` |
 | 2 | [`torch.fx` 入門](ch02_torch_fx_primer_zh.md) | 只講本 repo 用到的部分：`symbolic_trace` 與它的限制、`Graph`/`Node`/`GraphModule`、`Interpreter`/`ShapeProp`、原地改圖與建新圖（`node_copy`、`map_arg`、`lint`）、graph 裡的 Python int | `torch.fx`（本 repo 的用法留到第 8、12–13、14 章） |
 | 3 | [單一路徑網路的 receptive field](ch03_receptive_field_single_path_zh.md) | Distill 式 (1)–(10)：kernel/stride/padding、遞迴式與閉式解、區間 `[u0, v0]`、effective stride/padding、中心、dilation；它們如何對應到本 repo 的 `S, a, b` | `analysis.py:_pass_rf`、`report.py` |
-| 4 | [多路徑網路與分支對齊](ch04_multipath_alignment_zh.md) | Distill 式 (11)–(12)（stride 相等、中心相等）、`rf = 各路徑取最大`；`SYNC` node、`AlignmentError`、delay line、`MISALIGNED` 標記 | `analysis.py`、`registry.py:_elementwise` |
+| 4 | [多路徑網路與分支對齊](ch04_multipath_alignment_zh.md) | Distill 式 (11)–(12)（stride 相等、中心相等）、`rf = 各路徑取最大`；`SYNC` node、`AlignmentError`、delay line、`MISALIGNED` 標記 | `analysis.py`、`registry.py:elementwise_spec` |
 | 5 | [分數幀率與最小 hop](ch05_fractional_rates_and_min_hop_zh.md) | Distill 沒講的部分：transposed conv、nearest upsample、crop、RNN；`S` 是 `Fraction`；`min_hop = lcm(分子)` | `analysis.py`、`temporal.py` |
 | 6 | [Exact FIFO 語意：lookahead、warm-up、flush、steady state](ch06_exact_fifo_semantics_zh.md) | 以 left padding 當 FIFO 初始內容、吐出幀數 `N(T)`、為何 `flush()` 要逐層注入 right padding、與切塊方式無關、steady state 定理、keeping 與 working buffer | `README.md` "Semantics"、`analysis.py:_pass_counts` |
 

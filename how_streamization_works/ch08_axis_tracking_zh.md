@@ -74,7 +74,7 @@ def run_node(self, n):
         raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
 ```
 
-第 2 章練習 E4 說明過為什麼要自己寫 `run_node`：內建 `ShapeProp` 遇到例外會印出整段 traceback、再改丟 `RuntimeError`，`_Prop` 則把它轉成一行、指名 node 的 `AxisTrackingError`。`what` 是 `"example input is run"`、`"sequence length changes"`、`"batch size changes"` 之一，所以訊息會說「是哪一次 run」壞掉（§3.2）。接下來的第 41–53 行和內建版本一樣，用 `map_aggregate` 為每個 tensor 存 `TensorMetadata`（回傳 `(y, h)` 的 GRU 因此得到一個 tuple），另外多記一個 `meta["type"]`。`run_shape_props` 在 `:179-180` 用 `from None` 再丟一次錯誤，去掉 Interpreter 附加的「While executing …」雜訊。
+第 2 章練習 E4 說明過為什麼要自己寫 `run_node`：內建 `ShapeProp` 遇到例外會印出整段 traceback、再改丟 `RuntimeError`，`_Prop` 則把它轉成一行、指名 node 的 `AxisTrackingError`。`what` 是 `"example input is run"`、`"sequence length changes"`、`"batch size changes"` 之一，所以訊息會說「是哪一次 run」壞掉（§3.2）。接下來的第 41–53 行和內建版本一樣，用 `map_aggregate` 為每個 tensor 存 `TensorMetadata`（回傳 `(y, h)` 的 GRU 因此得到一個 tuple），另外多記一個 `meta["type"]`。`run_shape_props` 在 `registry/helpers.py:87-88` 用 `from None` 再丟一次錯誤，去掉 Interpreter 附加的「While executing …」雜訊。
 
 ### 2.2 規則本身
 
@@ -121,7 +121,7 @@ if length_step is None and d != L:
 * `_extend(x, t, d)` 沿時間軸 `t` 接上 `d` 份第 0 幀，所以第一個候選 `d = L` 正好就是 `2L`；之後才是 smooth numbers。若使用者傳了 `length_step`，就只試那一個。
 * 全部候選都失敗（`for … else`）時，丟出第一次失敗的錯誤 — 那通常是最有意義的一個。
 
-batch run（`:148-155`）是可選的：若失敗，警告會說「batch axis tracking disabled: node '…' …; pass batch_dim=None to silence」，所有 `batch_dim` 變成 `None`（§3.5）。第 156 行最後再用原本的輸入跑一次，讓 `node.meta` 停在 base shape 給後面的階段用。
+batch run（`registry/helpers.py:56-63`）是可選的：若失敗，警告會說「batch axis tracking disabled: node '…' …; pass batch_dim=None to silence」，所有 `batch_dim` 變成 `None`（§3.5）。第 156 行最後再用原本的輸入跑一次，讓 `node.meta` 停在 base shape 給後面的階段用。
 
 ### 2.4 一致性檢查
 
@@ -142,7 +142,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     return None
 ```
 
-這些就是第 3 章（conv）、第 5 章（transposed conv、upsample、crop）的 offline 輸出長度公式。`_check` 先處理幾種特例：輸出竟然隨長度改變的 `CONST`（`:227-228`，例如對動態長度做 `arange`）、時間軸變成 `None` 的非 `CONST`（`:234-235`，「time axis lost」），以及 placeholder、`output` node、tuple 輸出（直接略過）。然後找參考輸入（`:239-247`：第一個時間維等於 `spec.time_dim` 的輸入 node），對 base 與 longer 兩次 run 各比對一次：
+這些就是第 3 章（conv）、第 5 章（transposed conv、upsample、crop）的 offline 輸出長度公式。`_check` 先處理幾種特例：輸出竟然隨長度改變的 `CONST`（`registry/window.py:28-29`，例如對動態長度做 `arange`）、時間軸變成 `None` 的非 `CONST`（`registry/window.py:35-36`，「time axis lost」），以及 placeholder、`output` node、tuple 輸出（直接略過）。然後找參考輸入（`registry/window.py:40-48`：第一個時間維等於 `spec.time_dim` 的輸入 node），對 base 與 longer 兩次 run 各比對一次：
 
 ```python
 # streamization/axis.py:250-255
@@ -158,7 +158,7 @@ for run in ("base", "longer"):
 
 ### 2.5 主迴圈與延後錯誤
 
-`classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`:275-288`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
+`classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`registry/window.py:76-89`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
 
 ```python
 # streamization/axis.py:289-298
@@ -255,7 +255,7 @@ node 'mha': more than one dim ([1, 2]) varies with the sequence length: time axi
 UnsupportedOpError node 'mha': attention over the time axis is not streamable
 ```
 
-`run_shape_props` 發現 `mha` 的結果（`(y, attention 權重)`，後者是 `(B, T, T)`）有兩維在變，並把這個錯誤「存起來」。但 `classify_graph` 先跑 handler（`_FORBIDDEN_MODULES`，`registry.py:823`），使用者看到的是它的 `UnsupportedOpError`。
+`run_shape_props` 發現 `mha` 的結果（`(y, attention 權重)`，後者是 `(B, T, T)`）有兩維在變，並把這個錯誤「存起來」。但 `classify_graph` 先跑 handler（`_FORBIDDEN_MODULES`，`registry/names.py:84`），使用者看到的是它的 `UnsupportedOpError`。
 
 ### 3.4 `length_step` 搜尋與它的警告
 
@@ -304,19 +304,19 @@ print(infos["reshape"].batch_dim, infos["x"].batch_dim)
 None None
 ```
 
-要看 `_check` 對「錯的 handler」發作，暫時把 `getitem` 的 handler 換成一個故意說錯的版本：對 `x[..., 1:]` 回報 `crop = 2`（registry 用 `FUNCTION_TABLE` 依函數找 handler，第 9 章；`finally` 把原本的 handler 放回去）：
+要看 `_check` 對「錯的 handler」發作，註冊一個故意說錯的 `getitem` handler：對 `x[..., 1:]` 回報 `crop = 2`（registry 依函式物件找 handler，第 9 章；`scoped` 離開時會把原本的放回去）：
 
 ```python
-from streamization import registry
+from streamization.registry import REGISTRY, register_handler, scoped
 class Twice(nn.Module):
     def forward(self, x): return x[..., 1:]
-orig = registry.FUNCTION_TABLE[operator.getitem]
+orig = REGISTRY.lookup_function(operator.getitem)
 def bad(ctx):
     s = orig(ctx); s.crop = 2; return s
-registry.FUNCTION_TABLE[operator.getitem] = bad
-try: classify_graph(fx.symbolic_trace(Twice()), torch.randn(1, 2, 20))
-except AxisTrackingError as e: print(type(e).__name__, e)
-finally: registry.FUNCTION_TABLE[operator.getitem] = orig
+with scoped():
+    register_handler(operator.getitem, bad)
+    try: classify_graph(fx.symbolic_trace(Twice()), torch.randn(1, 2, 20))
+    except AxisTrackingError as e: print(type(e).__name__, e)
 ```
 
 ```
@@ -345,7 +345,7 @@ UnsupportedOpError node 'mul': uses the dynamic time length from 'size' (only vi
 
 `x.size(0)` 是無害的整數（`dyn_time = False`），`x.size(-1)` 才是動態的；`view` 被允許使用它 — builder 稍後會把那一項換成 chunk 的實際大小（`rewrite_time_size`，第 12 章 §1.5）。
 
-測試檔 `tests/test_axis.py` 涵蓋本章每一條規則：layout 鏈（`:10-27`）、被合併的軸（`:30-36`）、crop（`:39-63`）、沿時間變化的常數（`:76-86`）、動態長度（`:89-101`）、RNN tuple 輸出與最終 state 規則（`:104-123`）、batch 追蹤（`:126-132`）、失敗 node 的名字（`:135-146`）。
+測試檔 `tests/test_axis.py` 涵蓋本章每一條規則：layout 鏈（`:10-27`）、被合併的軸（`registry/context.py:17-23`）、crop（`registry/context.py:26-50`）、沿時間變化的常數（`registry/context.py:63-72`）、動態長度（`registry/context.py:76-88`）、RNN tuple 輸出與最終 state 規則（`:104-123`）、batch 追蹤（`registry/helpers.py:34-40`）、失敗 node 的名字（`registry/helpers.py:44-54`）。
 
 ## 4. 練習
 
@@ -381,7 +381,7 @@ print(inf["transpose"].out_time_dim, inf["transpose"].batch_dim)      # 0 2
 
 <details><summary>參考解答</summary>
 
-`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry.py:805`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry.py:185-187`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
+`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry/names.py:66`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry/helpers.py:93-95`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
 </details>
 
 ## 下一章

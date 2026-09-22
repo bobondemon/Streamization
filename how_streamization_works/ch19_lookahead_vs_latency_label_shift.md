@@ -62,7 +62,7 @@ Nothing in the library implements label shifting; it is a training-time decision
 | network lookahead (summary) | `streamization/analysis.py:47-49`, `:318-320` | first time-bearing output (`output_infos[0]`) |
 | `b` rule for windows | `streamization/analysis.py:132-135` | `b' = b + (k_eff − 1 − pl)·S`: symmetric padding → `b > 0`, left padding `pl = k_eff − 1` → `b' = b` |
 | when output `j` is emitted | `streamization/analysis.py:218` | `N = max(0, (pl + N_in − k_fwd)//s + 1)`: frame `j` exists once input `j·S + b` is in |
-| `flush()` frames | `streamization/builder.py:364-367` | each layer appends its own `pr` padding frames and counts with `k_eff`; for `S = 1` this emits the last `b` frames |
+| `flush()` frames | `streamization/wrappers.py:26-28` | each layer appends its own `pr` padding frames and counts with `k_eff`; for `S = 1` this emits the last `b` frames |
 | latency = lookahead + hop | `examples/demucs_dns48.py:100` (printed line `algorithmic latency`) | `d = 0` reading |
 | causal padding in the zoo | `model_zoo/conv.py:9-16` `CausalBlock` (`conv_causal_tcn` at `:19-21`), `model_zoo/residual.py:9-18` `ResBlock(causal=True)` | `ConstantPad1d((k−1)·d, 0)` / `F.pad(x, (k−1, 0))` |
 

@@ -42,7 +42,7 @@ Streamization/
                     priority band 表格、register_pointwise() / register_handler() / scoped()、
                     以及 emit 端的 register_compute()
     analysis.py     S/a/b、最小 hop H、frame 數模擬 N_n(T)、sync 判定與 surplus、StateSpec 大小、sync_details()
-    builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（_StreamConv/_StreamPool/_StreamConvT/_FnConvT/_AddBias）
+    builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（StreamConv/StreamPool/StreamConvT/FnConvT/AddBias）
     runner.py       StreamRunner(feed / flush / run / reset)、concat_outputs、verify_equivalence
     report.py       Report（to_table / to_dict）、measure_working_buffer（fx.Interpreter + storage 去重）
   model_zoo/  (84 models)
@@ -127,7 +127,7 @@ Steady state 必然存在：在 `T = mH` 時所有 `N_n` 為同斜率的仿射�
 - SYNC：**[變更]** 所有時間輸入都納入 `min`（有 state 的用 `cat(state, x)`，沒有的直接用 x）；各自 narrow 後以 `node_copy` 發出原 op。
 - RNN：`x1 = pad_to_≥1(x)`；`(out, h1) = rnn(x1, h)`；`y = narrow(out, n)`；`h' = h + (h1 - h)·(n > 0)`；env 為 `(y, h')` tuple 供原 getitem 取用。
 - CONVT：`full = convT_nobias(pad_to_≥1(x))` narrow 到 `(n-1)s+k_eff` 並乘 `(n>0)`；overlap-add 進 `pad(tail, n·s)`；forward 吐前 `n·s`、留 τ；
-  flush 接 `op` 個零全部釋放；drop 前 p frames（dummy 長度狀態）；hold 扣留 h（flush 改扣 D）；bias 以 `_AddBias` 在吐出時加。
+  flush 接 `op` 個零全部釋放；drop 前 p frames（dummy 長度狀態）；hold 扣留 h（flush 改扣 D）；bias 以 `AddBias` 在吐出時加。
 - UPSAMPLE：`narrow(upsample(pad_to_≥1(x)), 0, n·f)`；CROP_HEAD/CROP_TAIL：drop / hold FIFO 後補 `rest_index`。
 - Output：`(原輸出結構, *new_states)`；flush 簽名 `flush_gm(x_last, *states)`。
 

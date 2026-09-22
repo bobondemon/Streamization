@@ -156,8 +156,8 @@ A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames a
 |---|---|---|
 | `S, a, b` fields | `streamization/temporal.py:119-121` `NodeInfo.S/a/b` | `Fraction` (fractional `S` appears in chapter 5); `a = −inf` for RNNs |
 | `rf`, `lookahead` | `streamization/temporal.py:139-149` | `b − a + 1` (`inf` when `a = −inf`); `max(b, 0)` |
-| `k_eff` (dilation) | `streamization/registry.py:214-219` `_window_spec` | `k_eff = d·(k − 1) + 1` |
-| reading `k, s, d, pl` off a conv | `streamization/registry.py:232-244` (inside `_conv_module`) | the time-axis entry; how `"same"` is split |
+| `k_eff` (dilation) | `streamization/registry/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
+| reading `k, s, d, pl` off a conv | `streamization/registry/window.py:33-45` (inside `_conv_module`) | the time-axis entry; how `"same"` is split |
 | input node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
 | pointwise / layout | `streamization/analysis.py:130-131` | keep `(S, a, b)` |
 | **window rule** | `streamization/analysis.py:132-135` | the forward rule of §1.6 |
@@ -170,7 +170,7 @@ A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames a
 **Where a conv's `k, s, pl` come from.** Before the analysis, the registry reads every node's time-axis parameters (chapter 9). For `nn.Conv1d` / `Conv2d`:
 
 ```python
-# streamization/registry.py:232-244
+# streamization/registry/window.py:33-45
 k = m.kernel_size[ki]
 s = m.stride[ki]
 d = m.dilation[ki]
@@ -189,8 +189,8 @@ else:
 `m` is the conv module; `ki` is the position of the time axis among the kernel parameters (always 0 in 1-D; in 2-D it picks the H or the W entry). Numeric padding is the same at both ends (`pl = pr`); `"same"` splits the total `d·(k − 1)` into `total // 2` on the left and the rest on the right. These values, together with the dilation, go into the node's `TemporalSpec` (chapter 7), which is where `k_eff` is computed:
 
 ```python
-# streamization/registry.py:214-219
-def _window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, compute) -> TemporalSpec:
+# streamization/registry/window.py:15-20
+def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, compute) -> TemporalSpec:
     spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
                         pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, compute=compute)
     spec.extra["k"] = k

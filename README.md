@@ -273,5 +273,5 @@ ported yet.
 * Exact (non-interval) receptive-field sets across fractional-rate paths.
 * **torchao quantization**: accept graphs carrying [torchao](https://github.com/pytorch/ao) quantization nodes
   (`quantize_()`-converted linear / conv modules, quantize–dequantize ops, `AffineQuantizedTensor` weights) —
-  classify the (de)quantize ops as pointwise along time, let the streaming wrappers (`_StreamConv`, ...) reuse the
+  classify the (de)quantize ops as pointwise along time, let the streaming wrappers (`StreamConv`, ...) reuse the
   quantized weights instead of `m.weight`, and verify the stream against the *quantized* offline model.

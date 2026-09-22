@@ -65,7 +65,7 @@ How the sizes of these three states are simulated is in chapter 11 §1.4, the gr
 
 $$S' = \frac{S}{f}, \qquad a' = a - \frac{f - 1}{f} \cdot S, \qquad b' = b$$
 
-$b$ is unchanged (output $m$ never needs input past $m/f$), while $a$ moves left by almost one input frame. Only integer factors and `nearest` / `nearest-exact` are accepted (`registry.py:423-435`); linear interpolation is rejected (`tests/test_upsample.py:19-21`), because its output depends on two neighbouring input frames with weights that are not a fixed integer window.
+$b$ is unchanged (output $m$ never needs input past $m/f$), while $a$ moves left by almost one input frame. Only integer factors and `nearest` / `nearest-exact` are accepted (`registry/resample.py:55-67`); linear interpolation is rejected (`tests/test_upsample.py:19-21`), because its output depends on two neighbouring input frames with weights that are not a fixed integer window.
 
 ### 1.4 Cropping
 
@@ -74,7 +74,7 @@ A slice along time is not a window but a delay or a hold-back:
 * `x[..., c:]` (**CROP_HEAD**): output $m$ is input $m + c$, so $a' = a + c \cdot S$, $b' = b + c \cdot S$, $S$ unchanged. The stream *drops* the first $c$ frames at the start (a tiny `drop` state remembers how many are still to go).
 * `x[..., :-c]` (**CROP_TAIL**): output $m$ is input $m$, $(S, a, b)$ unchanged. But before flush the stream cannot know which frames are the last $c$, so it always *holds back* the newest $c$ frames (`hold` state) and drops them at flush.
 
-`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry.py:572-579`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
+`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry/shape.py:93-100`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
 
 ### 1.5 RNNs
 
@@ -146,12 +146,12 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 |---|---|---|
 | `Fraction` fields | `streamization/temporal.py:119-121`, `analysis.py:14` | `S, a, b` |
 | `rate` | `streamization/temporal.py:135-137` | `1 / S` |
-| convT parameters | `streamization/temporal.py:39-40`, `registry.py:381-386` `_convt_spec` | `p`, `op`, `k_eff` |
+| convT parameters | `streamization/temporal.py:39-40`, `registry/resample.py:13-18` `convt_spec` | `p`, `op`, `k_eff` |
 | convT length rule | `streamization/axis.py:216-217` | `(L − 1)·s − 2p + k_eff + op` |
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:136-151` | |
-| upsample restrictions | `streamization/registry.py:423-435` `_upsample_spec` | integer `f`, nearest only |
-| crop classification and restrictions | `streamization/registry.py:568-579` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
+| upsample restrictions | `streamization/registry/resample.py:55-67` `upsample_spec` | integer `f`, nearest only |
+| crop classification and restrictions | `streamization/registry/shape.py:89-100` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
 | `NEG_INF` | `streamization/temporal.py:11` | the RNN's `a` |
 | min hop and warning | `streamization/analysis.py:306-315` | `lcm` of numerators; non-multiple → warning |
 | per-call frames | `streamization/analysis.py:342-343` | `hop / S` |

@@ -136,14 +136,14 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 | placeholder / pointwise | `analysis.py:194-196, 205-206` | `T`, `N_in` |
 | window counts and FIFO size | `analysis.py:217-222` | `k_fwd`, `pl + N_in − s·N` |
 | `k_fwd` | `streamization/temporal.py:48-51` | `max(k_eff, s)` |
-| padding value | `streamization/temporal.py:37`, `registry.py:310, 335` | `NEG_INF if kind == "max" else 0.0` |
+| padding value | `streamization/temporal.py:37`, `registry/window.py:111, 335` | `NEG_INF if kind == "max" else 0.0` |
 | convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`, `drop`, `hold`, `h`/`c` |
 | init / steady / max | `analysis.py:181-186` `_mk_state`, `temporal.py:64-67` | `frames[T_steady]`, `frames.max()` |
 | bytes | `temporal.py:77-91` | frames × elements per frame × dtype size |
 | initial state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
 | `T_max`, `T_steady` | `analysis.py:329-332` | chapter 11 |
 | hop warning | `analysis.py:313-315` | non-multiple → periodic |
-| forward vs flush window | `streamization/builder.py:363-375` `emit_window` | chapter 12 §1.6 |
+| forward vs flush window | `streamization/wrappers.py:25-37` `emit_window` | chapter 12 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | warm up first, then measure one call |
 | tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:21-28` | |

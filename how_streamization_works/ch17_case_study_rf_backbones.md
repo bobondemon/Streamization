@@ -320,7 +320,7 @@ Every 3×3 stride-1 SAME conv has `pl = 1`; every pool has `k = s = 2, pl = 0`. 
 
 <details><summary>Answer</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry.py:565-566`, ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which is why the port uses the equivalent `MaxPool2d(1, stride)`. You do not need to edit `Bottleneck` to see the error; a single strided slice is enough:
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")` (`registry/shape.py:86-87`, ch18). The numbers would not change: a strided slice is the same window (`k = 1`, stride `s`, no padding), which is why the port uses the equivalent `MaxPool2d(1, stride)`. You do not need to edit `Bottleneck` to see the error; a single strided slice is enough:
 
 ```python
 from streamization.errors import UnsupportedOpError

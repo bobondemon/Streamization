@@ -19,7 +19,7 @@
 
 ### 1.2 `emit_rnn`：空 chunk 的 gate
 
-`emit_rnn`（`builder.py:433-467`）：
+`emit_rnn`（`wrappers.py:55-89`）：
 
 ```
 nfr  = size(x, t)
@@ -32,17 +32,17 @@ h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
 
-遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`:54`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
+遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`wrappers.py:43`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
 
-`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple 值的 `getitem` 解掉（`builder.py:259-261`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`:458-463`）。
+`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple 值的 `getitem` 解掉（`wrappers.py:31-32`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`builder.py:309-314`）。
 
 ### 1.3 `emit_convt`：帶 tail、drop、hold 的 overlap-add
 
-`emit_convt`（`builder.py:470-538`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
+`emit_convt`（`builder.py:321-374`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
 
 ```
 x1   = pad_to_≥1(x)
-full = convT_nobias(x1)                            # _StreamConvT / _FnConvT：bias None，時間軸 padding 與 output_padding 歸零
+full = convT_nobias(x1)                            # StreamConvT / FnConvT：bias None，時間軸 padding 與 output_padding 歸零
 Lf   = max(0, (n − 1)·s + k_eff)                   # n 幀貢獻的真實長度
 full = narrow(full, 0, Lf) · (n > 0)               # 假幀不貢獻任何東西
 ext  = pad(tail, right = n·s)                      # tau + n·s 幀：舊 tail，之後是零
@@ -52,43 +52,43 @@ flush:   吐出 e1 = pad(acc, right = op) — 全部，再加 output padding；t
 drop : d = min(len(drop), len(e1)); e2 = e1[d:]; drop' = drop[:len(drop) − d]
 hold : buf = cat(hold, e2); keep = h（forward）或 D（flush）
        y = buf[: max(0, len(buf) − keep)]; hold' = 其餘
-out  = _AddBias(y)                                 # bias 在這裡加、只加一次
+out  = AddBias(y)                                 # bias 在這裡加、只加一次
 ```
 
 兩個設計決定值得說明*為什麼*：
 
-* **Bias 在 overlap-add 之後加。** `ConvTranspose` 每個輸出幀只加一次 bias。重疊區裡兩段貢獻相加；若每段都帶 bias，重疊的幀會加到兩次。幀也會跨呼叫留在 `tail` 裡，bias 得先減再加。所以 `_StreamConvT`（`builder.py:90-102`）用 `bias=None` 呼叫 `F.conv_transpose*d`，tail 不含 bias，`_AddBias`（`:119-131`）在吐出的幀上恰好加一次 `b.view(1, C, 1, …)`。`tests/test_convtranspose.py:26-33` 把每個 bias 設成 3.0 來抓重複相加。
+* **Bias 在 overlap-add 之後加。** `ConvTranspose` 每個輸出幀只加一次 bias。重疊區裡兩段貢獻相加；若每段都帶 bias，重疊的幀會加到兩次。幀也會跨呼叫留在 `tail` 裡，bias 得先減再加。所以 `StreamConvT`（`wrappers.py:79-91`）用 `bias=None` 呼叫 `F.conv_transpose*d`，tail 不含 bias，`AddBias`（`wrappers.py:108-120`）在吐出的幀上恰好加一次 `b.view(1, C, 1, …)`。`tests/test_convtranspose.py:26-33` 把每個 bias 設成 3.0 來抓重複相加。
 * **Drop 是只有長度的 `int8` tensor。** Graph 是純函數：每一份 state 都必須是「送出去、再收回來」的 tensor。「還剩幾幀要丟」唯一需要的資訊是一個整數，所以它被存成 shape `(T,)`、dtype `int8` 的 tensor 的*長度* — `size(drop, 0)` 讀它、`narrow(drop, 0, 0, L − d)` 遞減它，每個待丟的幀花 1 byte（steady state 時是 0，第 11 章 §3.2）。`emit_crop_head` 用同樣的手法。
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample`（`builder.py:541-554`）：`x1 = pad_to_≥1(x)`，套用原始的 `nn.Upsample` module 或把 `x1` 代入 functional 呼叫，再 `narrow(y, t, 0, nfr·f)`。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
+`emit_upsample`（`builder.py:377-386`）：`x1 = pad_to_≥1(x)`，套用原始的 `nn.Upsample` module 或把 `x1` 代入 functional 呼叫，再 `narrow(y, t, 0, nfr·f)`。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
-* `emit_crop_head`（`builder.py:557-568`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
-* `emit_crop_tail`（`:576-586`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
-* `_rest_index`（`:570-574`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry.py:557`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
+* `emit_crop_head`（`builder.py:389-400`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
+* `emit_crop_tail`（`builder.py:408-418`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
+* `_rest_index`（`builder.py:402-406`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:433-467` `emit_rnn` | `gate` 在 `:450`、`select` 在 `:452-455`、tuple `env` 在 `:463/:467` |
-| tuple `getitem` 解析 | `builder.py:259-261` | 在 `_emit` 裡 |
-| convT emitter | `builder.py:470-538` `emit_convt` | `Lf` 在 `:496`、overlap-add `:501-504`、forward/flush `:505-510`、drop `:512-518`、hold `:522-536`、bias `:537-538` |
-| 無 bias 的 wrapper | `builder.py:90-116` `_StreamConvT`、`_FnConvT` | 對 padding 與 output_padding 做 `_zero_time` |
-| bias module | `builder.py:119-131` `_AddBias` | `b.view(shape)`，channel 維是 `-1` |
+| RNN emitter | `streamization/wrappers.py:55-89` `emit_rnn` | `gate` 在 `builder.py:301`、`select` 在 `builder.py:303-306`、tuple `env` 在 `:463/:467` |
+| tuple `getitem` 解析 | `wrappers.py:31-32` | 在 `_emit` 裡 |
+| convT emitter | `builder.py:321-374` `emit_convt` | `Lf` 在 `builder.py:332`、overlap-add `builder.py:337-340`、forward/flush `builder.py:341-346`、drop `builder.py:348-354`、hold `builder.py:358-372`、bias `builder.py:373-374` |
+| 無 bias 的 wrapper | `wrappers.py:79-105` `StreamConvT`、`FnConvT` | 對 padding 與 output_padding 做 `zero_time` |
+| bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)`，channel 維是 `-1` |
 | 常數 | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:541-554` `emit_upsample` | `narrow(…, nfr·f)` |
-| crop emitter | `builder.py:557-586` | `emit_crop_head`、`_rest_index`、`emit_crop_tail` |
+| upsample emitter | `builder.py:377-386` `emit_upsample` | `narrow(…, nfr·f)` |
+| crop emitter | `builder.py:389-418` | `emit_crop_head`、`_rest_index`、`emit_crop_tail` |
 | 空 chunk 測試 | `tests/test_rnn.py:35-56` | hidden 不變 |
 | convT state 測試 | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |
 
 `emit_rnn` 全文：
 
 ```python
-# streamization/builder.py:433-467
+# streamization/builder.py:284-318
 def emit_rnn(self, n: Node, info: NodeInfo):
     spec = info.spec
     t = spec.time_dim
@@ -135,7 +135,7 @@ def emit_rnn(self, n: Node, info: NodeInfo):
 Overlap-add 的核心與 forward / flush 的分岔：
 
 ```python
-# streamization/builder.py:496-510
+# streamization/builder.py:332-346
 Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
 full = self.narrow(full, t, 0, Lf)
 full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -156,7 +156,7 @@ else:
 Drop 計數器：
 
 ```python
-# streamization/builder.py:512-518
+# streamization/builder.py:348-354
 if "drop" in states:
     drop = self.state_in[states["drop"].name]
     Ld = self.size(drop, 0)
@@ -223,7 +223,7 @@ def forward(self, x, s0_body_0_tail, s1_body_0_drop, s2_body_2_tail, s3_body_2_d
     sub_4 = size_1 - min_1
     narrow_6 = s1_body_0_drop.narrow(0, 0, sub_4)               # drop'（縮短 d）                     :518
     size_3 = narrow_5.size(2);  size_3 = None                   # Lb（沒用到：h = 0、沒有 hold）      :526
-    body_0__bias = self.body_0__bias(narrow_5)                  # _AddBias                           :537-538
+    body_0__bias = self.body_0__bias(narrow_5)                  # AddBias                           :537-538
     body_1 = getattr(self.body, "1")(body_0__bias)              # ReLU：emit_copy
     ...
     return (body_2__bias, narrow_4, narrow_6, narrow_11, narrow_13)
@@ -311,7 +311,7 @@ empty chunk: out 0 h unchanged: True
     return (narrow_2, narrow_1, add_1)
 ```
 
-若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、`getitem_3 = getitem_1[1]`（builder 發出，`:459`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` — 原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
+若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、`getitem_3 = getitem_1[1]`（builder 發出，`builder.py:310`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` — 原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
 
 ## 4. 練習
 
@@ -335,7 +335,7 @@ print([run1.feed(x[..., i:i + 1]).shape[-1] for i in range(4)])
 ```
 </details>
 
-**E2.** 用 `_AddBias.forward`（`builder.py:125-131`）解釋：時間在寬度軸的 2d transposed conv，bias 會被 view 成什麼 shape？為什麼同一個 module 對 `nd = 1` 與 `nd = 2` 都能用？
+**E2.** 用 `AddBias.forward`（`wrappers.py:114-120`）解釋：時間在寬度軸的 2d transposed conv，bias 會被 view 成什麼 shape？為什麼同一個 module 對 `nd = 1` 與 `nd = 2` 都能用？
 
 <details><summary>參考解答</summary>
 

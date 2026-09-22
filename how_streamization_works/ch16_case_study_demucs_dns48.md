@@ -334,7 +334,7 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>Answer</summary>
 
-`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry.py:648-649`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
+`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry/pointwise.py:46-47`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
 
 ```python
 class Norm(nn.Module):

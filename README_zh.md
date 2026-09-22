@@ -198,4 +198,4 @@ def causal_avg_emit(ec: EmitCtx):
 * 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
 * 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
 * 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
-* **torchao 量化**：接受帶有 [torchao](https://github.com/pytorch/ao) quantization node 的 graph（經 `quantize_()` 轉換的 linear / conv 模組、quantize–dequantize op、`AffineQuantizedTensor` 權重）— 把 (de)quantize op 歸類為沿時間 pointwise，讓串流 wrapper（`_StreamConv` 等）直接重用量化後的權重而不是 `m.weight`，並以 *量化後的* offline 模型作為串流結果的驗證基準。
+* **torchao 量化**：接受帶有 [torchao](https://github.com/pytorch/ao) quantization node 的 graph（經 `quantize_()` 轉換的 linear / conv 模組、quantize–dequantize op、`AffineQuantizedTensor` 權重）— 把 (de)quantize op 歸類為沿時間 pointwise，讓串流 wrapper（`StreamConv` 等）直接重用量化後的權重而不是 `m.weight`，並以 *量化後的* offline 模型作為串流結果的驗證基準。

@@ -51,7 +51,7 @@ install_builtins()
 def _register(reg: Registry, target, handler: Callable, priority: int) -> None:
     """File `target` under the table its type calls for.
 
-    A tuple of nn.Module subclasses is a module entry, not a function one: MODULE_TABLE
+    A tuple of nn.Module subclasses is a module entry, not a function one: the module table
     stores tuples itself (the unary-activation sweep is one), so `(A, B)` must not fall
     through to the function table, where it could never match.
     """

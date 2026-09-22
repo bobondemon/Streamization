@@ -56,7 +56,7 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 | 進入點 | `streamization/__init__.py:15-42` `streamize` | 走完所有階段 |
 | Kind | `streamization/temporal.py:14-24` `Kind` | 10 個值 |
 | 每個 node 的時間行為 | `temporal.py:27-51` `TemporalSpec` | 由 `registry.py` 的 handler 填入（第 9 章） |
-| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:218` 與 `builder.py:367` 使用 |
+| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:218` 與 `builder.py:40` 使用 |
 | 攜帶的 tensor | `temporal.py:54-104` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
 | 每個 node 的紀錄 | `temporal.py:107-149` `NodeInfo` | 在 `axis.py:300-302` 建立 |
 | 結果 | `temporal.py:152-181` `StreamizeResult` | `init_state`、`runner` |
@@ -141,18 +141,18 @@ extra: dict = field(default_factory=dict)
 
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
-| `placeholder` | `registry.py:942` | `axis.py:236`、`analysis.py:113, 194, 292` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry.py:743` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry.py:485`（RNN） | `registry.py:59, 503`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry.py:486, 510, 514` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry.py:521, 523, 605, 613, 884` | `axis.py:277`、`registry.py:522, 612` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
-| `shape_of`、`rank` | `registry.py:590, 604` | `registry.py:518-520` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
-| `rewrite_time_size` | `registry.py:618`（`view` / `reshape`） | `builder.py:308` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
-| `rest_index` | `registry.py:575, 579` | `builder.py:571` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
-| `runs` | `axis.py:297` | `registry.py:67`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
-| `time_inputs` | `registry.py:169, 684` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
-| `k`、`d` | `registry.py:217-218, 384-385` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
-| `h0`、`h0_value` | `registry.py:487`、`analysis.py:300` | `analysis.py:275-281, 298` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
+| `placeholder` | `registry/core.py:132` | `axis.py:236`、`analysis.py:113, 194, 292` | 這是 graph 的輸入；`S = 1, a = b = 0` |
+| `output` | `registry/pointwise.py:141` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `outputs` | `registry/recurrent.py:35`（RNN） | `registry/context.py:46, 503`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/recurrent.py:36, 510, 514` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/shape.py:42, 523, 605, 613, 884` | `axis.py:277`、`registry/shape.py:43, 612` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `shape_of`、`rank` | `registry/shape.py:111, 604` | `registry/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
+| `rewrite_time_size` | `registry/shape.py:139`（`view` / `reshape`） | `builder.py:199` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
+| `rest_index` | `registry/shape.py:96, 579` | `builder.py:403` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
+| `runs` | `axis.py:297` | `registry/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
+| `time_inputs` | `registry/helpers.py:77, 684` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
+| `k`、`d` | `registry/window.py:18-19`、`registry/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
+| `h0`、`h0_value` | `registry/recurrent.py:37`、`analysis.py:300` | `analysis.py:275-281, 298` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
 
 `k_fwd` 是 `TemporalSpec` 唯一的衍生屬性：
 
@@ -221,7 +221,7 @@ def bytes_max(self) -> int:
     return self.max_frames * self.frame_numel * self.itemsize if self.time_dim is not None else self._fixed_bytes()
 ```
 
-帶時間軸的 state：bytes = 幀數 × `frame_numel` × 每個元素的 bytes（`itemsize`）；RNN state（`time_dim = None`）則由 `_fixed_bytes` 把 `shape` 裡的數字相乘，`'B'` 代入範例的 batch size。`concrete_shape(frames, batch_size)`（`:93-104`）同時代入 `'T'` 與 `'B'` 兩種符號，`init_state()` 就是呼叫它。
+帶時間軸的 state：bytes = 幀數 × `frame_numel` × 每個元素的 bytes（`itemsize`）；RNN state（`time_dim = None`）則由 `_fixed_bytes` 把 `shape` 裡的數字相乘，`'B'` 代入範例的 batch size。`concrete_shape(frames, batch_size)`（`wrappers.py:82-91`）同時代入 `'T'` 與 `'B'` 兩種符號，`init_state()` 就是呼叫它。
 
 ### 2.4 `NodeInfo`（`temporal.py:107-149`）
 
@@ -285,8 +285,8 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:279, 284, 397, 423, 430`（大多是防禦性檢查） |
-| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry.py:150, 155, 179, 570, 680`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 284, 397, 423, 430`（大多是防禦性檢查） |
+| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/helpers.py:58, 155, 179, 570, 680`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 
 ## 3. 手算範例：CRNN 的資料結構

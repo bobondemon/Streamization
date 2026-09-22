@@ -58,8 +58,8 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| delay line（延遲線）/ sync surplus | `SYNC` node 上逐分支的 FIFO，存放較快的分支已吐出、但最慢的分支還沒吐出的幀：`surplus_i(T) = N_i(T) − min_j N_j(T)`，以分支 `i` 自己的幀為單位。只有 surplus 曾經為正時才會建立 `sync` state。`analysis.py:207-216`、`builder.py:329-352` `emit_sync`。 | [ch04 §1.3](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
-| dilation（擴張）/ `k_eff` | 大小 `k`、dilation `d` 的 kernel 等同於大小 `k_eff = d·(k − 1) + 1` 的稠密 kernel；所有公式都用 `k_eff`。`temporal.py:33`、`registry.py:214-215`。 | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
+| delay line（延遲線）/ sync surplus | `SYNC` node 上逐分支的 FIFO，存放較快的分支已吐出、但最慢的分支還沒吐出的幀：`surplus_i(T) = N_i(T) − min_j N_j(T)`，以分支 `i` 自己的幀為單位。只有 surplus 曾經為正時才會建立 `sync` state。`analysis.py:207-216`、`builder.py:111-134` `emit_sync`。 | [ch04 §1.3](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
+| dilation（擴張）/ `k_eff` | 大小 `k`、dilation `d` 的 kernel 等同於大小 `k_eff = d·(k − 1) + 1` 的稠密 kernel；所有公式都用 `k_eff`。`temporal.py:33`、`registry/window.py:15-16`。 | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | drop state | 一個 shape `('T',)` 的 `int8` 張量，用它的 *長度* 記錄串流開頭還要丟掉幾幀：transposed conv 為 `max(0, p − s·N_in)`，`CROP_HEAD` 為 `max(0, c − N_in)`；steady state 時 0 bytes。`analysis.py:234-236, 242-245`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.3](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 
 ### E
@@ -74,14 +74,14 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | FIFO | 串流的契約：每個時間 node 都保有一個輸入緩衝，初始內容是它的 left padding；每次呼叫把 chunk 接上去、吐出所有已完全確定的輸出幀、留下其餘部分。不重算、不猜測。`README.md` "Semantics"。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md) |
-| flush | 串流結尾的呼叫（`runner.flush()` → `flush_gm`）：每個 window op 補上自己的 `pr` 幀 right padding，並改用 `k_eff` 而非 `k_fwd` 計數；transposed conv 釋放 tail，crop 釋放 `hold`。與「把網路輸入補零」不同。`builder.py:364-375`。 | [ch06 §1.4](ch06_exact_fifo_semantics_zh.md)、[ch12 §1.6](ch12_builder_window_and_sync_zh.md) |
+| flush | 串流結尾的呼叫（`runner.flush()` → `flush_gm`）：每個 window op 補上自己的 `pr` 幀 right padding，並改用 `k_eff` 而非 `k_fwd` 計數；transposed conv 釋放 tail，crop 釋放 `hold`。與「把網路輸入補零」不同。`wrappers.py:26-37`。 | [ch06 §1.4](ch06_exact_fifo_semantics_zh.md)、[ch12 §1.6](ch12_builder_window_and_sync_zh.md) |
 | frame（幀） | 張量時間軸上的一個索引。「net-input frames（網路輸入幀）」是網路輸入的幀；某個 node 自己的相鄰幀相距 `S` 個網路輸入幀。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 
 ### H
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:433-467` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
+| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`wrappers.py:55-89` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hold state | 已經算出、但仍可能被 offline 的右側裁切移除的幀，forward 路徑先扣住：transposed conv 為 `min(N2, h)` 幀，`CROP_TAIL` 為 `min(N_in, c)`。由 `flush` 釋放。`analysis.py:237-239, 246-249`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:311-315`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
 
@@ -97,7 +97,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry.py:235-242`（`_conv_module`）。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
+| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry/window.py:36-43`（`_conv_module`）。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
 | `length_step` | 軸追蹤用的第二個序列長度是 `L + length_step`（預設 `2L`）。只在 `L0 + k·P` 才合法的模型必須傳 `length_step=P`；否則 `axis.py:134-146` 會搜尋 smooth number 並警告。 | [ch08 §1.2](ch08_axis_tracking_zh.md)、[ch16 §1.3](ch16_case_study_demucs_dns48_zh.md) |
 | lookahead（前瞻） | `max(b, 0)`：一個輸出幀需要錨點 *之後* 多少個網路輸入幀。串流的前 `b` 個輸入幀什麼都不吐；exact streamer 的延遲是 `lookahead + hop`。`temporal.py:147-149`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md)、[ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 
@@ -114,7 +114,7 @@
 |---|---|---|
 | `N(T)` | 網路看過 `T` 個網路輸入幀後，某個 node 已吐出的幀數；由 `_pass_counts` 以 NumPy 向量在 `T = 0 .. T_max` 上模擬。window 鏈的封閉式為 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`。`analysis.py:189-271`。 | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.1](ch11_analysis_counts_and_states_zh.md) |
 | net-input frames（網路輸入幀） | 網路輸入（placeholder）的幀。`S`、`a`、`b`、`hop`、`T`、`rf`、`lookahead` 全都以這個單位計量。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:256, 288`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`wrappers.py:27, 288`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
 | `NodeInfo` | 逐 node 的分析紀錄：`time_dim`、`shape`、`dtype`、`spec`、`batch_dim`、`S`、`a`、`b`、`counts`（`N(T)`）、每次呼叫的幀數、`needs_sync`、`sync_surplus`、`states`，以及屬性 `rate`、`rf`、`lookahead`。`temporal.py:107-149`。 | [ch07 §2.4](ch07_pipeline_and_data_structures_zh.md) |
 
 ### P
@@ -130,7 +130,7 @@
 |---|---|---|
 | rate（幀率） | `1/S`：node 每個網路輸入幀吐出的幀數（`1, 1/2, 3/2, …`）；報表的 `rate` 欄。`temporal.py:135-137`。 | [ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | receptive field（感受野，`rf`） | 一個輸出幀可能依賴的網路輸入幀數：`rf = b − a + 1`（Distill 的 `r_0`，式 2）；RNN 之後為 `inf`。這是 *理論* 感受野，串流緩衝必須完整涵蓋它。`temporal.py:139-145`。 | [ch03 §1.1](ch03_receptive_field_single_path_zh.md) |
-| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry.py:910-926`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
+| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry/core.py:71-85`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
 
 ### S
 
@@ -141,7 +141,7 @@
 | `StateSpec` | 一個攜帶的 state：`name`、`owner`、`role`（`fifo`、`sync`、`tail`、`drop`、`hold`、`h`、`c`）、含 `'B'` / `'T'` 的符號 `shape`、`dtype`、`init_frames` / `init_value` / `init_tensor`、`steady_frames`、`max_frames`、`frame_numel`，以及 `bytes_steady` / `bytes_max`。`temporal.py:54-104`。 | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:119-121`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | `StreamizeResult` | `streamize()` 的回傳值：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、`analysis`（即 `Report`）、`example_batch`、`time_dim`，加上 `init_state()` 與 `runner()`。`temporal.py:152-181`。 | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
-| `SYNC` node（同步節點） | 有兩個以上 *相異* 帶時間軸輸入的 node（residual `add`、channel 方向的 `cat`）。分析要求 `S` 相等，取聯集區間 `[min a_i, max b_i]`，吐出 `min_i N_i` 幀，並在幀數不同處插入 delay line。`registry.py:142-170` `_elementwise`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
+| `SYNC` node（同步節點） | 有兩個以上 *相異* 帶時間軸輸入的 node（residual `add`、channel 方向的 `cat`）。分析要求 `S` 相等，取聯集區間 `[min a_i, max b_i]`，吐出 `min_i N_i` 幀，並在幀數不同處插入 delay line。`registry/helpers.py:50-78` `elementwise_spec`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
 
 ### T
 

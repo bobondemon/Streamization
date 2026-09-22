@@ -65,7 +65,7 @@ $$\tau = \max(k_{\mathrm{eff}} - s,\ 0), \qquad D = p + \max(0,\ s - k_{\mathrm{
 
 $$S' = \frac{S}{f}, \qquad a' = a - \frac{f - 1}{f} \cdot S, \qquad b' = b$$
 
-$b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往左移將近一個輸入幀。只接受整數倍率與 `nearest` / `nearest-exact`（`registry.py:423-435`）；線性插值會被拒絕（`tests/test_upsample.py:19-21`），因為它的輸出依賴相鄰兩個輸入幀、而且權重不是固定的整數視窗。
+$b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往左移將近一個輸入幀。只接受整數倍率與 `nearest` / `nearest-exact`（`registry/resample.py:55-67`）；線性插值會被拒絕（`tests/test_upsample.py:19-21`），因為它的輸出依賴相鄰兩個輸入幀、而且權重不是固定的整數視窗。
 
 ### 1.4 Crop
 
@@ -74,7 +74,7 @@ $b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往�
 * `x[..., c:]`（**CROP_HEAD**）：輸出 $m$ 是輸入 $m + c$，所以 $a' = a + c \cdot S$、$b' = b + c \cdot S$、$S$ 不變。串流版在一開始把前 $c$ 幀 *丟掉*（一個很小的 `drop` state 記得還剩幾幀要丟）。
 * `x[..., :-c]`（**CROP_TAIL**）：輸出 $m$ 就是輸入 $m$，$(S, a, b)$ 不變。但串流版在 flush 之前不知道哪些是最後 $c$ 幀，所以永遠 *扣住* 最新的 $c$ 幀（`hold` state），直到 flush 才把它們丟掉。
 
-`x[..., :c]`（固定長度的前綴）與 `x[..., -c:]`（固定長度的後綴）不能串流，會被拒絕（`registry.py:572-579`）：前者的輸出長度不隨輸入增長，後者要等到序列結束才知道從哪裡開始。
+`x[..., :c]`（固定長度的前綴）與 `x[..., -c:]`（固定長度的後綴）不能串流，會被拒絕（`registry/shape.py:93-100`）：前者的輸出長度不隨輸入增長，後者要等到序列結束才知道從哪裡開始。
 
 ### 1.5 RNN
 
@@ -146,12 +146,12 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 |---|---|---|
 | `Fraction` 欄位 | `streamization/temporal.py:119-121`、`analysis.py:14` | `S, a, b` |
 | `rate` | `streamization/temporal.py:135-137` | `1 / S` |
-| convT 參數 | `streamization/temporal.py:39-40`、`registry.py:381-386` `_convt_spec` | `p`、`op`、`k_eff` |
+| convT 參數 | `streamization/temporal.py:39-40`、`registry/resample.py:13-18` `convt_spec` | `p`、`op`、`k_eff` |
 | convT 長度規則 | `streamization/axis.py:216-217` | `(L − 1)·s − 2p + k_eff + op` |
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | convT / upsample / crop / RNN 的 `S, a, b` | `streamization/analysis.py:136-151` | |
-| upsample 的限制 | `streamization/registry.py:423-435` `_upsample_spec` | 整數 `f`、僅 nearest |
-| crop 的分類與限制 | `streamization/registry.py:568-579`（`_getitem` 內） | `CROP_HEAD` / `CROP_TAIL` |
+| upsample 的限制 | `streamization/registry/resample.py:55-67` `upsample_spec` | 整數 `f`、僅 nearest |
+| crop 的分類與限制 | `streamization/registry/shape.py:89-100`（`_getitem` 內） | `CROP_HEAD` / `CROP_TAIL` |
 | `NEG_INF` | `streamization/temporal.py:11` | RNN 的 `a` |
 | min hop 與警告 | `streamization/analysis.py:306-315` | 分子的 `lcm`；非倍數 → 警告 |
 | 每次呼叫的幀數 | `streamization/analysis.py:342-343` | `hop / S` |

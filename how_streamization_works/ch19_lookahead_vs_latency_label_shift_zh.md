@@ -62,7 +62,7 @@ Library 裡沒有任何東西實作 label 平移；那是訓練時的決定。�
 | 整個網路的 lookahead（摘要） | `streamization/analysis.py:47-49`、`:318-320` | 第一個帶時間軸的輸出（`output_infos[0]`） |
 | window 的 `b` 規則 | `streamization/analysis.py:132-135` | `b' = b + (k_eff − 1 − pl)·S`：對稱 padding → `b > 0`，左 padding `pl = k_eff − 1` → `b' = b` |
 | 輸出 `j` 何時被吐出 | `streamization/analysis.py:218` | `N = max(0, (pl + N_in − k_fwd)//s + 1)`：輸入 `j·S + b` 進來後幀 `j` 才存在 |
-| `flush()` 的幀 | `streamization/builder.py:364-367` | 每層接上自己的 `pr` 幀 padding、改用 `k_eff` 計數；`S = 1` 時吐出的就是最後 `b` 幀 |
+| `flush()` 的幀 | `streamization/wrappers.py:26-28` | 每層接上自己的 `pr` 幀 padding、改用 `k_eff` 計數；`S = 1` 時吐出的就是最後 `b` 幀 |
 | latency = lookahead + hop | `examples/demucs_dns48.py:100`（印出的 `algorithmic latency` 那行） | `d = 0` 的讀法 |
 | zoo 裡的 causal padding | `model_zoo/conv.py:9-16` `CausalBlock`（`conv_causal_tcn` 在 `:19-21`）、`model_zoo/residual.py:9-18` `ResBlock(causal=True)` | `ConstantPad1d((k−1)·d, 0)` / `F.pad(x, (k−1, 0))` |
 

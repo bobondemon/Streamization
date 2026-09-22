@@ -112,30 +112,30 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # the rest → new del
 add_2 = narrow_4 + narrow_5                               # the original add
 ```
 
-Note that `relu_1` has no "the remaining frames become the new delay line" step: its surplus is always 0, so `size_2 - min_1` is always 0, and the builder emits code like `narrow_6`, which takes out the remaining frames, only for branches with a delay line (`builder.py:350-351`). The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
+Note that `relu_1` has no "the remaining frames become the new delay line" step: its surplus is always 0, so `size_2 - min_1` is always 0, and the builder emits code like `narrow_6`, which takes out the remaining frames, only for branches with a delay line (`builder.py:132-133`). The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| `SYNC` vs `POINTWISE` | `streamization/registry.py:142-170` `_elementwise` (the decision at `:166-167`) | `SYNC` iff > 1 distinct time-bearing input |
-| time axes right-aligned | `registry.py:151-155` | every input's time dim must be the same distance from the right (exercise E4) |
-| inputs without a time axis | `registry.py:156-165` | must have size 1 at the time position (broadcastable) |
+| `SYNC` vs `POINTWISE` | `streamization/registry/helpers.py:50-78` `elementwise_spec` (the decision at `:166-167`) | `SYNC` iff > 1 distinct time-bearing input |
+| time axes right-aligned | `registry/helpers.py:59-63` | every input's time dim must be the same distance from the right (exercise E4) |
+| inputs without a time axis | `registry/helpers.py:64-73` | must have size 1 at the time position (broadcastable) |
 | Eq.(11): equal `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
 | union interval | `streamization/analysis.py:127-129` | `a = min`, `b = max` |
 | counts and surplus | `streamization/analysis.py:207-216` | `N = min`, one `sync` state per branch with surplus > 0 |
 | centres and the flag | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`, `misaligned`, `centre_spread` |
 | report line | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
-| copied as usual when no delay is needed | `streamization/builder.py:262` | `needs_sync == False` → an ordinary op (chapter 12) |
-| streaming code of the delay line | `streamization/builder.py:329-352` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |
+| copied as usual when no delay is needed | `streamization/builder.py:44` | `needs_sync == False` → an ordinary op (chapter 12) |
+| streaming code of the delay line | `streamization/builder.py:111-134` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |
 | tests | `tests/test_sync.py:9-19, 22-32, 61-70`, `tests/test_analysis.py:49-65, 77-112`, `tests/test_report.py:54-77` | |
 | zoo models | `model_zoo/residual.py:9-18` `ResBlock`, `:26-28` mixed causal / non-causal, `:75-87` strided branches | |
 
-**Classification.** The registry calls `_elementwise` for every element-wise op. In it, `ta` is the list of time-bearing inputs (each entry is `(input node, its time dim)`). The first half of the function does two layout checks (rows 2 and 3 of the table above); the last lines decide the kind:
+**Classification.** The registry calls `elementwise_spec` for every element-wise op. In it, `ta` is the list of time-bearing inputs (each entry is `(input node, its time dim)`). The first half of the function does two layout checks (rows 2 and 3 of the table above); the last lines decide the kind:
 
 ```python
-# streamization/registry.py:166-170
+# streamization/registry/helpers.py:74-78
 names = {a.name for a, _ in ta}
 kind = Kind.SYNC if len(names) > 1 else Kind.POINTWISE
 spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
@@ -178,7 +178,7 @@ elif k is Kind.SYNC:
 
 * `N` is the element-wise min of the branches' `counts`; `surplus` is each branch's extra frames (also an array), kept in `sync_surplus` for the report.
 * Only a branch whose surplus is ever above 0 needs a delay line: `needs_sync = True`, and `_mk_state` registers a state with role `sync`. Its size is the `surplus` array (steady and maximum are derived from it); it starts with 0 frames, value 0.0.
-* If no branch needs a delay line, `needs_sync` stays `False` and the builder copies the node as an ordinary op (`builder.py:262`).
+* If no branch needs a delay line, `needs_sync` stays `False` and the builder copies the node as an ordinary op (`builder.py:44`).
 
 **Centres and the flag (Eq. 12).** The report's "branch alignment" section comes from `sync_details`, for every branch of every merge point:
 
@@ -383,13 +383,13 @@ The repo's form also works for the merge node itself (the union interval) and st
 Delays depend only on differences in lookahead, not on operand order: the first `add` (`x + relu`) gets `x` delay 2 and `relu` delay 0; the second (`add + relu_1`) gets `relu_1` ($b = 1$) delay 1. The report prints `add: x [0, 0] centre=0 delay=2 | relu [0, 2] centre=1 delay=0` and `add_1: add [0, 2] centre=1 delay=0 | relu_1 [-1, 1] centre=0 delay=1`; the states are `s2_add_sync_x` (2 frames) and `s4_add_1_sync_relu_1` (1 frame) — the same 3 frames of delay, just attached to different nodes. Both nodes are still flagged.
 </details>
 
-**E4.** `tests/test_sync.py:61-70` computes `x * y.unsqueeze(1) + y[0]` with `x` of shape `(B, C, T)` and `y` of shape `(B, T)`, so the three operands are `(B, C, T)`, `(B, 1, T)` and `(T,)`. (a) Is the final `add` `SYNC` or `POINTWISE`? (b) How does `_elementwise` make sure the time axis of `(T,)` lines up with the other operands? (c) What happens with a fixed-length constant instead, `x + torch.ones(1, 1, 30)` (the input length is also 30)?
+**E4.** `tests/test_sync.py:61-70` computes `x * y.unsqueeze(1) + y[0]` with `x` of shape `(B, C, T)` and `y` of shape `(B, T)`, so the three operands are `(B, C, T)`, `(B, 1, T)` and `(T,)`. (a) Is the final `add` `SYNC` or `POINTWISE`? (b) How does `elementwise_spec` make sure the time axis of `(T,)` lines up with the other operands? (c) What happens with a fixed-length constant instead, `x + torch.ones(1, 1, 30)` (the input length is also 30)?
 
 <details><summary>Answer</summary>
 
 (a) `SYNC`: its two inputs `mul` and `getitem` (`y[0]`) both carry the time axis and are different nodes. Their $b$s are equal, so no delay line is needed.
 
-(b) `registry.py:151-155`: every time-bearing input's time dim must be the same distance from the *right* as the output's (`r − t == out_rank − out_t`). For `(T,)` that is $1 - 0 = 1$, for `(B, C, T)` $3 - 2 = 1$: equal — which matches PyTorch's right-aligned broadcasting rule.
+(b) `registry/helpers.py:59-63`: every time-bearing input's time dim must be the same distance from the *right* as the output's (`r − t == out_rank − out_t`). For `(T,)` that is $1 - 0 = 1$, for `(B, C, T)` $3 - 2 = 1$: equal — which matches PyTorch's right-aligned broadcasting rule.
 
 (c) Offline it runs at length 30, but when streamize test-runs the model at another length it fails:
 

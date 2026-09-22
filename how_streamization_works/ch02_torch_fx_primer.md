@@ -91,11 +91,11 @@ Apart from writing into `meta`, this repo never modifies the user's graph; whene
 |---|---|---|
 | `symbolic_trace` | `streamization/__init__.py:27`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
 | topological walk over `graph.nodes` | `streamization/analysis.py:302-303, 335-336`: one `for` loop per analysis pass | chapters 10–11 |
-| dispatch on `op` / `target` | `streamization/registry.py:938-964`: `call_function` looks up `FUNCTION_TABLE[n.target]`, `call_method` `METHOD_TABLE[n.target]` | chapter 9 |
+| dispatch on `op` / `target` | `streamization/registry/core.py:125-154`: `call_function` uses `reg.lookup_function(n.target)`, `call_method` `reg.lookup_method(n.target)` | chapter 9 |
 | `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:26-54` `_Prop`; `axis.py:127-156` runs it three times | chapter 8 |
 | `Interpreter` subclass | `streamization/report.py:18-34` `_LiveTracker`: records the storages each node's output owns | chapter 14 |
-| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:256, 288` (`node_copy`), `:304, 317` (`create_node`), `:324` (`map_arg`), `:596-607` (`lint`, `GraphModule`) | chapters 12–13 |
-| `int`-valued nodes | `streamization/registry.py:596-613` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
+| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/wrappers.py:27, 288` (`node_copy`), `:304, 317` (`create_node`), `:324` (`map_arg`), `:596-607` (`lint`, `GraphModule`) | chapters 12–13 |
+| `int`-valued nodes | `streamization/registry/shape.py:117-134` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
 
 ## 3. Worked example
 
