@@ -488,7 +488,9 @@ class StreamConv(nn.Module):
 
 `StreamPool` (`wrappers.py:59-76`) is the same idea: time padding set to 0, `ceil_mode` always `False` (`ceil_mode` is dealt with in the registry, chapter 9). A max-pool's FIFO is padded with `-inf`, so padding frames can never be the maximum; with 0 an all-negative input would come out wrong (exercise E4).
 
-`emit_window_compute` (`builder.py:268-271`) looks the recipe up by `spec.compute["type"]`, which the registry has filled in beforehand (chapter 7); the recipes themselves are in `registry/recipes.py`:
+Which computation ④ actually emits is decided by the note the registry left in
+`spec.compute["type"]` (chapter 7, chapter 9 §2.11). The code that reads that note is a
+**recipe**, and the five built-in WINDOW recipes are in `registry/recipes.py`:
 
 | `compute["type"]` | emitted compute step |
 |---|---|
@@ -499,7 +501,9 @@ class StreamConv(nn.Module):
 
 The last row deserves a remark: the registry treats `F.pad` as a window with `k = 1, s = 1` (chapter 9), whose time-axis padding frames are supplied by the FIFO (left) and flush (right), so the compute step is left with the non-time padding only.
 
-The recipes are not branches of a function here; they are entries in the same registry as the handlers, keyed by `(Kind, compute["type"])` (chapter 9 §2.11). `emit_window_compute` is the lookup:
+Recipes live in the same registry as the handlers, keyed by `(Kind, compute["type"])`.
+`emit_window_compute` is that lookup; it wraps the prepared `pb` in an `EmitCtx` and hands it
+to the recipe:
 
 ```python
 # streamization/builder.py:268-274
@@ -512,7 +516,30 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-and the `conv_module` recipe is:
+`EmitCtx` (`registry/emit.py:38-115`) is the `ec` of chapter 9 §2.11. It carries only what a
+recipe needs, in three groups:
+
+| | member | what for |
+|---|---|---|
+| this node | `ec.node`, `ec.spec`, `ec.compute`, `ec.target`, `ec.name` | the note and the spec itself |
+| | `ec.ki` | `spec.kernel_index` — which entry of a padding tuple is time (`None` for the `pad` recipe, which has no time entry) |
+| | `ec.x`, `ec.src` | the prepared input (this is `pb`), and the time-bearing input node of the original graph |
+| | `ec.final` | is this the flush graph? |
+| getting modules | `ec.module()`, `ec.submodule(target)` | fetch a module from the *original* graph |
+| | `ec.new_module(name, m)` | put a wrapper into `root`, return the uniquified name |
+| | `ec.keep_module(target)` | carry the original module over unchanged |
+| making nodes | `ec.call_module`, `ec.call_function`, `ec.copy_node`, `ec.lookup`, `ec.value` | emit into the new graph |
+| | `ec.graph` | the new graph itself, for anything the above does not cover |
+| | `ec.err(reason)` | raise an `UnsupportedOpError` naming this node |
+
+What it deliberately does **not** carry is `root` itself, `state_in` / `state_out`, and the
+lengths. State and lengths are handled by `emit_window` on either side of the call (§1.6);
+`root` is withheld because both graphs share one dict (§1.9), so a recipe writing a fixed name
+would clobber the other graph's copy — that is what `new_module` is for. For the same reason a
+recipe must not modify a module of the original graph in place: it is called twice, once per
+graph, so it may only **wrap**.
+
+The `conv_module` recipe does exactly that:
 
 ```python
 # streamization/registry/recipes.py:27-31

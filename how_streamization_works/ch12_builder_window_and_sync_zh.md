@@ -488,7 +488,7 @@ class StreamConv(nn.Module):
 
 `StreamPool`（`wrappers.py:59-76`）是同樣的想法：時間項 padding 設 0，`ceil_mode` 一律用 `False`（`ceil_mode` 的處理在 registry，第 9 章）。max-pool 的 FIFO 用 `-inf` 當 padding 值，padding 幀永遠不會成為最大值；如果用 0，輸入全為負數時就錯了（練習 E4）。
 
-`emit_window_compute`（`builder.py:268-271`）依 registry 事先放好的 `spec.compute["type"]`（第 7 章）查出對應的 recipe；recipe 本身放在 `registry/recipes.py`：
+④ 實際產生哪一種計算，由 registry 事先放在 `spec.compute["type"]` 的那張便條決定（第 7 章、第 9 章 §2.11）。負責讀便條的程式叫 **recipe**，五個 WINDOW 的內建 recipe 都在 `registry/recipes.py`：
 
 | `compute["type"]` | 產生的計算 |
 |---|---|
@@ -499,7 +499,7 @@ class StreamConv(nn.Module):
 
 最後一列值得多說一句：`F.pad` 在 registry 裡被當成 `k = 1, s = 1` 的 window（第 9 章），它在時間軸補的幀由 FIFO（左）與 flush（右）提供，所以計算步驟只剩非時間軸的 padding。
 
-這些 recipe 在這裡已經不是某個函式的分支，而是與 handler 放在同一個 registry 裡的項目，以 `(Kind, compute["type"])` 為 key（第 9 章 §2.11）。`emit_window_compute` 就是那次查表：
+recipe 和 handler 放在同一個 registry 裡，以 `(Kind, compute["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
 
 ```python
 # streamization/builder.py:268-274
@@ -512,7 +512,24 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-而 `conv_module` 這個 recipe 是：
+`EmitCtx`（`registry/emit.py:38-115`）就是第 9 章 §2.11 裡那個 `ec`。它只給 recipe 需要的東西，分三類：
+
+| | 成員 | 用途 |
+|---|---|---|
+| 這個 node 的資料 | `ec.node`、`ec.spec`、`ec.compute`、`ec.target`、`ec.name` | 便條與 spec 本身 |
+| | `ec.ki` | `spec.kernel_index`，padding tuple 裡哪一項是時間（`pad` recipe 沒有時間項，是 `None`） |
+| | `ec.x`、`ec.src` | 備妥的輸入（就是 `pb`），與原圖裡帶時間的那個輸入 node |
+| | `ec.final` | 現在建的是 flush graph 嗎 |
+| 取得 module | `ec.module()`、`ec.submodule(target)` | 從**原圖**拿 module |
+| | `ec.new_module(name, m)` | 把 wrapper 放進 `root`，回傳唯一化後的名字 |
+| | `ec.keep_module(target)` | 原封不動沿用原圖的 module |
+| 產生 node | `ec.call_module`、`ec.call_function`、`ec.copy_node`、`ec.lookup`、`ec.value` | 在新 graph 裡產生 node |
+| | `ec.graph` | 新 graph 本身，給上面沒涵蓋到的情況 |
+| | `ec.err(reason)` | 丟出指名這個 node 的 `UnsupportedOpError` |
+
+刻意**沒有**的是 `root` 本身、`state_in` / `state_out`、以及長度。state 與長度由 `emit_window` 在 recipe 前後處理掉了（§1.6）；`root` 不給，是因為兩張 graph 共用同一個 dict（§1.9），recipe 若自己寫入固定名字會蓋掉另一張 graph 的那份 —— 要用 `new_module`。同樣的理由，recipe 不可以就地修改原圖的 module：它會被呼叫兩次，一張 graph 一次，所以只能**包一層**，不能改。
+
+`conv_module` 這個 recipe 正是這樣做的：
 
 ```python
 # streamization/registry/recipes.py:27-31
