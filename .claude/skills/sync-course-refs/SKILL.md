@@ -22,8 +22,9 @@ Most of the work is mechanical and belongs to the script, not to you:
 before the refactor, or `git merge-base main HEAD`. Read the dry run, then drop `--dry-run`.
 
 It re-resolves each reference by finding the code the old line range held, so a symbol that
-moved to another file is followed there. It leaves a reference alone when that code is still
-where the reference says, so a run against an unchanged tree changes nothing.
+moved to another file is followed there. It handles both `file.py:12-20` anchors and the
+prose shorthand ("Lines 36-43", "第 36-43 行"). It leaves a reference alone when that code is
+still where the reference says, so a run against an unchanged tree changes nothing.
 
 Then verify:
 
@@ -34,9 +35,13 @@ Then verify:
 ## What the tool hands back to you
 
 **Refusals.** The script refuses rather than guesses when the old code now appears in more
-than one place, nowhere, or across several files. These are the interesting ones: the code
-itself changed, so the *prose* around the reference usually has to change too. Read the
-section and decide; do not just pick a plausible line.
+than one place, nowhere, or across several files. Read the section and decide; do not just
+pick a plausible line. Two shapes are common:
+
+- *The code changed*, so the prose around the reference usually has to change with it.
+- *One line of it is now duplicated.* A chain like `analysis.py:113, 194, 292` — three sites
+  that all read `if spec.extra.get("placeholder"):` — is refused whole, because no single
+  line identifies which is which. The surrounding text usually makes the order obvious.
 
 **Renames.** The matcher compares source text, so a renamed symbol makes its own references
 unfindable and every one of them turns into a refusal. Fill in `RENAMES` at the top of the
@@ -54,9 +59,10 @@ file, a quoted block whose first line the author simplified. Scan them; do not c
 - **Prose whose claim is now false.** A reference can be re-anchored and still mislead — after
   the registry refactor, ch18 told the reader to "add a branch to `emit_window_compute`", a
   function that no longer has branches. Wherever the mechanism changed, read the paragraph.
-- **A reference that now crosses a file boundary.** The prose shorthand ("Lines 46-47",
-  "第 46-47 行") means *the file this section quotes*. If the target moved to another file,
-  renumbering it silently points at the wrong file — write the file name instead.
+- **Prose shorthand whose target moved to another file.** "Lines 46-47" means *the file this
+  section quotes*, so renumbering it would silently point at the wrong file. The script
+  refuses these with "write the file name rather than a bare number" — do that, and put the
+  file in the sentence.
 - **Both languages.** Every chapter has a `_zh` twin. The zh wording differs, so a replacement
   that works on one often misses the other; check each file's count rather than assuming.
 

@@ -411,9 +411,58 @@ def fix(since: str, dry_run: bool) -> None:
             repairs.append(f"{md.name}: {name}:{parts} -> {new}")
             return new
 
+        # Prose first, while the block headers still spell the file the prose was written
+        # against; rewriting the headers first would lose that.
+        text = _fix_prose_in(md, text, since, old_of)
         text = CHAIN.sub(repl, text)
         if text != original and not dry_run:
             md.write_text(text)
+
+
+def _fix_prose_in(md: pathlib.Path, text: str, since: str, old_of) -> str:
+    """Re-anchor "Lines 36-43" / "第 36-43 行", which are relative to the block above them."""
+    out, cur = [], None
+    for line in text.split("\n"):
+        h = HDR.match(line.strip())
+        if h:
+            cur = h.group(1)
+            out.append(line)
+            continue
+        if cur is None or NAMES_OWN_TARGET.search(line):
+            out.append(line)
+            continue
+
+        def repl(m: re.Match) -> str:
+            a = int(m.group(1) or m.group(3))
+            b = int(m.group(2) or m.group(4) or a)
+            p = resolve(cur)
+            old = old_of(cur) if p is not None else None
+            if old is None or b > len(old):
+                return m.group(0)
+            if p is not None and _matches_here(p, a, b, old, a, b):
+                return m.group(0)                      # still the same code
+            hits = _locate(old, a, b)
+            if len(hits) != 1:
+                what = "no longer exists" if not hits else f"now appears in {len(hits)} places"
+                refusals.append(f"{md.name}: '{m.group(0)}' ({cur}) {what}; the code changed "
+                                f"-- check the prose around it")
+                return m.group(0)
+            rel, x, y = hits[0]
+            if p is None or ROOT / rel != p:
+                # The shorthand means "the file this section quotes". Renumbering it would
+                # silently point at the wrong file, so it has to name the file instead.
+                refusals.append(f"{md.name}: '{m.group(0)}' now lives in {_short(rel)}:{x}-{y}, "
+                                f"not {cur}; write the file name rather than a bare number")
+                return m.group(0)
+            new_txt = (f"第 {x}-{y} 行" if m.group(1) or m.group(2) else
+                       f"{m.group(0).split()[0]} {x}-{y}")
+            if x == y:
+                new_txt = f"第 {x} 行" if m.group(1) or m.group(2) else f"{m.group(0).split()[0]} {x}"
+            repairs.append(f"{md.name}: '{m.group(0)}' -> '{new_txt}' ({cur})")
+            return new_txt
+
+        out.append(PROSE.sub(repl, line))
+    return "\n".join(out)
 
 
 def main() -> int:
