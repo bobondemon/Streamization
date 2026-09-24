@@ -15,9 +15,17 @@ break during the registry refactor -- each earlier check was blind to the next k
   4. The `# streamization/<file>:<lines>` header of a quoted code block, against the code
      the block actually quotes.
 
+With --fix it also repairs them, by taking the code an old reference pointed at in a base
+revision and finding that same code in the working tree. Identity, not arithmetic offsets,
+so a symbol that moved to another file is followed there. A reference whose code now appears
+in more than one place, or nowhere, is left alone and reported: those are the ones where the
+code itself changed and the surrounding prose probably has to change with it.
+
 Usage:
-    python how_streamization_works/tools/check_doc_refs.py       # errors only; exit 1 if any
-    python how_streamization_works/tools/check_doc_refs.py -v    # and the judgement calls
+    python .../check_doc_refs.py                 # errors only; exit 1 if any
+    python .../check_doc_refs.py -v              # and the judgement calls
+    python .../check_doc_refs.py --fix --since HEAD~3    # re-anchor against that revision
+    python .../check_doc_refs.py --fix --since HEAD~3 --dry-run
 """
 from __future__ import annotations
 
@@ -25,6 +33,7 @@ import argparse
 import ast
 import pathlib
 import re
+import subprocess
 import sys
 
 DOCS = pathlib.Path(__file__).resolve().parent.parent     # how_streamization_works/
@@ -259,12 +268,181 @@ def check_blocks() -> int:
     return n
 
 
+# --------------------------------------------------------------------------------------
+# --fix: re-anchor references against a base revision
+# --------------------------------------------------------------------------------------
+
+# Renames applied to the old source before matching. A rename makes the old text unfindable,
+# so without this every reference into a renamed symbol looks like "the code changed".
+# Extend this when a refactor renames things; a stale entry is harmless.
+RENAMES: dict[str, str] = {}
+
+refusals: list[str] = []
+repairs: list[str] = []
+
+
+def _git_show(rev: str, path: str) -> list[str] | None:
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=ROOT,
+                       capture_output=True, text=True)
+    return r.stdout.split("\n") if r.returncode == 0 else None
+
+
+def _apply_renames(text: str) -> str:
+    if not RENAMES:
+        return text
+    pat = re.compile(r"\b(" + "|".join(sorted(map(re.escape, RENAMES), key=len, reverse=True)) + r")\b")
+    return pat.sub(lambda m: RENAMES[m.group(1)], text)
+
+
+def _candidates() -> list[str]:
+    out = []
+    for d in SEARCH_DIRS:
+        base = ROOT / d if d else ROOT
+        if base.is_dir():
+            out += [p.relative_to(ROOT).as_posix() for p in sorted(base.glob("*.py"))]
+    return sorted(set(out))
+
+
+def _locate(old_lines: list[str], a: int, b: int) -> list[tuple[str, int, int]]:
+    """Where do old lines a..b live now? Compares non-blank lines only, ignoring indentation."""
+    core = [_apply_renames(l).strip() for l in old_lines[a - 1:b] if l.strip()]
+    if not core:
+        return []
+    hits = []
+    for rel in _candidates():
+        src = lines_of(ROOT / rel)
+        nb = [(i + 1, l.strip()) for i, l in enumerate(src) if l.strip()]
+        for j in range(len(nb) - len(core) + 1):
+            if [t for _, t in nb[j:j + len(core)]] == core:
+                # no break: the same few lines often appear twice in one file (the two
+                # padding='same' checks, the two pad_value lines), and collapsing them
+                # onto the first match would silently merge two distinct references
+                hits.append((rel, nb[j][0], nb[j + len(core) - 1][0]))
+    return hits
+
+
+def _matches_here(p: pathlib.Path, na: int, nb_: int, old: list[str], oa: int, ob: int) -> bool:
+    """Does `p`'s lines na..nb_ still hold what old lines oa..ob held?"""
+    want = [_apply_renames(l).strip() for l in old[oa - 1:ob] if l.strip()]
+    src = lines_of(p)
+    if not want or nb_ > len(src):
+        return False
+    got = [l.strip() for l in src[na - 1:nb_] if l.strip()]
+    return got == want
+
+
+def _short(rel: str) -> str:
+    return rel[len("streamization/"):] if rel.startswith("streamization/") else rel
+
+
+def fix(since: str, dry_run: bool) -> None:
+    """Rewrite `file.py:A-B` references that the base revision can explain."""
+    old_cache: dict[str, list[str] | None] = {}
+
+    def old_of(name: str) -> list[str] | None:
+        p = resolve(name)
+        if p is None:
+            return None
+        rel = p.relative_to(ROOT).as_posix()
+        if rel not in old_cache:
+            old_cache[rel] = _git_show(since, rel)
+        return old_cache[rel]
+
+    for md in docs():
+        text = md.read_text()
+        original = text
+
+        def repl(m: re.Match) -> str:
+            name, parts = m.group(1), m.group(2)
+            p = resolve(name)
+            if p is None:
+                return m.group(0)
+            src = lines_of(p)
+            # Whether the reference still *looks* valid is not the question -- after a line
+            # shift it points at real but wrong code. The question is where the code it named
+            # at `since` lives now, so every reference is re-resolved.
+            still_valid = all(
+                1 <= int(q.split("-")[0]) and int(q.split("-")[-1]) <= len(src)
+                and any(src[i - 1].strip()
+                        for i in range(int(q.split("-")[0]), int(q.split("-")[-1]) + 1))
+                for q in (t.strip() for t in parts.split(",")))
+
+            old = old_of(name)
+            if old is None:
+                if not still_valid:
+                    refusals.append(f"{md.name}: {name} does not exist at {since}")
+                return m.group(0)
+
+            new_parts, files = [], set()
+            for part in parts.split(","):
+                part = part.strip()
+                a = int(part.split("-")[0])
+                b = int(part.split("-")[-1])
+                if b > len(old):
+                    if not still_valid:
+                        refusals.append(f"{md.name}: {name}:{part} is past the end of {name} "
+                                        f"at {since} too")
+                    return m.group(0)
+                if _matches_here(p, a, b, old, a, b):
+                    new_parts.append(part)            # still the same code; leave it alone
+                    files.add(p.relative_to(ROOT).as_posix())
+                    continue
+                hits = _locate(old, a, b)
+                if len(hits) != 1:
+                    what = "no longer exists" if not hits else f"now appears in {len(hits)} places"
+                    msg = (f"{md.name}: {name}:{part} {what}; the code changed -- "
+                           f"check the prose around it")
+                    (refusals if not still_valid else notes).append(msg)
+                    return m.group(0)
+                rel, x, y = hits[0]
+                files.add(rel)
+                new_parts.append(str(x) if x == y and "-" not in part else f"{x}-{y}")
+            if len(files) > 1:
+                refusals.append(f"{md.name}: {name}:{parts} now spans {len(files)} files "
+                                f"({', '.join(sorted(_short(f) for f in files))}); split it by hand")
+                return m.group(0)
+            rel = files.pop()
+            # keep however the doc already spells the file when it has not moved, so a
+            # correct reference is never churned just to normalise its prefix
+            spelling = name if resolve(name) == ROOT / rel else _short(rel)
+            new = f"{spelling}:{', '.join(new_parts)}"
+            if new == m.group(0):
+                return m.group(0)                     # already anchored correctly
+            repairs.append(f"{md.name}: {name}:{parts} -> {new}")
+            return new
+
+        text = CHAIN.sub(repl, text)
+        if text != original and not dry_run:
+            md.write_text(text)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="also print judgement calls that are usually fine")
+    ap.add_argument("--fix", action="store_true",
+                    help="re-anchor stale references against --since")
+    ap.add_argument("--since", metavar="REV",
+                    help="the revision the references were written against, e.g. HEAD~3")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="with --fix, report what would change without writing")
     args = ap.parse_args()
+
+    if args.fix:
+        if not args.since:
+            ap.error("--fix needs --since REV (the revision the references still match)")
+        fix(args.since, args.dry_run)
+        verb = "would repair" if args.dry_run else "repaired"
+        print(f"  {verb} {len(repairs)} reference(s) against {args.since}")
+        for r in repairs if args.verbose or args.dry_run else []:
+            print(f"    {r}")
+        if refusals:
+            print(f"\n  left alone, {len(refusals)} reference(s) the base revision cannot explain:")
+            for r in dict.fromkeys(refusals):
+                print(f"    {r}")
+        print()
+        _lines_cache.clear()          # re-read the docs we just rewrote
 
     counts = {
         "anchors (file.py:N, chains expanded)": check_anchors(),
