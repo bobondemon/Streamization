@@ -28,7 +28,7 @@
 
 ### 1.3 `verify_equivalence`
 
-`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None)`（`runner.py:79-95`）先算一次 `ref = gm(x)`，對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`（`tests/conftest.py:11-30`）用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它。
+`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None, min_scale=None)`（`runner.py:79-108`）先算一次 `ref = gm(x)`，要求每個浮點輸出的峰值至少 `min_scale`（預設 `100 · atol`，否則 `allclose` 分不出它和全 0），對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`（`tests/conftest.py:12-47`）在 float64 下用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它（ch15）。
 
 ### 1.4 `Report`
 
@@ -76,7 +76,7 @@
 | runner | `runner.py:22-61` `StreamRunner` | `reset :30`、`feed :34`、`flush :40`、`run :47` |
 | chunk 大小檢查 | `runner.py:59` | `"chunk_sizes must sum to the sequence length"` |
 | 輸出 pytree | `runner.py:64-76` `concat_outputs` | 非時間葉子取 `items[-1]`（`:73`） |
-| 等價性 | `runner.py:79-95` `verify_equivalence` | shape 斷言 `:91`、worst `:93`、allclose `:94` |
+| 等價性 | `runner.py:79-108` `verify_equivalence` | shape 斷言 `:104`、worst `:106`、allclose `:107` |
 | storage 記錄器 | `streamization/report.py:18-34` `_LiveTracker` | `untyped_storage()` 在 `:31` |
 | working buffer | `report.py:37-75` `measure_working_buffer` | `n_warmup :50`、`last_use :60`、峰值 `:69`、`per_orig :74` |
 | report 接線 | `report.py:98-108`、`streamization/__init__.py:41` | `Report.from_analysis(an, res)` |

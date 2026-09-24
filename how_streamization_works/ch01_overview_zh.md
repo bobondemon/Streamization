@@ -116,7 +116,7 @@ StreamizeResult（streamize() 回傳）
 | 組裝結果 | `__init__.py:35-41` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
-| 等價性檢查 | `streamization/runner.py:79-95` `verify_equivalence` | 所有測試都用它 |
+| 等價性檢查 | `streamization/runner.py:79-108` `verify_equivalence` | 所有測試都用它 |
 
 `streamize()` 的核心：
 
@@ -222,7 +222,7 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 
 <details><summary>參考解答</summary>
 
-lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的（測試套件刻意會餵空 chunk，`tests/conftest.py:23-29`）。
+lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的（測試套件刻意會餵空 chunk，`tests/conftest.py:39-46`）。
 </details>
 
 **E3.** 把 `examples/crnn.py` 的 `MaxPool1d(2)` 改成 `MaxPool1d(3)`（改在暫存副本上）再跑一次。`min hop` 變成多少？為什麼？
@@ -243,7 +243,7 @@ lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累�
 
 <details><summary>參考解答</summary>
 
-`tests/test_model_zoo.py`（27 行）呼叫 `tests/conftest.py:11` 的 `assert_streams_equal`，它對每個模型試 `{1, H, 2H, H+1, L//3, L}` 這些 hop，外加兩組隨機切塊（含 0 長度 chunk）。第 15 章。
+`tests/test_model_zoo.py`（27 行）呼叫 `tests/conftest.py:12` 的 `assert_streams_equal`，它對每個模型試 `{1, H, 2H, H+1, L//3, L}` 這些 hop，外加兩組隨機切塊（含 0 長度 chunk）。第 15 章。
 </details>
 
 ## 下一章

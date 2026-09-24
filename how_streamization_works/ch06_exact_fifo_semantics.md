@@ -80,7 +80,7 @@ This is **not** the same as appending `lookahead` zero frames to the network inp
 
 ### 1.5 Independence from the chunking
 
-How many frames each node emits, and which ones, depends only on "how many frames it has seen in total", not on how they were batched. So `torch.cat(outs + [flush])` is the same tensor for every chunking — zero-length chunks included. Only the *distribution* of frames over the calls changes (the frames emitted by a call are the difference of `N(T)`). The tests check this with random chunkings: `tests/conftest.py:21-28` draws random chunk sequences that include zero-length chunks; `tests/test_rnn.py:35-56` feeds a GRU four empty chunks in a row and checks its hidden state is untouched.
+How many frames each node emits, and which ones, depends only on "how many frames it has seen in total", not on how they were batched. So `torch.cat(outs + [flush])` is the same tensor for every chunking — zero-length chunks included. Only the *distribution* of frames over the calls changes (the frames emitted by a call are the difference of `N(T)`). The tests check this with random chunkings: `tests/conftest.py:39-46` draws random chunk sequences that include zero-length chunks; `tests/test_rnn.py:35-56` feeds a GRU four empty chunks in a row and checks its hidden state is untouched.
 
 ### 1.6 The steady-state theorem
 
@@ -146,7 +146,7 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 | forward vs flush window | `streamization/builder.py:246-266` `emit_window` | chapter 12 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | warm up first, then measure one call |
-| tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:21-28` | |
+| tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:39-46` | |
 | zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | all-negative input, `−inf` padding |
 
 **Window counts and FIFO size.** These lines are inside `_pass_counts(node, info, infos, T, T_steady, states)`, which `analyze()` calls once per node in topological order, one node at a time:

@@ -80,7 +80,7 @@ init 是 `pl = 1` 幀，steady 是 `frames[T_max] = 2`，max 也是 2，正是 �
 
 ### 1.5 與切塊方式無關
 
-每個 node 吐出幾幀、吐出什麼，只取決於「總共看過幾幀」，而不是這些幀怎麼被分批送來。所以 `torch.cat(outs + [flush])` 對任何切塊方式都是同一個 tensor — 包含長度為 0 的 chunk。改變的只有幀在各次呼叫之間的 *分佈*（每次呼叫吐出的幀數就是 `N(T)` 的差分）。測試用隨機切塊驗證這件事：`tests/conftest.py:21-28` 產生含 0 長度的隨機 chunk 序列；`tests/test_rnn.py:35-56` 連續餵 GRU 四個空 chunk，確認 hidden state 不受影響。
+每個 node 吐出幾幀、吐出什麼，只取決於「總共看過幾幀」，而不是這些幀怎麼被分批送來。所以 `torch.cat(outs + [flush])` 對任何切塊方式都是同一個 tensor — 包含長度為 0 的 chunk。改變的只有幀在各次呼叫之間的 *分佈*（每次呼叫吐出的幀數就是 `N(T)` 的差分）。測試用隨機切塊驗證這件事：`tests/conftest.py:39-46` 產生含 0 長度的隨機 chunk 序列；`tests/test_rnn.py:35-56` 連續餵 GRU 四個空 chunk，確認 hidden state 不受影響。
 
 ### 1.6 Steady-state 定理
 
@@ -146,7 +146,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | forward 與 flush 的 window | `streamization/builder.py:246-266` `emit_window` | 第 12 章 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | 先 warm-up，再量一次呼叫 |
-| 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:21-28` | |
+| 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:39-46` | |
 | zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | 全負輸入、`−inf` padding |
 
 **window 的計數與 FIFO 大小。** 這幾行在 `_pass_counts(node, info, infos, T, T_steady, states)` 裡。`analyze()` 依拓撲順序對每個 node 呼叫它一次，一次處理一個 node：

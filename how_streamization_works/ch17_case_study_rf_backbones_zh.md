@@ -59,8 +59,8 @@ slim graph 有三個細節會影響數字，也很容易弄錯：
 | mobilenet block | `model_zoo/rf_backbones.py:158-184` `SeparableConv`、`mobilenet_v1` | depthwise 3×3 SAME + pointwise 1×1 |
 | resnet bottleneck | `model_zoo/rf_backbones.py:191-208` `Bottleneck` | stride 在 `conv2`；shortcut 用 `MaxPool2d(1, stride)` |
 | resnet 堆疊 | `model_zoo/rf_backbones.py:211-224` `resnet_v1`、`_RESNET_UNITS` | stride 在每個 block 最後一個 unit |
-| 註冊 | `model_zoo/rf_backbones.py:239-246` `_register_all` | `time_dim=2`、`hops=[32, 64]`、tags `rf2d/conv/image` |
-| 範例 | `examples/rf_backbones.py:44-66` | 逐一 streamize、比較、印 `resnet_v1_50` 的表 |
+| 註冊 | `model_zoo/rf_backbones.py:266-274` `_register_all` | `time_dim=2`、`hops=[32, 64]`、tags `rf2d/conv/image` |
+| 範例 | `examples/rf_backbones.py:44-68` | 逐一 streamize、比較、印 `resnet_v1_50` 的表 |
 | 存檔報表 | `examples/output/rf_backbones/report.txt:11-22` | 8/8 表格 |
 | 測試 | `tests/test_receptive_field_reference.py:29`、`:36`、`:45`、`:54` | 表格、偏移量、`Report` 屬性、autograd row |
 | report 屬性 | `streamization/report.py:120-134` | `receptive_field`、`effective_stride`、`effective_padding` |
@@ -128,7 +128,7 @@ RF_REFERENCE = {
 ```
 
 ```python
-# model_zoo/rf_backbones.py:239-246
+# model_zoo/rf_backbones.py:266-274
 def _register_all():
     for name, build in BUILDERS.items():
         # min_hop is 32 for all of them (effective stride 32); pin the hops to keep the test cheap

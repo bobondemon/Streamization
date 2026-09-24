@@ -64,12 +64,12 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
 | zoo entry | `model_zoo/__init__.py:11-21` `ZooEntry` | `expect_error`、`batch_dim`、`hops`、`length_step` |
-| 不可用時的保護 | `model_zoo/__init__.py:24` `ZooUnavailable` | 由 `build()` 丟出，變成 `pytest.skip` |
-| 註冊 | `model_zoo/__init__.py:34-41` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
-| 查詢 | `model_zoo/__init__.py:44` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
-| 穩定名稱 | `model_zoo/__init__.py:51` `Seq` | node 為 `body_0`、`body_1`、… |
-| 子模組 import | `model_zoo/__init__.py:66` | import 套件即註冊全部 93 個 |
-| oracle | `tests/conftest.py:11-30` `assert_streams_equal` | hop 集合在第 20 行，隨機切塊在 23-29 行 |
+| 不可用時的保護 | `model_zoo/__init__.py:25` `ZooUnavailable` | 由 `build()` 丟出，變成 `pytest.skip` |
+| 註冊 | `model_zoo/__init__.py:35-43` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
+| 查詢 | `model_zoo/__init__.py:46` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
+| 穩定名稱 | `model_zoo/__init__.py:53` `Seq` | node 為 `body_0`、`body_1`、… |
+| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 93 個 |
+| oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop 集合在第 37 行，隨機切塊在 39-46 行 |
 | zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 73 個串流 + 20 個預期報錯 |
 | 閉式解 | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
 | autograd RF | `tests/test_analysis.py:119-129`、`:164-181` | `empirical_dependencies`，`tight` 集合在第 174 行 |
@@ -80,7 +80,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 Entry 與它的註冊：
 
 ```python
-# model_zoo/__init__.py:11-21
+# model_zoo/__init__.py:11-22
 @dataclass
 class ZooEntry:
     name: str
@@ -92,29 +92,48 @@ class ZooEntry:
     batch_dim: Optional[int] = 0
     hops: Optional[list] = None             # override the default hop set (slow / large models)
     length_step: Optional[int] = None       # passed to streamize() for models valid only at L0 + k*P
+    dtype: Optional[torch.dtype] = torch.float64   # dtype of the equivalence check; None = the model's own
 ```
 
 ```python
-# model_zoo/__init__.py:34-41
-def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None):
+# model_zoo/__init__.py:35-44
+def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None,
+             dtype=torch.float64):
     def deco(build):
         def seeded_build():
             torch.manual_seed(0)
             return build().eval()
-        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step))
+        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step, dtype))
         return build
     return deco
+
 ```
 
 完整的 oracle：
 
 ```python
-# tests/conftest.py:11-30
-def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
-                         n_random=2):
-    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
+# tests/conftest.py:12-47
+def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=None, atol=None, batch_dim=0, length_step=None,
+                         n_random=2, gm=None, dtype=torch.float64):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings.
+
+    Pass `gm` when the model needs a custom tracer -- a registered leaf module would be
+    traced through by symbolic_trace and never reach its handler.
+
+    The check runs in `dtype` (float64 by default) on a copy of the model. Streaming only changes
+    how the sequence is cut, so offline and streamed outputs differ by summation order alone; in
+    float64 that is ~1e-15 relative, and the tight default tolerance leaves no room for a real bug
+    (a lost state, an off-by-one frame) to hide below it. Pass dtype=None to keep the model's own
+    (e.g. a model that hard-codes .float()); rtol/atol then default to float32-sized ones.
+    """
     model = model.eval()
-    gm = fx.symbolic_trace(model)
+    gm = fx.symbolic_trace(model) if gm is None else gm
+    if dtype is not None:
+        gm = copy.deepcopy(gm).to(dtype)
+        x = x.to(dtype) if x.is_floating_point() else x
+    if rtol is None or atol is None:
+        d_rtol, d_atol = (1e-9, 1e-10) if x.dtype == torch.float64 else (1e-5, 1e-6)
+        rtol, atol = rtol if rtol is not None else d_rtol, atol if atol is not None else d_atol
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
     H = res.min_hop
     L = x.shape[time_dim if time_dim >= 0 else x.dim() + time_dim]
@@ -132,6 +151,8 @@ def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, at
     return res, worst
 ```
 
+oracle 在模型的副本上以 float64 執行，容差為 `rtol=1e-9, atol=1e-10`。串流只改變序列的切法，正確的建構與 offline 只差在加總順序（float64 下約 1e-15 的相對誤差）；在 float32 下，50-200 層的 backbone 光靠這個就會飄 ~2e-6，固定的 `atol=1e-6` 分不出這和 bug 的差別。`verify_equivalence` 也會拒絕空測試：每個浮點輸出的峰值必須超過 `min_scale`（預設 `100 · atol`），因為 `allclose` 接受 `|a − b| ≤ atol + rtol·|b|`，遠小於 `atol` 的輸出跟任何東西比都會過，包括全 0 或錯位一幀。影像 backbone 會校準 BatchNorm 的尺度（`model_zoo/rf_backbones.py` 的 `calibrate_bn`）就是為了這道檢查：用 PyTorch 預設 init 時，mobilenet_v1 的輸出只有 ~1e-12。`forward` 寫死 dtype 的 entry 設 `dtype=None`，改用 float32 大小的容差。
+
 兩個 zoo 測試依 `expect_error` 把 `ZOO` 分成兩組參數化：
 
 ```python
@@ -145,7 +166,7 @@ def test_zoo_model_streams_exactly(entry):
         pytest.skip(str(e))
     x = entry.example_input()
     res, err = assert_streams_equal(m, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
-                                    length_step=entry.length_step, n_random=1 if entry.hops else 2)
+                                    length_step=entry.length_step, n_random=1 if entry.hops else 2, dtype=entry.dtype)
     assert err < 1e-4, err
 
 
@@ -300,7 +321,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。再重播另外兩個：`c(x) + x` 的 sync surplus（`test_analysis.py:49`），以及 oracle 在 `L = 70, H = 2` 時會用的 hop 與一組隨機切塊（`conftest.py:20`、`:23-29`）：
+對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。再重播另外兩個：`c(x) + x` 的 sync surplus（`test_analysis.py:49`），以及 oracle 在 `L = 70, H = 2` 時會用的 hop 與一組隨機切塊（`conftest.py:37`、`:39-46`）：
 
 ```python
 class Res(nn.Module):
@@ -331,7 +352,7 @@ print(sizes, sum(sizes), sizes.count(0))
 
 ### 3.3 如何新增模型
 
-1. 挑一個語料庫還沒涵蓋的功能，把 module 寫進對應的 `model_zoo/*.py`（或一個在 `model_zoo/__init__.py:66` 被 import 的新檔案）。若測試需要穩定的 node 名稱就用 `Seq`。
+1. 挑一個語料庫還沒涵蓋的功能，把 module 寫進對應的 `model_zoo/*.py`（或一個在 `model_zoo/__init__.py:68` 被 import 的新檔案）。若測試需要穩定的 node 名稱就用 `Seq`。
 2. 加上 `@register(name, example_input_factory, time_dim=..., tags={...})`。unbatched 輸入加 `batch_dim=None`，預設 hop 集合太慢就給 `hops=[...]`，只接受 `L0 + k·P` 長度的模型給 `length_step=P`，需要下載權重就在 `build()` 裡丟 `ZooUnavailable`。
 3. 跑整個套件之前先直接對它跑 oracle。這裡是一個新的組合 —— gated 因果 conv、`AvgPool1d(3, stride=3)`、GRU —— 從暫存檔檢查：
 
@@ -385,7 +406,7 @@ states: [('pad', 'fifo', 0), ('f', 'fifo', 6), ('g', 'fifo', 6), ('pool', 'fifo'
 
 <details><summary>參考解答</summary>
 
-`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:19-20`），所以 `resnet_v1_200` 在 hop 32 與 64 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
+`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:36-37`），所以 `resnet_v1_200` 在 hop 32 與 64 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
 </details>
 
 **E2.** `test_convtranspose.py:10-11` 的網格過濾條件是 `op < s and op < d·(k−1)+1 or op == 0`。它編碼的是哪條 PyTorch 規則？為什麼測試還要把 offline 呼叫包在 `try / except RuntimeError` 裡？

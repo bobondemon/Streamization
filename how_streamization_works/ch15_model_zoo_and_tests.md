@@ -64,12 +64,12 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | concept | code | note |
 |---|---|---|
 | zoo entry | `model_zoo/__init__.py:11-21` `ZooEntry` | `expect_error`, `batch_dim`, `hops`, `length_step` |
-| unavailable guard | `model_zoo/__init__.py:24` `ZooUnavailable` | raised by `build()`, becomes `pytest.skip` |
-| registration | `model_zoo/__init__.py:34-41` `register` | seeds + `.eval()` in `seeded_build` |
-| lookup | `model_zoo/__init__.py:44` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
-| stable names | `model_zoo/__init__.py:51` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:66` | importing the package registers all 93 |
-| the oracle | `tests/conftest.py:11-30` `assert_streams_equal` | hop set line 20, random chunking lines 23-29 |
+| unavailable guard | `model_zoo/__init__.py:25` `ZooUnavailable` | raised by `build()`, becomes `pytest.skip` |
+| registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
+| lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
+| stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 93 |
+| the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
 | zoo tests | `tests/test_model_zoo.py:11`, `:24` | 73 streamed + 20 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
 | autograd RF | `tests/test_analysis.py:119-129`, `:164-181` | `empirical_dependencies`, `tight` set at line 174 |
@@ -80,7 +80,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 The entry and its registration:
 
 ```python
-# model_zoo/__init__.py:11-21
+# model_zoo/__init__.py:11-22
 @dataclass
 class ZooEntry:
     name: str
@@ -92,29 +92,48 @@ class ZooEntry:
     batch_dim: Optional[int] = 0
     hops: Optional[list] = None             # override the default hop set (slow / large models)
     length_step: Optional[int] = None       # passed to streamize() for models valid only at L0 + k*P
+    dtype: Optional[torch.dtype] = torch.float64   # dtype of the equivalence check; None = the model's own
 ```
 
 ```python
-# model_zoo/__init__.py:34-41
-def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None):
+# model_zoo/__init__.py:35-44
+def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None,
+             dtype=torch.float64):
     def deco(build):
         def seeded_build():
             torch.manual_seed(0)
             return build().eval()
-        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step))
+        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step, dtype))
         return build
     return deco
+
 ```
 
 The oracle, in full:
 
 ```python
-# tests/conftest.py:11-30
-def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
-                         n_random=2):
-    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings."""
+# tests/conftest.py:12-47
+def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=None, atol=None, batch_dim=0, length_step=None,
+                         n_random=2, gm=None, dtype=torch.float64):
+    """Streamize `model` and check equivalence against offline for a set of hops and random chunkings.
+
+    Pass `gm` when the model needs a custom tracer -- a registered leaf module would be
+    traced through by symbolic_trace and never reach its handler.
+
+    The check runs in `dtype` (float64 by default) on a copy of the model. Streaming only changes
+    how the sequence is cut, so offline and streamed outputs differ by summation order alone; in
+    float64 that is ~1e-15 relative, and the tight default tolerance leaves no room for a real bug
+    (a lost state, an off-by-one frame) to hide below it. Pass dtype=None to keep the model's own
+    (e.g. a model that hard-codes .float()); rtol/atol then default to float32-sized ones.
+    """
     model = model.eval()
-    gm = fx.symbolic_trace(model)
+    gm = fx.symbolic_trace(model) if gm is None else gm
+    if dtype is not None:
+        gm = copy.deepcopy(gm).to(dtype)
+        x = x.to(dtype) if x.is_floating_point() else x
+    if rtol is None or atol is None:
+        d_rtol, d_atol = (1e-9, 1e-10) if x.dtype == torch.float64 else (1e-5, 1e-6)
+        rtol, atol = rtol if rtol is not None else d_rtol, atol if atol is not None else d_atol
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
     H = res.min_hop
     L = x.shape[time_dim if time_dim >= 0 else x.dim() + time_dim]
@@ -132,6 +151,8 @@ def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, at
     return res, worst
 ```
 
+The oracle runs in float64 on a copy of the model, with `rtol=1e-9, atol=1e-10`. Streaming only changes how the sequence is cut, so a correct build differs from offline by summation order alone (~1e-15 relative in float64); in float32 a 50-200-layer backbone already drifts ~2e-6 that way, which a fixed `atol=1e-6` cannot tell from a bug. `verify_equivalence` also refuses a vacuous check: every floating output must peak above `min_scale` (default `100 · atol`), because `allclose` accepts `|a − b| ≤ atol + rtol·|b|`, and an output far below `atol` passes against anything, all zeros or a one-frame shift included. That guard is why the image backbones calibrate their BatchNorm scale (`calibrate_bn` in `model_zoo/rf_backbones.py`): with PyTorch's default init, mobilenet_v1 used to end at ~1e-12. An entry whose `forward` hard-codes a dtype sets `dtype=None` and gets float32-sized tolerances.
+
 The two zoo tests are parametrised over `ZOO` split by `expect_error`:
 
 ```python
@@ -145,7 +166,7 @@ def test_zoo_model_streams_exactly(entry):
         pytest.skip(str(e))
     x = entry.example_input()
     res, err = assert_streams_equal(m, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
-                                    length_step=entry.length_step, n_random=1 if entry.hops else 2)
+                                    length_step=entry.length_step, n_random=1 if entry.hops else 2, dtype=entry.dtype)
     assert err < 1e-4, err
 
 
@@ -300,7 +321,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). Now replay the other two: the sync surplus of `c(x) + x` (`test_analysis.py:49`), and the hops and one random chunking the oracle uses for `L = 70, H = 2` (`conftest.py:20`, `:23-29`):
+Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). Now replay the other two: the sync surplus of `c(x) + x` (`test_analysis.py:49`), and the hops and one random chunking the oracle uses for `L = 70, H = 2` (`conftest.py:37`, `:39-46`):
 
 ```python
 class Res(nn.Module):
@@ -331,7 +352,7 @@ The identity branch `x` is one frame ahead of the conv branch as soon as one fra
 
 ### 3.3 How to add a model
 
-1. Pick the feature the corpus does not yet cover and write the module in the matching `model_zoo/*.py` (or a new file imported at `model_zoo/__init__.py:66`). Use `Seq` when tests will need stable node names.
+1. Pick the feature the corpus does not yet cover and write the module in the matching `model_zoo/*.py` (or a new file imported at `model_zoo/__init__.py:68`). Use `Seq` when tests will need stable node names.
 2. Decorate it with `@register(name, example_input_factory, time_dim=..., tags={...})`. Add `batch_dim=None` for unbatched inputs, `hops=[...]` if the default set would be slow, `length_step=P` if the model only accepts `L0 + k·P`, and raise `ZooUnavailable` from `build()` if weights must be downloaded.
 3. Run the oracle on it directly before running the suite. Here is a new combination — a gated causal conv, an `AvgPool1d(3, stride=3)` and a GRU — checked from a scratch file:
 
@@ -385,7 +406,7 @@ Sanity-check the numbers with ch10/ch11 before trusting them: the pool has `k = 
 
 <details><summary>Answer</summary>
 
-`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:19-20`), so `resnet_v1_200` is streamed at hop 32, at hop 64, and once with random chunk sizes in `[0, 3·32 + 2]`.
+`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:36-37`), so `resnet_v1_200` is streamed at hop 32, at hop 64, and once with random chunk sizes in `[0, 3·32 + 2]`.
 </details>
 
 **E2.** In `test_convtranspose.py:10-11` the grid filter is `op < s and op < d·(k−1)+1 or op == 0`. Which PyTorch rule does it encode, and why does the test still wrap the offline call in `try / except RuntimeError`?

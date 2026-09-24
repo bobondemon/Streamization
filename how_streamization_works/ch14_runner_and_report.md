@@ -28,7 +28,7 @@ A model may return a tuple / nested structure, e.g. `(y, (h, c))` from an LSTM. 
 
 ### 1.3 `verify_equivalence`
 
-`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None)` (`runner.py:79-95`) computes `ref = gm(x)` once and, for each hop (or the single explicit `chunk_sizes`), streams `x` with a fresh runner, flattens both results, asserts the same number of leaves, asserts **equal shapes** (so a missing or extra frame is a hard error, not a numerical one), accumulates the worst `max |a − b|`, asserts `allclose`, and returns the worst error. `assert_streams_equal` (`tests/conftest.py:11-30`) calls it with `{1, H, 2H, H+1, L//3, L}` and two random chunkings.
+`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None, min_scale=None)` (`runner.py:79-108`) computes `ref = gm(x)` once, requires every floating output to peak at `min_scale` or more (default `100 · atol`; below it `allclose` cannot tell the output from zeros) and, for each hop (or the single explicit `chunk_sizes`), streams `x` with a fresh runner, flattens both results, asserts the same number of leaves, asserts **equal shapes** (so a missing or extra frame is a hard error, not a numerical one), accumulates the worst `max |a − b|`, asserts `allclose`, and returns the worst error. `assert_streams_equal` (`tests/conftest.py:12-47`) calls it in float64 with `{1, H, 2H, H+1, L//3, L}` and two random chunkings (ch15).
 
 ### 1.4 The `Report`
 
@@ -76,7 +76,7 @@ Because storages are counted, a state that is a view of last call's `cat` buffer
 | runner | `runner.py:22-61` `StreamRunner` | `reset :30`, `feed :34`, `flush :40`, `run :47` |
 | chunk-size check | `runner.py:59` | `"chunk_sizes must sum to the sequence length"` |
 | output pytree | `runner.py:64-76` `concat_outputs` | `items[-1]` for non-time leaves (`:73`) |
-| equivalence | `runner.py:79-95` `verify_equivalence` | shape assert `:91`, worst `:93`, allclose `:94` |
+| equivalence | `runner.py:79-108` `verify_equivalence` | shape assert `:104`, worst `:106`, allclose `:107` |
 | storage tracker | `streamization/report.py:18-34` `_LiveTracker` | `untyped_storage()` at `:31` |
 | working buffer | `report.py:37-75` `measure_working_buffer` | `n_warmup :50`, `last_use :60`, peak `:69`, `per_orig :74` |
 | report wiring | `report.py:98-108`, `streamization/__init__.py:41` | `Report.from_analysis(an, res)` |

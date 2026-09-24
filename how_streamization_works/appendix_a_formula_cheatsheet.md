@@ -139,9 +139,9 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 
 | check | value | code | chapter |
 |---|---|---|---|
-| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:79-95` `verify_equivalence` (`:94`), `README.md:230` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
-| lengths | exact: a shape mismatch is an `AssertionError`, not a numerical error | `runner.py:91` | [ch14 §1.3](ch14_runner_and_report.md) |
-| test hop set | $1, H, 2H, H + 1, \lfloor L/3 \rfloor, L$ plus random chunkings of length $0, \dots, 3H + 2$ | `tests/conftest.py:11-30` | [ch15 §1.3](ch15_model_zoo_and_tests.md) |
+| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:79-108` `verify_equivalence` (`:107`), `README.md:230` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
+| lengths | exact: a shape mismatch is an `AssertionError`, not a numerical error | `runner.py:104` | [ch14 §1.3](ch14_runner_and_report.md) |
+| test hop set | $1, H, 2H, H + 1, \lfloor L/3 \rfloor, L$ plus random chunkings of length $0, \dots, 3H + 2$ | `tests/conftest.py:12-47` | [ch15 §1.3](ch15_model_zoo_and_tests.md) |
 | receptive-field bounds | tight on integer-stride paths; superset across fractional rates (`d ⊆ expected`) | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
 | reference backbones | `rf / S / −a` equal to `google-research/receptive_field` on 8 / 8 models | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones.md) |
 | Demucs adapter | sinc resamplers vs `denoiser` originals `atol=1e-5`; adapter vs original `forward` `atol=1e-4` on valid lengths; streamed vs offline max abs diff `7e-8`, SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`, `README.md:168` | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |

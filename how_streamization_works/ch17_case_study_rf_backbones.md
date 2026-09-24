@@ -59,8 +59,8 @@ Three details of the slim graphs matter for the numbers and are easy to get wron
 | mobilenet blocks | `model_zoo/rf_backbones.py:158-184` `SeparableConv`, `mobilenet_v1` | depthwise 3×3 SAME + pointwise 1×1 |
 | resnet bottleneck | `model_zoo/rf_backbones.py:191-208` `Bottleneck` | stride on `conv2`; shortcut `MaxPool2d(1, stride)` |
 | resnet stack | `model_zoo/rf_backbones.py:211-224` `resnet_v1`, `_RESNET_UNITS` | stride on the last unit of each block |
-| registration | `model_zoo/rf_backbones.py:239-246` `_register_all` | `time_dim=2`, `hops=[32, 64]`, tags `rf2d/conv/image` |
-| the example | `examples/rf_backbones.py:44-66` | streamize each, compare, print `resnet_v1_50`'s table |
+| registration | `model_zoo/rf_backbones.py:266-274` `_register_all` | `time_dim=2`, `hops=[32, 64]`, tags `rf2d/conv/image` |
+| the example | `examples/rf_backbones.py:44-68` | streamize each, compare, print `resnet_v1_50`'s table |
 | saved report | `examples/output/rf_backbones/report.txt:11-22` | the 8/8 table |
 | tests | `tests/test_receptive_field_reference.py:29`, `:36`, `:45`, `:54` | table, offsets, `Report` properties, autograd rows |
 | report properties | `streamization/report.py:120-134` | `receptive_field`, `effective_stride`, `effective_padding` |
@@ -128,7 +128,7 @@ RF_REFERENCE = {
 ```
 
 ```python
-# model_zoo/rf_backbones.py:239-246
+# model_zoo/rf_backbones.py:266-274
 def _register_all():
     for name, build in BUILDERS.items():
         # min_hop is 32 for all of them (effective stride 32); pin the hops to keep the test cheap

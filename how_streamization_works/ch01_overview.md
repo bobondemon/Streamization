@@ -116,7 +116,7 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | result assembly | `__init__.py:35-41` | `StreamizeResult(...)`, then `Report.from_analysis` |
 | result type | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
-| equivalence check | `streamization/runner.py:79-95` `verify_equivalence` | used by every test |
+| equivalence check | `streamization/runner.py:79-108` `verify_equivalence` | used by every test |
 
 The heart of `streamize()`:
 
@@ -222,7 +222,7 @@ Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame cal
 
 <details><summary>Answer</summary>
 
-Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total: `6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and `allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:23-29`).
+Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total: `6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and `allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:39-46`).
 </details>
 
 **E3.** Change `MaxPool1d(2)` in `examples/crnn.py` to `MaxPool1d(3)` (in a scratch copy) and re-run. What happens to `min hop` and why?
@@ -243,7 +243,7 @@ Which test file drives every model of the zoo, and how many hops does it try per
 
 <details><summary>Answer</summary>
 
-`tests/test_model_zoo.py` (27 lines) calls `assert_streams_equal` from `tests/conftest.py:11`, which tries hops `{1, H, 2H, H+1, L//3, L}` plus two random chunkings (including zero-length chunks) per model. Chapter 15.
+`tests/test_model_zoo.py` (27 lines) calls `assert_streams_equal` from `tests/conftest.py:12`, which tries hops `{1, H, 2H, H+1, L//3, L}` plus two random chunkings (including zero-length chunks) per model. Chapter 15.
 </details>
 
 ## Next
