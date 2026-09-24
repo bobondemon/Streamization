@@ -512,22 +512,27 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-`EmitCtx`（`registry/emit.py:38-115`）就是第 9 章 §2.11 裡那個 `ec`。它只給 recipe 需要的東西，分三類：
+`EmitCtx`（`registry/emit.py:38-115`）就是第 9 章 §2.11 裡那個 `ec`：**recipe 的工作台**。builder 沒有把自己交給 recipe，而是把「recipe 准許用的那一小部分」包成這個物件 —— 否則第三方每註冊一個 op，都得先讀懂 `_Builder` 的內部狀態。
 
-| | 成員 | 用途 |
-|---|---|---|
-| 這個 node 的資料 | `ec.node`、`ec.spec`、`ec.compute`、`ec.target`、`ec.name` | 便條與 spec 本身 |
-| | `ec.ki` | `spec.kernel_index`，padding tuple 裡哪一項是時間（`pad` recipe 沒有時間項，是 `None`） |
-| | `ec.x`、`ec.src` | 備妥的輸入（就是 `pb`），與原圖裡帶時間的那個輸入 node |
-| | `ec.final` | 現在建的是 flush graph 嗎 |
-| 取得 module | `ec.module()`、`ec.submodule(target)` | 從**原圖**拿 module |
-| | `ec.new_module(name, m)` | 把 wrapper 放進 `root`，回傳唯一化後的名字 |
-| | `ec.keep_module(target)` | 原封不動沿用原圖的 module |
-| 產生 node | `ec.call_module`、`ec.call_function`、`ec.copy_node`、`ec.lookup`、`ec.value` | 在新 graph 裡產生 node |
-| | `ec.graph` | 新 graph 本身，給上面沒涵蓋到的情況 |
-| | `ec.err(reason)` | 丟出指名這個 node 的 `UnsupportedOpError` |
+| 成員 | 用途 |
+|---|---|
+| `ec.x` | 備妥的輸入（新 graph 上的 node）。WINDOW 是接好 FIFO、必要時補過的 `pb`；CONVT / UPSAMPLE 則是補到至少 1 幀的 `x1`（第 13 章） |
+| `ec.node`、`ec.spec`、`ec.compute` | 原 node、它的 spec、handler 留的便條 |
+| `ec.src` | 原圖裡帶時間的那個輸入 node；`interpolate_fn` 用它做 `copy_node({src: x})` |
+| `ec.ki` | padding tuple 裡哪一項是時間（`pad` recipe 沒有時間項，是 `None`） |
+| `ec.target`、`ec.name` | 原 node 的 target 與名字，用來組 wrapper 的名字 |
+| `ec.final` | 現在建的是 flush graph 嗎 |
+| `ec.module()`、`ec.submodule(target)` | 從**原模型**取出 submodule |
+| `ec.new_module(name, m)` | 把 wrapper 掛進 `root`，名字自動去重 |
+| `ec.keep_module(target)` | 原 module 原樣搬過去（`upsample_module` 用） |
+| `ec.lookup(n)`、`ec.value(v)` | 原圖 node → 新圖 node；literal 原樣留下（`conv_fn` 的 bias 可能是 `None`） |
+| `ec.call_module`、`ec.call_function`、`ec.copy_node` | 在新 graph 上長出 node |
+| `ec.graph` | 新 graph 本身，給上面沒涵蓋到的情況 |
+| `ec.err(reason)` | 丟出指名這個 node 的 `UnsupportedOpError` |
 
-刻意**沒有**的是 `root` 本身、`state_in` / `state_out`、以及長度。state 與長度由 `emit_window` 在 recipe 前後處理掉了（§1.6）；`root` 不給，是因為兩張 graph 共用同一個 dict（§1.9），recipe 若自己寫入固定名字會蓋掉另一張 graph 的那份 —— 要用 `new_module`。同樣的理由，recipe 不可以就地修改原圖的 module：它會被呼叫兩次，一張 graph 一次，所以只能**包一層**，不能改。
+裡面沒有 `state_in` / `state_out`，也沒有長度：那些由 `emit_window` 在呼叫前後處理掉了（§1.6），所以 recipe 看不到 FIFO、看不到 `n_out`，也不需要知道自己在哪張 graph 裡 —— 同一個 recipe 因此能服務兩張圖。
+
+`root` 也刻意不給。兩張 graph 共用同一個 module dict（§1.9），recipe 若寫死 `root["c1__stream"] = ...` 會和另一張撞名，所以必須走 `new_module`。同樣地，recipe **不可以改原模型的 submodule**：它會跑兩次，改一次就污染了 offline 的權重。要改 padding 就包一層 `StreamConv`，不要寫 `m.padding = 0`。
 
 `conv_module` 這個 recipe 正是這樣做的：
 

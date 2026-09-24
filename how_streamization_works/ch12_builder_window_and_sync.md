@@ -516,28 +516,36 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-`EmitCtx` (`registry/emit.py:38-115`) is the `ec` of chapter 9 §2.11. It carries only what a
-recipe needs, in three groups:
+`EmitCtx` (`registry/emit.py:38-115`) is the `ec` of chapter 9 §2.11: **a recipe's workbench**.
+The builder does not hand itself to the recipe; it wraps the small part a recipe is allowed to
+use in this object — otherwise registering an op would mean first understanding `_Builder`'s
+internal state.
 
-| | member | what for |
-|---|---|---|
-| this node | `ec.node`, `ec.spec`, `ec.compute`, `ec.target`, `ec.name` | the note and the spec itself |
-| | `ec.ki` | `spec.kernel_index` — which entry of a padding tuple is time (`None` for the `pad` recipe, which has no time entry) |
-| | `ec.x`, `ec.src` | the prepared input (this is `pb`), and the time-bearing input node of the original graph |
-| | `ec.final` | is this the flush graph? |
-| getting modules | `ec.module()`, `ec.submodule(target)` | fetch a module from the *original* graph |
-| | `ec.new_module(name, m)` | put a wrapper into `root`, return the uniquified name |
-| | `ec.keep_module(target)` | carry the original module over unchanged |
-| making nodes | `ec.call_module`, `ec.call_function`, `ec.copy_node`, `ec.lookup`, `ec.value` | emit into the new graph |
-| | `ec.graph` | the new graph itself, for anything the above does not cover |
-| | `ec.err(reason)` | raise an `UnsupportedOpError` naming this node |
+| member | what for |
+|---|---|
+| `ec.x` | the prepared input, a node in the new graph. For WINDOW this is `pb`, the FIFO joined onto the chunk and padded if short; for CONVT / UPSAMPLE it is `x1`, padded to at least one frame (ch13) |
+| `ec.node`, `ec.spec`, `ec.compute` | the original node, its spec, and the note the handler left |
+| `ec.src` | the time-bearing input node of the original graph; `interpolate_fn` uses it for `copy_node({src: x})` |
+| `ec.ki` | which entry of a padding tuple is time (`None` for the `pad` recipe, which has no time entry) |
+| `ec.target`, `ec.name` | the original node's target and name, for building a wrapper's name |
+| `ec.final` | is this the flush graph? |
+| `ec.module()`, `ec.submodule(target)` | fetch a submodule from the *original* model |
+| `ec.new_module(name, m)` | put a wrapper into `root`, uniquifying the name |
+| `ec.keep_module(target)` | carry the original module over unchanged (`upsample_module` uses this) |
+| `ec.lookup(n)`, `ec.value(v)` | original node → new node; a literal is left as it is (`conv_fn`'s bias may be `None`) |
+| `ec.call_module`, `ec.call_function`, `ec.copy_node` | grow a node in the new graph |
+| `ec.graph` | the new graph itself, for anything the above does not cover |
+| `ec.err(reason)` | raise an `UnsupportedOpError` naming this node |
 
-What it deliberately does **not** carry is `root` itself, `state_in` / `state_out`, and the
-lengths. State and lengths are handled by `emit_window` on either side of the call (§1.6);
-`root` is withheld because both graphs share one dict (§1.9), so a recipe writing a fixed name
-would clobber the other graph's copy — that is what `new_module` is for. For the same reason a
-recipe must not modify a module of the original graph in place: it is called twice, once per
-graph, so it may only **wrap**.
+There is no `state_in` / `state_out` and no lengths: `emit_window` deals with those on either
+side of the call (§1.6). A recipe therefore cannot see the FIFO, cannot see `n_out`, and does
+not need to know which graph it is in — which is why one recipe serves both.
+
+`root` is withheld too. Both graphs share one module dict (§1.9), so a recipe writing
+`root["c1__stream"] = ...` would collide with the other graph's copy; it has to go through
+`new_module`. For the same reason a recipe **must not modify a submodule of the original
+model**: it runs twice, and one modification poisons the offline weights. To change the
+padding, wrap it in a `StreamConv` — do not write `m.padding = 0`.
 
 The `conv_module` recipe does exactly that:
 

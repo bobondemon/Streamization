@@ -486,7 +486,22 @@ recipe. For a WINDOW op that preparation is joining the frames left in the FIFO 
 chunk and padding it out if it is short (ch12 §1.6). All this section needs is the result:
 **a recipe receives an already-prepared input and returns the computed output**.
 
-A recipe is handed an object, `ec` by convention. The example below uses three of its members:
+A recipe is handed an object, `ec` by convention. It is the same role as §2.1's `NodeCtx`, one
+stage later:
+
+| | `NodeCtx` (§2.1) | `EmitCtx` |
+|---|---|---|
+| stage | `classify_graph`: classify each node | `build_graphs`: build the streaming graph |
+| handed to | a handler | a recipe |
+| answers | what this op does to the time axis | how this prepared input is computed |
+| produces | a `TemporalSpec` | a node in the new graph |
+
+Both are **deliberately narrow interfaces**: `NodeCtx` decides what a handler may ask,
+`EmitCtx` decides what a recipe may do. If a recipe were handed the builder itself, anyone
+registering an op would first have to understand the builder's internal state — and "no
+library edit" would stop meaning much.
+
+The example below uses three of `ec`'s members:
 
 | member | what it is |
 |---|---|

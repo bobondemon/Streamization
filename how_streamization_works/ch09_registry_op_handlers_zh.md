@@ -476,7 +476,18 @@ recipe 和 handler 放在同一個 `Registry` 裡（§2.10），key 是 `(Kind, 
 
 builder 會先把這次呼叫要算的那段輸入準備好，才呼叫 recipe。以 WINDOW 為例，準備工作是把 FIFO 裡留下的舊幀接到新 chunk 前面、必要時補長（第 12 章 §1.6）。這一節只需要知道結果：**recipe 拿到一段已經備妥的輸入，回傳算完的輸出**。
 
-recipe 收到一個物件，慣例叫 `ec`。下面的例子只用到它三個成員：
+recipe 收到一個物件，慣例叫 `ec`。它和 §2.1 的 `NodeCtx` 是同一個角色在兩個階段的版本：
+
+| | `NodeCtx`（§2.1） | `EmitCtx` |
+|---|---|---|
+| 哪個階段 | `classify_graph`：分類每個 node | `build_graphs`：建出串流 graph |
+| 交給誰 | handler | recipe |
+| 回答什麼 | 這個 op 對時間軸做了什麼 | 這段備妥的輸入該怎麼算 |
+| 產出 | 一個 `TemporalSpec` | 新 graph 上的一個 node |
+
+兩者都是**刻意收窄的介面**：`NodeCtx` 決定 handler 可以問哪些問題，`EmitCtx` 決定 recipe 可以做哪些動作。如果 recipe 直接拿到 builder 本身，第三方每註冊一個 op 就得先讀懂 builder 的內部狀態 —— 「不用改 library」也就名存實亡了。
+
+下面的例子只用到 `ec` 的三個成員：
 
 | 成員 | 是什麼 |
 |---|---|
