@@ -450,21 +450,60 @@ with scoped():
 
 ### 2.11 另一半：compute recipe
 
-handler 說的是這個 op **對時間軸做了什麼**，但沒說 builder 把一段 chunk 組好之後**要怎麼算** —— 那是 **compute recipe**，以 `(Kind, spec.compute["type"])` 為 key 放在同一個 registry 裡（9 個內建，`registry/recipes.py`）。
+到這裡為止，handler 產出的 `TemporalSpec` 回答的是「**這個 op 對時間軸做了什麼**」：`Kind.WINDOW`、`k_eff = 3`、`s = 2`、`pl = 1`。這些數字足夠第 10、11 章算出 receptive field、每次呼叫的幀數與 state 大小 —— 那些都是純算術。
 
-這個切分刻意做得很窄。以 WINDOW op 為例，builder 會把 FIFO 與新 chunk 串接、右補到至少 `k_eff`、呼叫 recipe，然後把結果 narrow 並更新 state（第 12 章 §1.6）。recipe 只負責把**備妥的輸入 node 映射到輸出 node**，完全看不到 state、長度，也不知道現在是 forward 還是 flush graph：
+但真要產生輸出時，光有數字不夠：`k_eff = 3` 沒有告訴任何人**該呼叫哪一個 conv**。所以 handler 在 spec 上多留一張便條，也就是 §2.5 那段程式碼的最後一行：
+
+```python
+{"type": "conv_module", "nd": nd, "target": ctx.node.target}
+```
+
+`"target"` 說是原圖裡的哪一個 submodule，`"nd"` 說是 1d 還是 2d，而 `"type"` 說**這張便條該交給誰讀**。讀便條的那一半叫 **compute recipe**。
+
+#### 便條也是查表
+
+recipe 和 handler 放在同一個 `Registry` 裡（§2.10），key 是 `(Kind, 便條的 "type")`。目前有 9 個內建，都在 `registry/recipes.py`：
+
+| Kind | `"type"` |
+|---|---|
+| `WINDOW` | `conv_module`、`conv_fn`、`pool_module`、`pool_fn`、`pad` |
+| `CONVT` | `convt_module`、`convt_fn` |
+| `UPSAMPLE` | `upsample_module`、`interpolate_fn` |
+
+所以「教 library 一個新的 op」是兩件事，而且兩件都只是註冊：一個 handler 說它對時間做了什麼，一個 recipe 說怎麼算它。兩邊都不需要改到 library 的程式碼。
+
+#### recipe 只回答一個問題
+
+builder 會先把這次呼叫要算的那段輸入準備好，才呼叫 recipe。以 WINDOW 為例，準備工作是把 FIFO 裡留下的舊幀接到新 chunk 前面、必要時補長（第 12 章 §1.6）。這一節只需要知道結果：**recipe 拿到一段已經備妥的輸入，回傳算完的輸出**。
+
+recipe 收到一個物件，慣例叫 `ec`。下面的例子只用到它三個成員：
+
+| 成員 | 是什麼 |
+|---|---|
+| `ec.x` | 備妥的輸入，是**新 graph 裡的一個 node** |
+| `ec.compute` | handler 留的那張便條 |
+| `ec.call_function(f, args)` | 在新 graph 裡產生一個「呼叫 `f`」的 node，並把那個 node 回傳 |
+
+一個「對最近 `k` 幀取平均」的 op，recipe 可以短成這樣：
 
 ```python
 @compute_for(Kind.WINDOW, "causal_avg")
-def causal_avg_emit(ec: EmitCtx):
+def causal_avg_emit(ec):
     return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
 ```
 
-`EmitCtx`（`registry/emit.py:38-115`）就是 recipe 拿到的東西：node 與 spec、備妥的輸入 `ec.x`、安裝 module 與查 node 的方法。它刻意**不**暴露 builder 的 `root` dict —— `build_graphs` 會讓兩個 builder 共用同一個 dict，recipe 若寫入固定名稱會蓋掉另一張圖的副本。要用 `ec.new_module`，它會把名稱唯一化。同樣的理由，recipe 絕對不可以改動原圖的 submodule：它會跑兩次，一張圖一次。
+`compute_for(kind, type)` 是註冊用的 decorator，和 §2.10 的 `handler_for` 是同一個模式。注意這裡**沒有補 padding**：左邊那 `pl` 幀歷史已經在 `ec.x` 裡了，那正是串流取代掉的部分。
 
-CONVT 的 recipe 回傳 `ConvtOut` 而不是單一 node，因為 bias 要在 overlap-add **之後**才加（第 13 章 §1.4）—— 這也正是 `StreamConvT` 與 `FnConvT` 不含 bias 的原因。
+#### 為什麼切得這麼窄
 
-`Kind.RNN` 沒有 recipe：`emit_rnn` 要從 `info.states` 組出 hidden state、emit 一個 `select()` gate，並把 tuple 存進 environment，沒有什麼是查表能替換掉的。
+recipe 看不到 state、看不到長度，也不知道自己正在建的是 forward 還是 flush graph。這是刻意的：那些事 builder 在呼叫 recipe 的前後已經處理掉了，recipe 只要回答「這段輸入該怎麼算」。正因為這樣，同一個 recipe 可以同時服務兩張 graph（第 12 章 §1.9）。
+
+`ec` 完整有哪些成員、以及為什麼 conv 不能直接呼叫原本的 module 而要先包一層，在第 12 章 §1.7。
+
+#### 兩個例外
+
+* **CONVT 的 recipe 回傳的不只一個 node。** transposed conv 的 bias 必須在 overlap-add **之後**才加，所以 recipe 會把 bias 分開交還給 builder（第 13 章 §1.3）。
+* **RNN 沒有 recipe。** 它的 emit 步驟要自己組 hidden state、還要處理空 chunk 的特例，整段都是一次性的，沒有「換一張便條」可以替換的部分（第 13 章 §1.2）。
 
 ## 3. 手算範例
 

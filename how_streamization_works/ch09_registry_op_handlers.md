@@ -450,21 +450,80 @@ with scoped():
 
 ### 2.11 The other half: compute recipes
 
-A handler says *what* an op does to the time axis. It does not say how to compute it once the builder has assembled a chunk — that is a **compute recipe**, keyed by `(Kind, spec.compute["type"])` in the same registry (9 built-ins, `registry/recipes.py`).
+So far a handler's `TemporalSpec` answers one question: **what this op does to the time axis**
+— `Kind.WINDOW`, `k_eff = 3`, `s = 2`, `pl = 1`. Those numbers are enough for chapters 10 and
+11 to work out the receptive field, the frames per call and the state sizes. That is all
+arithmetic.
 
-The split is narrow on purpose. For a WINDOW op the builder concatenates the FIFO with the new chunk, right-pads it to at least `k_eff`, calls the recipe, then narrows the result and updates the state (ch12 §1.6). The recipe only maps *prepared input node → output node*; it never sees state, lengths, or whether this is the forward or the flush graph:
+Producing actual output needs more. `k_eff = 3` does not tell anyone **which conv to call**.
+So the handler also leaves a note on the spec — the last line of the code in §2.5:
+
+```python
+{"type": "conv_module", "nd": nd, "target": ctx.node.target}
+```
+
+`"target"` says which submodule of the original graph, `"nd"` says 1-d or 2-d, and `"type"`
+says **who should read this note**. The half that reads it is a **compute recipe**.
+
+#### The note is a table lookup too
+
+Recipes live in the same `Registry` as the handlers (§2.10), keyed by
+`(Kind, the note's "type")`. There are nine built in, all in `registry/recipes.py`:
+
+| Kind | `"type"` |
+|---|---|
+| `WINDOW` | `conv_module`, `conv_fn`, `pool_module`, `pool_fn`, `pad` |
+| `CONVT` | `convt_module`, `convt_fn` |
+| `UPSAMPLE` | `upsample_module`, `interpolate_fn` |
+
+So teaching the library a new op is two things, and both are registrations: a handler saying
+what it does to time, and a recipe saying how to compute it. Neither needs a library edit.
+
+#### A recipe answers one question
+
+The builder prepares the stretch of input this call has to compute before it calls the
+recipe. For a WINDOW op that preparation is joining the frames left in the FIFO onto the new
+chunk and padding it out if it is short (ch12 §1.6). All this section needs is the result:
+**a recipe receives an already-prepared input and returns the computed output**.
+
+A recipe is handed an object, `ec` by convention. The example below uses three of its members:
+
+| member | what it is |
+|---|---|
+| `ec.x` | the prepared input, as **a node in the new graph** |
+| `ec.compute` | the note the handler left |
+| `ec.call_function(f, args)` | make a node in the new graph that calls `f`, and return that node |
+
+An op that averages the last `k` frames can have a recipe this short:
 
 ```python
 @compute_for(Kind.WINDOW, "causal_avg")
-def causal_avg_emit(ec: EmitCtx):
+def causal_avg_emit(ec):
     return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
 ```
 
-`EmitCtx` (`registry/emit.py:38-115`) is what a recipe gets: the node and spec, the prepared input `ec.x`, module installation and node lookup. It deliberately does *not* expose the builder's `root` dict — `build_graphs` runs two builders over one shared dict, so a recipe writing a fixed name would clobber the other graph's copy. Use `ec.new_module`, which uniquifies. For the same reason a recipe must never mutate a submodule of the original graph: it runs twice, once per graph.
+`compute_for(kind, type)` is the registration decorator, the same pattern as §2.10's
+`handler_for`. Note that nothing pads here: the `pl` frames of history are already in `ec.x`,
+and supplying them is exactly what streaming replaces.
 
-CONVT recipes return a `ConvtOut` rather than a bare node, because the bias belongs *after* the overlap-add (ch13 §1.4) — which is why `StreamConvT` and `FnConvT` are bias-free.
+#### Why the split is this narrow
 
-`Kind.RNN` has no recipe: `emit_rnn` builds its hidden state from `info.states`, emits a `select()` gate and stores a tuple into the environment, so there is nothing a table could usefully swap out.
+A recipe cannot see the state, cannot see the lengths, and does not know whether the graph
+being built is the forward one or the flush one. That is deliberate: the builder has dealt
+with all of it on either side of the call, and the recipe only answers "how is this stretch
+computed". It is why one recipe serves both graphs (ch12 §1.9).
+
+What else `ec` carries, and why a conv cannot simply call the original module but has to be
+wrapped first, is ch12 §1.7.
+
+#### Two exceptions
+
+* **A CONVT recipe returns more than a node.** A transposed conv's bias has to be added
+  *after* the overlap-add, so the recipe hands the bias back to the builder separately
+  (ch13 §1.3).
+* **RNN has no recipe.** Its emit step assembles the hidden state itself and handles the
+  empty-chunk case, and none of that is the kind of thing a different note could swap out
+  (ch13 §1.2).
 
 ## 3. Worked examples
 
