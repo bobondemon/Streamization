@@ -44,7 +44,9 @@ def main():
         for name, expected in RF_REFERENCE.items():
             entry = by_name(name)
             torch.manual_seed(0)
-            model, x = entry.build(), entry.example_input()
+            # float64, like the tests: 50-200 fp32 layers drift ~2e-6 from summation order alone,
+            # which a fixed atol=1e-6 cannot tell from a bug
+            model, x = entry.build().double(), entry.example_input().double()
             gm = fx.symbolic_trace(model)
             res = streamize(gm, x, time_dim=TIME_DIM)
             rep = res.analysis

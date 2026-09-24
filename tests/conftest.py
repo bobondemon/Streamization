@@ -1,3 +1,4 @@
+import copy
 import random
 
 import pytest
@@ -8,15 +9,27 @@ from streamization import streamize
 from streamization.runner import verify_equivalence
 
 
-def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=1e-5, atol=1e-6, batch_dim=0, length_step=None,
-                         n_random=2, gm=None):
+def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=None, atol=None, batch_dim=0, length_step=None,
+                         n_random=2, gm=None, dtype=torch.float64):
     """Streamize `model` and check equivalence against offline for a set of hops and random chunkings.
 
     Pass `gm` when the model needs a custom tracer -- a registered leaf module would be
     traced through by symbolic_trace and never reach its handler.
+
+    The check runs in `dtype` (float64 by default) on a copy of the model. Streaming only changes
+    how the sequence is cut, so offline and streamed outputs differ by summation order alone; in
+    float64 that is ~1e-15 relative, and the tight default tolerance leaves no room for a real bug
+    (a lost state, an off-by-one frame) to hide below it. Pass dtype=None to keep the model's own
+    (e.g. a model that hard-codes .float()); rtol/atol then default to float32-sized ones.
     """
     model = model.eval()
     gm = fx.symbolic_trace(model) if gm is None else gm
+    if dtype is not None:
+        gm = copy.deepcopy(gm).to(dtype)
+        x = x.to(dtype) if x.is_floating_point() else x
+    if rtol is None or atol is None:
+        d_rtol, d_atol = (1e-9, 1e-10) if x.dtype == torch.float64 else (1e-5, 1e-6)
+        rtol, atol = rtol if rtol is not None else d_rtol, atol if atol is not None else d_atol
     res = streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step)
     H = res.min_hop
     L = x.shape[time_dim if time_dim >= 0 else x.dim() + time_dim]

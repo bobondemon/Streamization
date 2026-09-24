@@ -16,7 +16,7 @@ def test_zoo_model_streams_exactly(entry):
         pytest.skip(str(e))
     x = entry.example_input()
     res, err = assert_streams_equal(m, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
-                                    length_step=entry.length_step, n_random=1 if entry.hops else 2)
+                                    length_step=entry.length_step, n_random=1 if entry.hops else 2, dtype=entry.dtype)
     assert err < 1e-4, err
 
 

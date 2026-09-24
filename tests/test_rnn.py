@@ -58,13 +58,13 @@ def test_empty_chunks_during_warmup():
 
 def test_init_state_with_other_batch_size():
     torch.manual_seed(0)
-    m = RNNHead(nn.GRU(3, 4, batch_first=True), nn.Linear(4, 2)).eval()
-    x = torch.randn(2, 20, 3)
+    m = RNNHead(nn.GRU(3, 4, batch_first=True), nn.Linear(4, 2)).eval().double()   # res below is float64
+    x = torch.randn(2, 20, 3, dtype=torch.float64)
     res, _ = assert_streams_equal(m, x, time_dim=1)
     r = res.runner(batch_size=5)
-    x5 = torch.randn(5, 20, 3)
+    x5 = torch.randn(5, 20, 3, dtype=torch.float64)
     out = r.run(x5)
-    assert torch.allclose(out, m(x5), atol=1e-6)
+    assert torch.allclose(out, m(x5), rtol=1e-9, atol=1e-10)
 
 
 @pytest.mark.parametrize("cls", [nn.GRU, nn.LSTM])
@@ -87,7 +87,7 @@ def test_reported_buffers_are_not_truncated_downstream_of_an_rnn(cls):
             return self.big(h) + self.small(h)
 
     torch.manual_seed(0)
-    x = torch.randn(1, 4, 600)
+    x = torch.randn(1, 4, 600, dtype=torch.float64)          # res below is float64
     res, _ = assert_streams_equal(M(), x, hops=[1, 7, 600])
     assert res.analysis.to_dict()["receptive_field"] == float("inf")
 

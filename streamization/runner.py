@@ -76,10 +76,23 @@ def concat_outputs(result: StreamizeResult, outs: list):
     return tree_unflatten(merged, tree)
 
 
-def verify_equivalence(gm, result: StreamizeResult, x: torch.Tensor, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None):
-    """Max abs error between offline gm(x) and the streamed result; raises AssertionError if not allclose."""
+def verify_equivalence(gm, result: StreamizeResult, x: torch.Tensor, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None,
+                       min_scale=None):
+    """Max abs error between offline gm(x) and the streamed result; raises AssertionError if not allclose.
+
+    allclose accepts |a - b| <= atol + rtol * |b|, so an offline output far below `atol` passes
+    against anything -- all zeros, or the right values shifted by a frame. Every floating output
+    must therefore reach `min_scale` (default 100 * atol), or the check refuses to vouch for it.
+    """
+    min_scale = 100 * atol if min_scale is None else min_scale
     with torch.no_grad():
         ref = gm(x)
+        for i, a in enumerate(tree_flatten(ref)[0]):
+            if torch.is_tensor(a) and a.is_floating_point() and a.numel():
+                scale = a.abs().max().item()
+                assert scale >= min_scale, (
+                    f"offline output {i} peaks at {scale:.2g}, below min_scale={min_scale:.2g}: allclose "
+                    f"with atol={atol:.2g} could not tell it from zeros; rescale the model or its input")
         worst = 0.0
         cases = [("chunks", chunk_sizes)] if chunk_sizes is not None else [(h, None) for h in hops]
         for h, cs in cases:

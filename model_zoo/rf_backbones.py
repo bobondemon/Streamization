@@ -236,11 +236,39 @@ BUILDERS = {
 # zoo registration: every model also gets the streaming-equivalence check of test_model_zoo
 # ---------------------------------------------------------------------------------------
 
+def calibrate_bn(model: nn.Module, shape) -> nn.Module:
+    """Rescale every BatchNorm from one pass over a fixed random input, so its output has unit RMS.
+
+    Freshly built, BN is the identity and PyTorch's default conv init shrinks the variance ~6x per
+    conv+relu: mobilenet_v1's 27 layers end at ~1e-12, below any allclose atol, which makes the
+    streaming check vacuous. Variance-preserving init (kaiming) fixes the plain stacks but doubles
+    the variance per residual block in resnet_v1_200; calibrated BN keeps every model near O(1).
+
+    Only a per-layer scale is calibrated (every running_var = the layer's E[x^2], running_mean
+    stays 0). Centering as well would silence about half of the relus and cut the edge rows of
+    the receptive field out of the graph, hiding exactly the frames a streaming bug is most likely
+    to get wrong; per-channel scales would blow near-dead channels up by up to 1/sqrt(eps), and
+    mobilenet's output would peak at ~1e4 with float32 noise to match.
+    """
+    def set_scale(bn, inp):
+        bn.running_var.fill_(inp[0].pow(2).mean().item())
+
+    bns = [m for m in model.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)]
+    hooks = [bn.register_forward_pre_hook(set_scale) for bn in bns]   # eval pass: each layer sees the calibrated ones before it
+    x = torch.randn(*shape, generator=torch.Generator().manual_seed(1))   # leaves the global RNG alone
+    with torch.no_grad():
+        model.eval()(x)
+    for h in hooks:
+        h.remove()
+    return model
+
+
 def _register_all():
     for name, build in BUILDERS.items():
         # min_hop is 32 for all of them (effective stride 32); pin the hops to keep the test cheap
         register(name, randn(*EXAMPLE_INPUT[name]), time_dim=TIME_DIM,
-                 tags={"rf2d", "conv", "image"}, hops=[32, 64])(build)
+                 tags={"rf2d", "conv", "image"}, hops=[32, 64])(
+            lambda build=build, shape=EXAMPLE_INPUT[name]: calibrate_bn(build(), shape))
 
 
 _register_all()

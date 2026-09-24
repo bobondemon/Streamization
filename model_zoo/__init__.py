@@ -19,6 +19,7 @@ class ZooEntry:
     batch_dim: Optional[int] = 0
     hops: Optional[list] = None             # override the default hop set (slow / large models)
     length_step: Optional[int] = None       # passed to streamize() for models valid only at L0 + k*P
+    dtype: Optional[torch.dtype] = torch.float64   # dtype of the equivalence check; None = the model's own
 
 
 class ZooUnavailable(Exception):
@@ -31,12 +32,13 @@ class ZooUnavailable(Exception):
 ZOO: list[ZooEntry] = []
 
 
-def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None):
+def register(name: str, example_input, time_dim: int = -1, tags=(), expect_error=None, batch_dim=0, hops=None, length_step=None,
+             dtype=torch.float64):
     def deco(build):
         def seeded_build():
             torch.manual_seed(0)
             return build().eval()
-        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step))
+        ZOO.append(ZooEntry(name, seeded_build, example_input, time_dim, set(tags), expect_error, batch_dim, hops, length_step, dtype))
         return build
     return deco
 

@@ -96,7 +96,7 @@ def layout_channel_slicing():
     return M()
 
 
-@register("layout_dtype_and_misc_methods", randn(1, 2, 30), tags={"layout"})
+@register("layout_dtype_and_misc_methods", randn(1, 2, 30), tags={"layout"}, dtype=None)   # forward hard-codes .float()
 def layout_dtype_and_misc_methods():
     class M(nn.Module):
         def __init__(self):
