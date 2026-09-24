@@ -16,8 +16,8 @@ break during the registry refactor -- each earlier check was blind to the next k
      the block actually quotes.
 
 Usage:
-    python tools/check_doc_refs.py            # errors only; exit 1 if any
-    python tools/check_doc_refs.py -v         # also print the judgement calls
+    python how_streamization_works/tools/check_doc_refs.py       # errors only; exit 1 if any
+    python how_streamization_works/tools/check_doc_refs.py -v    # and the judgement calls
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-DOCS = ROOT / "how_streamization_works"
+DOCS = pathlib.Path(__file__).resolve().parent.parent     # how_streamization_works/
+ROOT = DOCS.parent                                        # the repository root
 EXTRA_DOCS = ["README.md", "README_zh.md", "PLAN.md"]
 SEARCH_DIRS = ["streamization", "streamization/registry", "model_zoo", "tests", ""]
 
