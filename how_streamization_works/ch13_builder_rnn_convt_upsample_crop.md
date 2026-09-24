@@ -9,7 +9,7 @@
 * Read `emit_upsample`, `emit_crop_head` / `emit_crop_tail` and `_rest_index`.
 * Walk the generated code of `convt_basic`, trace the states of a big-padding transposed conv call by call, and watch a GRU's hidden state stay untouched by empty chunks.
 
-Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transposed conv needs `tail / drop / hold`, and `tau`, `D`, `h`), [ch11](ch11_analysis_counts_and_states.md) (the frame counts and shape of each state) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery).
+Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transposed conv needs `tail / drop / hold`, and `tau`, `D`, `h`), [ch11](ch11_analysis_counts_and_states.md) (the frame counts and shape of each state) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery, and compute recipes and `EmitCtx` in §1.7).
 
 ## 1. Concept
 
@@ -31,6 +31,11 @@ y_out = narrow(y, t, 0, nfr)
 h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
+
+The RNN is the **only one of these four emitters with no compute recipe** (ch09 §2.11), and
+the reason is written above: `h_in` has to be assembled from state, `h'` written back to it,
+and `env[n]` holds a tuple rather than a single node. A recipe's contract is "prepared input
+→ one output node", which none of that fits, so `emit_rnn` stays in the builder.
 
 With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_in`; the gate is `False`, so `(h1 − h_in)·False = 0` and the state is returned unchanged. `tests/test_rnn.py:35-56` checks exactly this: four 1-frame calls into a `k = 5` valid conv deliver nothing to the GRU and the hidden state stays all-zero (`wrappers.py:43`). Writing the selection as arithmetic rather than `torch.where` keeps it a plain elementwise op with a Python bool, so it traces and runs on any device without a mask tensor.
 
@@ -57,12 +62,17 @@ out  = AddBias(y)                                 # bias added once, here
 
 Two design decisions deserve a *why*:
 
+The line `full = convT_nobias(x1)` is where the CONVT recipe runs (`convt_module` or
+`convt_fn`, ch09 §2.11). It differs from a WINDOW recipe in one way: it **returns more than a
+node** — a `ConvtOut` holding the computed `full`, the module that adds the bias, and that
+module's arguments. The next point is why they are separated.
+
 * **Bias after overlap-add.** `ConvTranspose` adds its bias once per output frame. Inside the overlap region two contributions are summed; if each carried the bias, overlapped frames would get it twice. Frames also sit in the `tail` across calls, so a bias would have to be subtracted and re-added. Hence `StreamConvT` (`wrappers.py:79-91`) calls `F.conv_transpose*d` with `bias=None`, the tail is bias-free, and `AddBias` (`wrappers.py:108-120`) adds `b.view(1, C, 1, …)` exactly once to the frames that are emitted. `tests/test_convtranspose.py:26-33` sets every bias to 3.0 to catch a double add.
 * **Drop as a length-only `int8` tensor.** The graph is functional: every piece of state must be a tensor that goes out and comes back. The only information "frames still to drop" needs is an integer, so it is stored as the *length* of a tensor of shape `(T,)` and dtype `int8` — `size(drop, 0)` reads it, `narrow(drop, 0, 0, L − d)` decrements it, and it costs one byte per remaining frame (zero at steady state, ch11 §3.2). `emit_crop_head` uses the same device.
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample` (`builder.py:377-386`): `x1 = pad_to_≥1(x)`, apply the original `nn.Upsample` module or the functional call with `x1` substituted, then `narrow(y, t, 0, nfr·f)`. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05.
+`emit_upsample` (`builder.py:377-386`): `x1 = pad_to_≥1(x)`, hand it to the UPSAMPLE recipe — `upsample_module` reuses the original `nn.Upsample` module as it is, `interpolate_fn` substitutes `x1` into the original functional call (ch09 §2.11) —, then `narrow(y, t, 0, nfr·f)`. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05.
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 

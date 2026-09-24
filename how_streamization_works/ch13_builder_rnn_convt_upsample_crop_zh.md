@@ -9,7 +9,7 @@
 * 讀懂 `emit_upsample`、`emit_crop_head` / `emit_crop_tail` 與 `_rest_index`。
 * 走一遍 `convt_basic` 產生的程式碼、逐次呼叫追蹤大 padding transposed conv 的 state，並觀察 GRU 的 hidden state 不被空 chunk 改動。
 
-先備知識：[第 5 章](ch05_fractional_rates_and_min_hop_zh.md) §1.2（transposed conv 為什麼需要 `tail / drop / hold`，以及 `tau`、`D`、`h`）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（每種 state 的幀數與 shape）與 [第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制）。
+先備知識：[第 5 章](ch05_fractional_rates_and_min_hop_zh.md) §1.2（transposed conv 為什麼需要 `tail / drop / hold`，以及 `tau`、`D`、`h`）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（每種 state 的幀數與 shape）與 [第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制、compute recipe 與 `EmitCtx`，§1.7）。
 
 ## 1. 觀念
 
@@ -31,6 +31,8 @@ y_out = narrow(y, t, 0, nfr)
 h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
+
+RNN 是這四個 emitter 裡**唯一沒有 compute recipe 的**（第 9 章 §2.11）。原因就寫在上面這段：`h_in` 要從 state 組出來、`h'` 要寫回 state、`env[n]` 存的是一個 tuple 而不是單一 node。recipe 的契約是「備妥的輸入 → 一個輸出 node」，這些都裝不進去，所以 `emit_rnn` 整段留在 builder 裡。
 
 遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`wrappers.py:43`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
 
@@ -57,12 +59,14 @@ out  = AddBias(y)                                 # bias 在這裡加、只加�
 
 兩個設計決定值得說明*為什麼*：
 
+`full = convT_nobias(x1)` 這一行就是 CONVT 的 recipe（`convt_module` 或 `convt_fn`，第 9 章 §2.11）。它和 WINDOW 的 recipe 有一點不同：**回傳的不只是一個 node**，而是一個 `ConvtOut` —— 算好的 `full`、加 bias 用的 module，以及它需要的引數。下一段說明為什麼要拆開。
+
 * **Bias 在 overlap-add 之後加。** `ConvTranspose` 每個輸出幀只加一次 bias。重疊區裡兩段貢獻相加；若每段都帶 bias，重疊的幀會加到兩次。幀也會跨呼叫留在 `tail` 裡，bias 得先減再加。所以 `StreamConvT`（`wrappers.py:79-91`）用 `bias=None` 呼叫 `F.conv_transpose*d`，tail 不含 bias，`AddBias`（`wrappers.py:108-120`）在吐出的幀上恰好加一次 `b.view(1, C, 1, …)`。`tests/test_convtranspose.py:26-33` 把每個 bias 設成 3.0 來抓重複相加。
 * **Drop 是只有長度的 `int8` tensor。** Graph 是純函數：每一份 state 都必須是「送出去、再收回來」的 tensor。「還剩幾幀要丟」唯一需要的資訊是一個整數，所以它被存成 shape `(T,)`、dtype `int8` 的 tensor 的*長度* — `size(drop, 0)` 讀它、`narrow(drop, 0, 0, L − d)` 遞減它，每個待丟的幀花 1 byte（steady state 時是 0，第 11 章 §3.2）。`emit_crop_head` 用同樣的手法。
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample`（`builder.py:377-386`）：`x1 = pad_to_≥1(x)`，套用原始的 `nn.Upsample` module 或把 `x1` 代入 functional 呼叫，再 `narrow(y, t, 0, nfr·f)`。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
+`emit_upsample`（`builder.py:377-386`）：`x1 = pad_to_≥1(x)`，交給 UPSAMPLE 的 recipe，再 `narrow(y, t, 0, nfr·f)`。recipe 有兩個：`upsample_module` 原樣沿用原本的 `nn.Upsample` module，`interpolate_fn` 則把 `x1` 代入原本的 functional 呼叫（第 9 章 §2.11）。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
