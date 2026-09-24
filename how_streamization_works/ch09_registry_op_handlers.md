@@ -85,7 +85,7 @@ def in_time(self, arg) -> Optional[int]:
     return info.spec.out_time_dim
 ```
 
-If the input is not a node (a constant such as `2`), `self.info` returns `None`; if the input is a `CONST`, its `out_time_dim` is `None`. Both mean "no time". Lines 59-60 are the RNN special case: an RNN node's value is a tuple `(y, h)`, and only `getitem` may take things out of it (§2.7).
+If the input is not a node (a constant such as `2`), `self.info` returns `None`; if the input is a `CONST`, its `out_time_dim` is `None`. Both mean "no time". Lines 46-47 are the RNN special case: an RNN node's value is a tuple `(y, h)`, and only `getitem` may take things out of it (§2.7).
 
 The other members:
 
@@ -168,9 +168,9 @@ def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: 
 
 First a reminder about broadcasting: PyTorch lines two shapes up from the *last* dim backwards, so when `(1, 2, T)` and `(2, T)` are added, their `T`s meet. "The same time axis" therefore means "the same distance from the last dim": for an input of rank `r` with time dim `t`, that distance is `r − t`.
 
-* Lines 152-155: every time-bearing input's `r − t` must equal the output's `out_rank − out_t`; otherwise one input's time axis would be paired with some other dim of another input, so `AxisTrackingError`.
-* Lines 157-165: a tensor input without time (a constant, a weight) must have size 1 at the time position `pos` (it broadcasts along time) or not have that dim at all (`pos < 0`). A `(1, C, 1)` bias is fine; a `(1, 1, T)` positional table gives different values by absolute frame index and must be rejected. In practice a positional table usually already fails in ch08's `2L` run because the lengths no longer match (§3.4); this is the second line of defence.
-* Lines 166-170: one time-bearing input → `POINTWISE`; two or more different ones → `SYNC` (ch04: they may have different delays and must be aligned first). The same node appearing twice (`torch.cat([x, x], 1)`) counts once. `extra["time_inputs"]` records them.
+* Lines 60-63: every time-bearing input's `r − t` must equal the output's `out_rank − out_t`; otherwise one input's time axis would be paired with some other dim of another input, so `AxisTrackingError`.
+* Lines 65-73: a tensor input without time (a constant, a weight) must have size 1 at the time position `pos` (it broadcasts along time) or not have that dim at all (`pos < 0`). A `(1, C, 1)` bias is fine; a `(1, 1, T)` positional table gives different values by absolute frame index and must be rejected. In practice a positional table usually already fails in ch08's `2L` run because the lengths no longer match (§3.4); this is the second line of defence.
+* Lines 74-78: one time-bearing input → `POINTWISE`; two or more different ones → `SYNC` (ch04: they may have different delays and must be aligned first). The same node appearing twice (`torch.cat([x, x], 1)`) counts once. `extra["time_inputs"]` records them.
 
 The `tensors` and `check_align` parameters let other handlers reuse the function: `_linear` and friends pass only the real data input `[a]`; `_dim_op` turns the alignment check off for reductions (§2.9).
 
@@ -227,19 +227,19 @@ def _conv_module(nd: int):
 ```
 
 * `_conv_module(nd)` is a factory; `nd = 1` and `2` each produce one handler (`registry/window.py:176-177`).
-* Lines 224-226: steps 1 and 2 of the shape.
-* Lines 228-229: `ki` is the position of time within the `kernel_size`, `stride`, … tuples (§2.2 `spatial_index`). Always 0 for `Conv1d`; for `Conv2d` it is 0 when time is `H` and 1 when it is `W`.
-* Lines 230-231: with `padding_mode` `reflect`, `replicate` or `circular` the padding is taken from other frames of the sequence rather than a fixed constant; ch06's FIFO can only start with the constant `pad_value`, so these are rejected.
-* Lines 235-242: `padding="valid"` means no padding; `padding="same"` is split PyTorch's way: `d(k−1)` in total, `total // 2` on the left and the rest on the right, so an even `k` puts one extra frame on the right. The stride check at lines 239-240 is exercise E1.
-* Line 244: integer padding is the same on both sides.
-* Lines 245-246: a conv's `pad_value` is 0; `compute` records how the builder will re-emit the op later (ch07 §2.2).
+* Lines 25-27: steps 1 and 2 of the shape.
+* Lines 29-30: `ki` is the position of time within the `kernel_size`, `stride`, … tuples (§2.2 `spatial_index`). Always 0 for `Conv1d`; for `Conv2d` it is 0 when time is `H` and 1 when it is `W`.
+* Lines 31-32: with `padding_mode` `reflect`, `replicate` or `circular` the padding is taken from other frames of the sequence rather than a fixed constant; ch06's FIFO can only start with the constant `pad_value`, so these are rejected.
+* Lines 36-43: `padding="valid"` means no padding; `padding="same"` is split PyTorch's way: `d(k−1)` in total, `total // 2` on the left and the rest on the right, so an even `k` puts one extra frame on the right. The stride check at `registry/window.py:40-41` is exercise E1.
+* Line 45: integer padding is the same on both sides.
+* Lines 46-47: a conv's `pad_value` is 0; `compute` records how the builder will re-emit the op later (ch07 §2.2).
 
 The other window handlers differ only in where the numbers come from:
 
 * `_conv_fn(nd)` (`registry/window.py:54-83`): `F.conv1d` / `F.conv2d`. The arguments are read with `bind_args`; the kernel size must come from the weight's shape (`wshape[2 + ki]`, the weight being `(C_out, C_in, kH, kW)`), so the weight must be a node of the graph (`get_attr`), otherwise its shape is unknown.
 * `_pool_params` (`registry/window.py:86-95`): a pool's `stride=None` means "equal to the kernel". `ceil_mode=True` is rejected: whether the last, incomplete window produces an output depends on the total length, which streaming does not know yet. `AvgPool(count_include_pad=False)` with time padding is rejected too: the edge windows' divisor would vary with position.
 * `_pool_module` / `_pool_fn` (`registry/window.py:98-139`): max pooling gets `pad_value = -inf` (`registry/window.py:111`, `registry/window.py:111`). ch06's FIFO fills its first `pl` frames with `pad_value`; max must ignore them, so they must hold max's identity element `-inf`, not 0.
-* `_pad_spec` (`registry/window.py:142-156`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (lines 343-346; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
+* `_pad_spec` (`registry/window.py:142-156`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (`registry/window.py:144-147`; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
 
 ### 2.6 Transposed conv and upsample
 
@@ -279,12 +279,12 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     return spec
 ```
 
-* Lines 468-469: the backward half of a bidirectional RNN runs from the last frame of the sequence backwards, which streaming does not have; rejected.
-* Lines 470-473: PyTorch's RNNs fix where time is: a 3-d input is `(B, T, C)` with `batch_first=True` and `(T, B, C)` otherwise; a 2-d input (no batch) is `(T, C)`. The time axis found in ch08 must be exactly there.
-* Lines 474-481: the initial state `h0` (the second argument, `hx`) may only be `None` or a constant attribute of the model (a `get_attr` node); the analysis fetches its value as the initial value of the streaming state (ch10).
-* Lines 485-487: an RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), so the spec records each element's time dim in `extra["outputs"]`: `[t, None]` for a GRU (`h` has no time axis), `[t, (None, None)]` for an LSTM. `final_state_outputs` marks the time-less elements of the tuple as "final state".
+* Lines 18-19: the backward half of a bidirectional RNN runs from the last frame of the sequence backwards, which streaming does not have; rejected.
+* Lines 20-23: PyTorch's RNNs fix where time is: a 3-d input is `(B, T, C)` with `batch_first=True` and `(T, B, C)` otherwise; a 2-d input (no batch) is `(T, C)`. The time axis found in ch08 must be exactly there.
+* Lines 24-31: the initial state `h0` (the second argument, `hx`) may only be `None` or a constant attribute of the model (a `get_attr` node); the analysis fetches its value as the initial value of the streaming state (ch10).
+* Lines 35-37: an RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), so the spec records each element's time dim in `extra["outputs"]`: `[t, None]` for a GRU (`h` has no time axis), `[t, (None, None)]` for an LSTM. `final_state_outputs` marks the time-less elements of the tuple as "final state".
 
-The tuple itself may not be used by other ops (`in_time`, lines 59-60). `y, h = gru(x)` is traced into two `getitem` nodes, handled by the first branch of `_getitem` (§2.8): `y` becomes a `LAYOUT` and `h` a `CONST` marked `final_state`, which ch08 §1.4's rule lets only the graph `output` use.
+The tuple itself may not be used by other ops (`in_time`, `registry/context.py:46-47`). `y, h = gru(x)` is traced into two `getitem` nodes, handled by the first branch of `_getitem` (§2.8): `y` becomes a `LAYOUT` and `h` a `CONST` marked `final_state`, which ch08 §1.4's rule lets only the graph `output` use.
 
 ### 2.8 `getitem`, `getattr`, `size` and ints
 
@@ -612,7 +612,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 x + torch.randn(1, 1, 20)    -> AxisTrackingError: node 'add': fails when the sequence length changes (RuntimeError: The size of tensor a (40) must match the size of tensor b (20) at non-singleton dimension 2)
 ```
 
-`c(x) + x` has two different time-bearing inputs, so it is `SYNC`. The `torch.ones(1, 2, 1)` inside the lambda is computed during tracing and becomes a constant of the graph (`get_attr`); its size at the time position is 1, so the op is `POINTWISE`. The positional table already fails in ch08's `2L` run and never reaches lines 164-165 of `elementwise_spec`.
+`c(x) + x` has two different time-bearing inputs, so it is `SYNC`. The `torch.ones(1, 2, 1)` inside the lambda is computed during tracing and becomes a constant of the graph (`get_attr`); its size at the time position is 1, so the op is `POINTWISE`. The positional table already fails in ch08's `2L` run and never reaches `registry/helpers.py:72-73` of `elementwise_spec`.
 
 ### 3.5 RNN, transposed conv, upsample and shape ints
 
@@ -783,7 +783,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 
 ## 4. Exercises
 
-**E1.** `nn.Conv1d(1, 1, 4, padding="same")` gets `(pl, pr) = (1, 2)`. (a) Which input frames does offline output frame `j` read? (b) `_conv_module` rejects `padding="same"` with stride ≠ 1 at lines 239-240. Can `classify_graph` ever reach that check?
+**E1.** `nn.Conv1d(1, 1, 4, padding="same")` gets `(pl, pr) = (1, 2)`. (a) Which input frames does offline output frame `j` read? (b) `_conv_module` rejects `padding="same"` with stride ≠ 1 at `registry/window.py:40-41`. Can `classify_graph` ever reach that check?
 
 <details><summary>Answer</summary>
 
@@ -809,7 +809,7 @@ ValueError: padding='same' is not supported for strided convolutions
 AxisTrackingError: node 'body_0': fails when the example input is run (RuntimeError: padding='same' is not supported for strided convolutions)
 ```
 
-So lines 239-240 (and lines 274-275 of `_conv_fn`) are a defensive check that documents that the `pl, pr` formula only holds for stride 1.
+So `registry/window.py:40-41` (and `:75-76` in `_conv_fn`) are a defensive check that documents that the `pl, pr` formula only holds for stride 1.
 </details>
 
 **E2.** Apply `F.pad(x, (1, 2, 3, 4))` to a `(B, C, T, F)`-shaped tensor, but this time with `time_dim=1` (time on the channel axis). What does `_pad_spec` return?

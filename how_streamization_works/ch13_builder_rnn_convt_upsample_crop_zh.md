@@ -126,11 +126,11 @@ def emit_rnn(self, n: Node, info: NodeInfo):
         self.env[n] = (y_out, new_h)
 ```
 
-* 第 439 行：RNN module 以原本的 target 放進新 `root`（和第 12 章 §1.5 的一般 module 一樣，參數共用）。
-* 第 440-441 行：`nfr` 與 `pad_to_≥1`（§1.1）。
-* 第 443-449 行：state 當作 RNN 的第二個引數傳進去 — GRU 是一個 placeholder，LSTM 是 `(h, c)` 兩個 placeholder 的 tuple；再用兩個 `getitem` 拆開 `(y, h1)`。
-* 第 450-455 行：gate 與 `select`（§1.2）。`gt0` 是第 12 章 §1.4 的整數小工具，產生 `size > 0` 這個 node。
-* 第 457-467 行：輸出 narrow 到 `nfr` 幀；新 state 寫進 `state_out`，而 `env[n]` 存成 tuple，給原圖的 `getitem` 取用（§1.2）。
+* 第 290 行：RNN module 以原本的 target 放進新 `root`（和第 12 章 §1.5 的一般 module 一樣，參數共用）。
+* 第 291-292 行：`nfr` 與 `pad_to_≥1`（§1.1）。
+* 第 294-300 行：state 當作 RNN 的第二個引數傳進去 — GRU 是一個 placeholder，LSTM 是 `(h, c)` 兩個 placeholder 的 tuple；再用兩個 `getitem` 拆開 `(y, h1)`。
+* 第 301-306 行：gate 與 `select`（§1.2）。`gt0` 是第 12 章 §1.4 的整數小工具，產生 `size > 0` 這個 node。
+* 第 308-318 行：輸出 narrow 到 `nfr` 幀；新 state 寫進 `state_out`，而 `env[n]` 存成 tuple，給原圖的 `getitem` 取用（§1.2）。
 
 Overlap-add 的核心與 forward / flush 的分岔：
 

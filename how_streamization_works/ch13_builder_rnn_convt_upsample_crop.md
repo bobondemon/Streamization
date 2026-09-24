@@ -126,11 +126,11 @@ def emit_rnn(self, n: Node, info: NodeInfo):
         self.env[n] = (y_out, new_h)
 ```
 
-* Line 439: the RNN module goes into the new `root` under its original target (like the ordinary modules of ch12 §1.5, so the parameters are shared).
-* Lines 440-441: `nfr` and `pad_to_≥1` (§1.1).
-* Lines 443-449: the state is passed as the RNN's second argument — one placeholder for a GRU, a tuple of the two `(h, c)` placeholders for an LSTM; then two `getitem`s split `(y, h1)`.
-* Lines 450-455: the gate and `select` (§1.2). `gt0` is ch12 §1.4's integer helper; it emits the `size > 0` node.
-* Lines 457-467: the output is narrowed to `nfr` frames; the new states go into `state_out`, and `env[n]` is stored as a tuple for the original graph's `getitem`s (§1.2).
+* Line 290: the RNN module goes into the new `root` under its original target (like the ordinary modules of ch12 §1.5, so the parameters are shared).
+* Lines 291-292: `nfr` and `pad_to_≥1` (§1.1).
+* Lines 294-300: the state is passed as the RNN's second argument — one placeholder for a GRU, a tuple of the two `(h, c)` placeholders for an LSTM; then two `getitem`s split `(y, h1)`.
+* Lines 301-306: the gate and `select` (§1.2). `gt0` is ch12 §1.4's integer helper; it emits the `size > 0` node.
+* Lines 308-318: the output is narrowed to `nfr` frames; the new states go into `state_out`, and `env[n]` is stored as a tuple for the original graph's `getitem`s (§1.2).
 
 The overlap-add core and the forward / flush split:
 

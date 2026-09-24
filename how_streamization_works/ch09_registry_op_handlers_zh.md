@@ -85,7 +85,7 @@ def in_time(self, arg) -> Optional[int]:
     return info.spec.out_time_dim
 ```
 
-輸入不是 node（例如常數 `2`）時 `self.info` 回傳 `None`；輸入是 `CONST` 時它的 `out_time_dim` 是 `None`。兩種情況都代表「不帶時間」。第 59-60 行是 RNN 的特例：RNN node 的值是 tuple `(y, h)`，只有 `getitem` 可以從中取值（§2.7）。
+輸入不是 node（例如常數 `2`）時 `self.info` 回傳 `None`；輸入是 `CONST` 時它的 `out_time_dim` 是 `None`。兩種情況都代表「不帶時間」。第 46-47 行是 RNN 的特例：RNN node 的值是 tuple `(y, h)`，只有 `getitem` 可以從中取值（§2.7）。
 
 其他成員：
 
@@ -168,9 +168,9 @@ def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: 
 
 先複習 broadcasting：PyTorch 從「最後一維」往前對齊兩個 shape，所以 `(1, 2, T)` 和 `(2, T)` 相加時，兩者的 `T` 對在一起。因此「同一個時間軸」的意思是「離最後一維一樣遠」：rank 為 `r`、時間維為 `t` 的輸入，時間軸離最後一維 `r − t`。
 
-* 第 152-155 行：每個帶時間的輸入的 `r − t` 都要等於輸出的 `out_rank − out_t`；否則某個輸入的時間軸會和另一個輸入的其他維配在一起，丟 `AxisTrackingError`。
-* 第 157-165 行：不帶時間的 tensor 輸入（常數、權重）在「時間軸那個位置」`pos` 的大小必須是 1（沿時間 broadcast），或根本沒有那一維（`pos < 0`）。`(1, C, 1)` 的 bias 沒問題；`(1, 1, T)` 的位置表會依絕對幀索引給不同的值，要拒絕。實際上位置表通常在第 8 章的 `2L` run 就因為長度對不上而失敗（§3.4），這裡是第二道防線。
-* 第 166-170 行：只有一個帶時間的輸入 → `POINTWISE`；兩個以上不同的帶時間輸入 → `SYNC`（第 4 章：它們可能有不同的延遲，要先對齊）。同一個 node 出現兩次（`torch.cat([x, x], 1)`）只算一個。`extra["time_inputs"]` 記下這些輸入。
+* 第 60-63 行：每個帶時間的輸入的 `r − t` 都要等於輸出的 `out_rank − out_t`；否則某個輸入的時間軸會和另一個輸入的其他維配在一起，丟 `AxisTrackingError`。
+* 第 65-73 行：不帶時間的 tensor 輸入（常數、權重）在「時間軸那個位置」`pos` 的大小必須是 1（沿時間 broadcast），或根本沒有那一維（`pos < 0`）。`(1, C, 1)` 的 bias 沒問題；`(1, 1, T)` 的位置表會依絕對幀索引給不同的值，要拒絕。實際上位置表通常在第 8 章的 `2L` run 就因為長度對不上而失敗（§3.4），這裡是第二道防線。
+* 第 74-78 行：只有一個帶時間的輸入 → `POINTWISE`；兩個以上不同的帶時間輸入 → `SYNC`（第 4 章：它們可能有不同的延遲，要先對齊）。同一個 node 出現兩次（`torch.cat([x, x], 1)`）只算一個。`extra["time_inputs"]` 記下這些輸入。
 
 參數 `tensors` 與 `check_align` 讓其他 handler 重用這個函式：`_linear` 等只傳入真正的資料輸入 `[a]`；`_dim_op` 對 reduction 關掉對齊檢查（§2.9）。
 
@@ -227,19 +227,19 @@ def _conv_module(nd: int):
 ```
 
 * `_conv_module(nd)` 是一個工廠，`nd = 1` 或 `2` 各產生一個 handler（`registry/window.py:176-177`）。
-* 第 224-226 行：骨架的第 1、2 步。
-* 第 228-229 行：`ki` 是時間在 `kernel_size`、`stride` 等 tuple 裡的位置（§2.2 `spatial_index`）。`Conv1d` 永遠是 0；`Conv2d` 時間在 `H` 是 0、在 `W` 是 1。
-* 第 230-231 行：`padding_mode` 為 `reflect`、`replicate`、`circular` 時，pad 的內容取自序列裡的其他幀，而不是固定的常數；第 6 章的 FIFO 只能用常數 `pad_value` 當初始內容，所以拒絕。
-* 第 235-242 行：`padding="valid"` 就是不 pad；`padding="same"` 依 PyTorch 的方式拆：總共 `d(k−1)`，左邊 `total // 2`，右邊拿剩下的，所以 `k` 為偶數時右邊多一幀。第 239-240 行的 stride 檢查見練習 E1。
-* 第 244 行：整數 padding 時左右相同。
-* 第 245-246 行：conv 的 `pad_value` 是 0；`compute` 記錄 builder 之後要怎麼重新發出這個 op（第 7 章 §2.2）。
+* 第 25-27 行：骨架的第 1、2 步。
+* 第 29-30 行：`ki` 是時間在 `kernel_size`、`stride` 等 tuple 裡的位置（§2.2 `spatial_index`）。`Conv1d` 永遠是 0；`Conv2d` 時間在 `H` 是 0、在 `W` 是 1。
+* 第 31-32 行：`padding_mode` 為 `reflect`、`replicate`、`circular` 時，pad 的內容取自序列裡的其他幀，而不是固定的常數；第 6 章的 FIFO 只能用常數 `pad_value` 當初始內容，所以拒絕。
+* 第 36-43 行：`padding="valid"` 就是不 pad；`padding="same"` 依 PyTorch 的方式拆：總共 `d(k−1)`，左邊 `total // 2`，右邊拿剩下的，所以 `k` 為偶數時右邊多一幀。`registry/window.py:40-41`的 stride 檢查見練習 E1。
+* 第 45 行：整數 padding 時左右相同。
+* 第 46-47 行：conv 的 `pad_value` 是 0；`compute` 記錄 builder 之後要怎麼重新發出這個 op（第 7 章 §2.2）。
 
 其他 window handler 只差在數字從哪裡來：
 
 * `_conv_fn(nd)`（`registry/window.py:54-83`）：`F.conv1d` / `F.conv2d`。用 `bind_args` 讀引數；kernel 大小要從權重的 shape 讀（`wshape[2 + ki]`，權重 shape 是 `(C_out, C_in, kH, kW)`），所以權重必須是 graph 裡的 node（`get_attr`），否則讀不到 shape。
 * `_pool_params`（`registry/window.py:86-95`）：pool 的 `stride=None` 表示等於 kernel。`ceil_mode=True` 被拒絕：最後一個不完整的視窗要不要輸出取決於總長度，串流時還不知道。`AvgPool(count_include_pad=False)` 且時間方向有 padding 也被拒絕：邊緣視窗的除數會隨位置不同。
 * `_pool_module` / `_pool_fn`（`registry/window.py:98-139`）：max pooling 的 `pad_value` 是 `-inf`（`registry/window.py:111`、`registry/window.py:111`）。第 6 章的 FIFO 用 `pad_value` 填開頭的 `pl` 幀；max 要忽略這些幀，所以要填 max 的單位元素 `-inf`，不能填 0。
-* `_pad_spec`（`registry/window.py:142-156`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（第 343-346 行；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
+* `_pad_spec`（`registry/window.py:142-156`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（`registry/window.py:144-147`；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
 
 ### 2.6 Transposed conv 與 upsample
 
@@ -279,12 +279,12 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     return spec
 ```
 
-* 第 468-469 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
-* 第 470-473 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
-* 第 474-481 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
-* 第 485-487 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
+* 第 18-19 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
+* 第 20-23 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
+* 第 24-31 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
+* 第 35-37 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
 
-tuple 本身不能直接給其他 op 使用（`in_time` 第 59-60 行）。`y, h = gru(x)` 會被 trace 成兩個 `getitem` node，由 `_getitem` 的第一個分支處理（§2.8）：`y` 變成 `LAYOUT`，`h` 變成帶 `final_state` 的 `CONST`，而第 8 章 §1.4 的規則只允許 graph 的 `output` 使用它。
+tuple 本身不能直接給其他 op 使用（`in_time`，`registry/context.py:46-47`）。`y, h = gru(x)` 會被 trace 成兩個 `getitem` node，由 `_getitem` 的第一個分支處理（§2.8）：`y` 變成 `LAYOUT`，`h` 變成帶 `final_state` 的 `CONST`，而第 8 章 §1.4 的規則只允許 graph 的 `output` 使用它。
 
 ### 2.8 `getitem`、`getattr`、`size` 與整數
 
@@ -612,7 +612,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 x + torch.randn(1, 1, 20)    -> AxisTrackingError: node 'add': fails when the sequence length changes (RuntimeError: The size of tensor a (40) must match the size of tensor b (20) at non-singleton dimension 2)
 ```
 
-`c(x) + x` 有兩個不同的帶時間輸入，所以是 `SYNC`。lambda 裡的 `torch.ones(1, 2, 1)` 在 trace 時就算出來，成為 graph 裡的常數（`get_attr`）；它在時間位置的大小是 1，所以是 `POINTWISE`。位置表在第 8 章的 `2L` run 就失敗了，輪不到 `elementwise_spec` 的第 164-165 行。
+`c(x) + x` 有兩個不同的帶時間輸入，所以是 `SYNC`。lambda 裡的 `torch.ones(1, 2, 1)` 在 trace 時就算出來，成為 graph 裡的常數（`get_attr`）；它在時間位置的大小是 1，所以是 `POINTWISE`。位置表在第 8 章的 `2L` run 就失敗了，輪不到 `elementwise_spec` 的`registry/helpers.py:72-73`。
 
 ### 3.5 RNN、transposed conv、upsample 與 shape 整數
 
@@ -783,7 +783,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 
 ## 4. 練習
 
-**E1.** `nn.Conv1d(1, 1, 4, padding="same")` 得到 `(pl, pr) = (1, 2)`。(a) offline 輸出幀 `j` 讀哪些輸入幀？(b) `_conv_module` 在第 239-240 行拒絕 `padding="same"` 搭配 stride ≠ 1。透過 `classify_graph` 有可能走到這個檢查嗎？
+**E1.** `nn.Conv1d(1, 1, 4, padding="same")` 得到 `(pl, pr) = (1, 2)`。(a) offline 輸出幀 `j` 讀哪些輸入幀？(b) `_conv_module` 在 `registry/window.py:40-41` 拒絕 `padding="same"` 搭配 stride ≠ 1。透過 `classify_graph` 有可能走到這個檢查嗎？
 
 <details><summary>參考解答</summary>
 
@@ -809,7 +809,7 @@ ValueError: padding='same' is not supported for strided convolutions
 AxisTrackingError: node 'body_0': fails when the example input is run (RuntimeError: padding='same' is not supported for strided convolutions)
 ```
 
-所以第 239-240 行（以及 `_conv_fn` 的第 274-275 行）只是防禦性的檢查，寫明 `pl, pr` 的算法只在 stride 1 時成立。
+所以 `registry/window.py:40-41`（以及 `_conv_fn` 的 `:75-76`）只是防禦性的檢查，寫明 `pl, pr` 的算法只在 stride 1 時成立。
 </details>
 
 **E2.** 對 `(B, C, T, F)` 形狀的 tensor 做 `F.pad(x, (1, 2, 3, 4))`，但這次指定 `time_dim=1`（時間在 channel 軸）。`_pad_spec` 回傳什麼？
