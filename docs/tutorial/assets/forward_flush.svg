@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 650" role="img" aria-labelledby="title desc">
+  <title id="title">Forward graph and flush graph</title>
+  <desc id="desc">Both graphs use the same state interface. Forward retains unfinished tails; flush applies per-layer right padding and drains or discards final state.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L10,3 L0,6 Z" fill="#334155"/></marker>
+    <style>.bg{fill:#fff}.title{font:700 28px system-ui,sans-serif;fill:#0f172a}.phase{font:700 22px system-ui,sans-serif;fill:#0f172a}.label{font:600 17px system-ui,sans-serif;fill:#334155}.small{font:14px system-ui,sans-serif;fill:#475569}.panelF{fill:#eff6ff;stroke:#60a5fa;stroke-width:2;rx:16}.panelL{fill:#f5f3ff;stroke:#a78bfa;stroke-width:2;rx:16}.box{fill:#fff;stroke:#64748b;stroke-width:2;rx:10}.state{fill:#fef3c7;stroke:#d97706;stroke-width:2;rx:9}.pad{fill:#fecaca;stroke:#dc2626;stroke-width:2;rx:6}.out{fill:#dcfce7;stroke:#16a34a;stroke-width:2;rx:9}.arrow{stroke:#334155;stroke-width:2.4;fill:none;marker-end:url(#arrow)}.same{stroke:#0f766e;stroke-width:2;stroke-dasharray:7 5;fill:none}</style>
+  </defs>
+  <rect class="bg" width="1180" height="650"/><text class="title" x="48" y="48">One analysis produces forward and flush graphs</text><text class="small" x="48" y="76">Same interface, different end-of-stream semantics</text>
+  <rect class="panelF" x="40" y="105" width="535" height="445"/><text class="phase" x="65" y="140">forward_gm: stream continues</text>
+  <rect class="box" x="65" y="175" width="145" height="65"/><text class="label" x="91" y="214">new chunk</text><rect class="state" x="65" y="275" width="145" height="65"/><text class="label" x="86" y="314">old states</text>
+  <path class="arrow" d="M210 207 L280 260"/><path class="arrow" d="M210 307 L280 270"/>
+  <rect class="box" x="280" y="220" width="235" height="105"/><text class="label" x="329" y="254">streaming ops</text><text class="small" x="308" y="281">no right padding</text><text class="small" x="308" y="304">emit only mature windows</text>
+  <path class="arrow" d="M398 325 L398 385"/><rect class="out" x="275" y="385" width="245" height="62"/><text class="label" x="308" y="423">mature outputs now</text>
+  <path class="arrow" d="M330 325 C260 365 220 420 220 480"/><rect class="state" x="65" y="470" width="300" height="62"/><text class="label" x="91" y="508">new states: retain FIFO / hold</text>
+  <rect class="panelL" x="605" y="105" width="535" height="445"/><text class="phase" x="630" y="140">flush_gm: stream has ended</text>
+  <rect class="box" x="630" y="175" width="170" height="65"/><text class="label" x="650" y="203">zero-time input</text><text class="small" x="650" y="225">placeholder only</text><rect class="state" x="630" y="275" width="170" height="65"/><text class="label" x="655" y="314">final states</text>
+  <path class="arrow" d="M800 207 L870 260"/><path class="arrow" d="M800 307 L870 270"/>
+  <rect class="box" x="870" y="210" width="230" height="135"/><text class="label" x="905" y="244">finish every layer</text><rect class="pad" x="900" y="263" width="170" height="34"/><text class="small" x="916" y="285">per-layer right pad</text><text class="small" x="900" y="323">drain tail / drop crop hold</text>
+  <path class="arrow" d="M985 345 L985 405"/><rect class="out" x="840" y="405" width="270" height="62"/><text class="label" x="875" y="443">all remaining valid outputs</text>
+  <path class="arrow" d="M915 345 C835 380 805 455 805 500"/><rect class="state" x="650" y="485" width="310" height="52"/><text class="label" x="680" y="518">variable states drain / reset</text>
+  <path class="same" d="M180 580 L1000 580"/><text class="label" x="285" y="620">Shared module root; identical state placeholder and return ordering</text>
+</svg>

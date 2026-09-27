@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 690" role="img" aria-labelledby="title desc">
+  <title id="title">NodeCtx and EmitCtx stage boundaries</title>
+  <desc id="desc">Three lanes show classification with NodeCtx, graph analysis and state planning, and graph construction with EmitCtx.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L10,3 L0,6 Z" fill="#334155"/></marker>
+    <style>.bg{fill:#fff}.title{font:700 28px system-ui,sans-serif;fill:#0f172a}.phase{font:700 20px system-ui,sans-serif;fill:#0f172a}.label{font:600 17px system-ui,sans-serif;fill:#334155}.small{font:14px system-ui,sans-serif;fill:#475569}.lane1{fill:#eff6ff}.lane2{fill:#f5f3ff}.lane3{fill:#ecfdf5}.box{fill:#fff;stroke:#64748b;stroke-width:2;rx:12}.context{fill:#fef3c7;stroke:#d97706;stroke-width:3;rx:12}.product{fill:#e0f2fe;stroke:#0284c7;stroke-width:3;rx:12}.state{fill:#ede9fe;stroke:#7c3aed;stroke-width:3;rx:12}.graph{fill:#dcfce7;stroke:#16a34a;stroke-width:3;rx:12}.arrow{stroke:#334155;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.boundary{stroke:#94a3b8;stroke-width:2;stroke-dasharray:7 6}</style>
+  </defs>
+  <rect class="bg" width="1200" height="690"/><text class="title" x="42" y="48">Two contexts, two different stages</text>
+  <rect class="lane1" x="30" y="75" width="1140" height="185" rx="16"/><text class="phase" x="50" y="108">Phase 1: classify (read original graph; emit nothing)</text>
+  <rect class="box" x="55" y="135" width="185" height="92"/><text class="label" x="82" y="169">Original FX node</text><text class="small" x="82" y="196">plus ShapeRuns</text><path class="arrow" d="M240 181 L300 181"/>
+  <rect class="context" x="300" y="125" width="230" height="112"/><text class="label" x="374" y="157">NodeCtx</text><text class="small" x="324" y="184">original graph, upstream info</text><text class="small" x="324" y="207">input/output shape and axes</text><path class="arrow" d="M530 181 L600 181"/>
+  <rect class="box" x="600" y="135" width="180" height="92"/><text class="label" x="654" y="169">Handler</text><text class="small" x="624" y="196">classify temporal semantics</text><path class="arrow" d="M780 181 L850 181"/>
+  <rect class="product" x="850" y="125" width="275" height="112"/><text class="label" x="927" y="157">TemporalSpec</text><text class="small" x="874" y="184">Kind, k/s/pl/pr</text><text class="small" x="874" y="207">recipe_args for build stage</text>
+  <line class="boundary" x1="30" y1="280" x2="1170" y2="280"/>
+  <rect class="lane2" x="30" y="300" width="1140" height="150" rx="16"/><text class="phase" x="50" y="334">Phase 2: whole-graph analysis (no NodeCtx or EmitCtx)</text>
+  <rect class="box" x="245" y="350" width="320" height="72"/><text class="label" x="337" y="380">analyze()</text><text class="small" x="283" y="405">propagate S/a/b; simulate N(T)</text><path class="arrow" d="M565 386 L680 386"/>
+  <rect class="state" x="680" y="345" width="390" height="82"/><text class="label" x="810" y="376">NodeInfo + StateSpec</text><text class="small" x="718" y="402">FIFO / sync / tail / hold / hidden state</text>
+  <line class="boundary" x1="30" y1="470" x2="1170" y2="470"/>
+  <rect class="lane3" x="30" y="490" width="1140" height="165" rx="16"/><text class="phase" x="50" y="524">Phase 3: build (read specs; create a new FX graph)</text>
+  <rect class="box" x="70" y="548" width="200" height="88"/><text class="label" x="127" y="580">Builder</text><text class="small" x="96" y="607">prepare FIFO / padding</text><path class="arrow" d="M270 592 L330 592"/>
+  <rect class="context" x="330" y="538" width="245" height="108"/><text class="label" x="411" y="571">EmitCtx</text><text class="small" x="356" y="598">prepared x, graph APIs</text><text class="small" x="356" y="621">recipe_args, final flag</text><path class="arrow" d="M575 592 L645 592"/>
+  <rect class="box" x="645" y="548" width="185" height="88"/><text class="label" x="698" y="580">Recipe</text><text class="small" x="675" y="607">emit core op</text><path class="arrow" d="M830 592 L895 592"/>
+  <rect class="graph" x="895" y="538" width="230" height="108"/><text class="label" x="940" y="571">New FX subgraph</text><text class="small" x="922" y="598">Builder narrows output</text><text class="small" x="922" y="621">and writes new state</text>
+  <text class="small" x="42" y="680">NodeCtx produces a description. EmitCtx produces graph nodes. Analysis owns state planning between them.</text>
+</svg>
