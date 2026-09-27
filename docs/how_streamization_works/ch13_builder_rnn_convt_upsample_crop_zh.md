@@ -19,7 +19,7 @@
 
 ### 1.2 `emit_rnn`：空 chunk 的 gate
 
-`emit_rnn`（`builder.py:314-356`）：
+`emit_rnn`（`builder.py:299-341`）：
 
 ```
 nfr  = size(x, t)
@@ -40,7 +40,7 @@ RNN 是這四個 emitter 裡**唯一沒有 recipe 的**（第 9 章 §2.11）。
 
 ### 1.3 `emit_convt`：帶 tail、drop、hold 的 overlap-add
 
-`emit_convt`（`builder.py:359-412`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
+`emit_convt`（`builder.py:344-397`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
 
 ```
 x1   = pad_to_≥1(x)
@@ -66,25 +66,25 @@ out  = AddBias(y)                                 # bias 在這裡加、只加�
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample`（`builder.py:415-423`）：`x1 = pad_to_≥1(x)`，交給 UPSAMPLE 的 recipe，再 `narrow(y, t, 0, nfr·f)`。recipe 有兩個：`upsample_module` 原樣沿用原本的 `nn.Upsample` module，`interpolate_fn` 則把 `x1` 代入原本的 functional 呼叫（第 9 章 §2.11）。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
+`emit_upsample`（`builder.py:400-409`）：`x1 = pad_to_≥1(x)`，交給 UPSAMPLE 的 recipe，再沿輸出的時間軸 `narrow(y, t_out, 0, nfr·f)`。recipe 有兩個：`upsample_module` 原樣沿用原本的 `nn.Upsample` module，`interpolate_fn` 則把 `x1` 代入原本的 functional 呼叫（第 9 章 §2.11）。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。第三個 recipe `interleave` 服務把時間與內側維度合併的 reshape（第 9 章 §2.4，transposed conv 的 sub-pixel 形式）：重發 reshape 時把時間項設為 `len(x1) · f`。它輸出的時間軸位置可能和輸入不同，所以 narrow 用的是 `t_out`。
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
 * `emit_crop_head`（`builder.py:412-423`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
-* `emit_crop_tail`（`builder.py:416-426`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
-* `_rest_index`（`builder.py:425-429`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/handlers/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
+* `emit_crop_tail`（`builder.py:431-442`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
+* `_rest_index`（`builder.py:425-429`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/handlers/shape.py:79`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:314-356` `emit_rnn` | `gate` 在 `builder.py:339`、`select` 在 `builder.py:341-344`、tuple `env` 在 `builder.py:337, 341` |
+| RNN emitter | `streamization/builder.py:299-341` `emit_rnn` | `gate` 在 `builder.py:339`、`select` 在 `builder.py:341-344`、tuple `env` 在 `builder.py:337, 341` |
 | tuple `getitem` 解析 | `wrappers.py:31-32` | 在 `_emit` 裡 |
-| convT emitter | `builder.py:359-412` `emit_convt` | `Lf` 在 `builder.py:370`、overlap-add `builder.py:375-378`、forward/flush `builder.py:379-384`、drop `builder.py:386-392`、hold `builder.py:396-409`、bias `builder.py:411-412` |
+| convT emitter | `builder.py:344-397` `emit_convt` | `Lf` 在 `builder.py:370`、overlap-add `builder.py:375-378`、forward/flush `builder.py:379-384`、drop `builder.py:386-392`、hold `builder.py:396-409`、bias `builder.py:411-412` |
 | 無 bias 的 wrapper | `wrappers.py:79-106` `StreamConvT`、`FnConvT` | 對 padding 與 output_padding 做 `zero_time` |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)`，channel 維是 `-1` |
 | 常數 | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:415-423` `emit_upsample` | `narrow(…, nfr·f)` |
+| upsample emitter | `builder.py:400-409` `emit_upsample` | `narrow(…, nfr·f)` |
 | crop emitter | `builder.py:397-426` | `emit_crop_head`、`_rest_index`、`emit_crop_tail` |
 | 空 chunk 測試 | `tests/test_rnn.py:35-56` | hidden 不變 |
 | convT state 測試 | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |

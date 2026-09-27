@@ -91,7 +91,7 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * window：`Conv1d / Conv2d`、`MaxPool / AvgPool`（1d / 2d）、`F.pad`、`ConstantPad*` — 時間可以是任一空間軸
 * 多輸入 op（`add`、`mul`、`cat`、`stack`、`where`…），自動分支對齊
 * `nn.RNN / GRU / LSTM`（單向；攜帶 hidden state）
-* `ConvTranspose1d / 2d`（overlap-add）、`nn.Upsample / F.interpolate`（`nearest`、整數倍）
+* `ConvTranspose1d / 2d`（overlap-add，或 sub-pixel 改寫）、`nn.Upsample / F.interpolate`（`nearest`、整數倍），以及把時間與內側維度交錯的 reshape / flatten（`(…, T, s) -> (…, T·s)`，rate × s）
 
 以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、雙向 RNN、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
@@ -163,8 +163,9 @@ runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走
 
 * steady graph 以相同的值跑相同的 op，所以串流結果逐 bit 相同；steady 時為空的 state 會移出它的 signature（`steady.state_names`）。
 * 對量化 graph 而言，關鍵是移除 no-op：每個 conv 後的 `narrow` 與前面補 0 的 `pad`，原本把 backend 會融合的 `dequantize -> conv -> quantize` pattern 全部遮住；steady graph 裡的數量與 offline graph 相同。
-* 以 ExecuTorch + XNNPACK lower（`executorch` extra，`tests/test_lowering.py`）時，每個 conv 都在整數 delegate 裡執行；從暖機之後一個 receptive field 起，串流結果與 lower 到同一 backend 的 offline 模型逐 bit 相同（暖機呼叫跑的是 q/dq graph，捨入可能和 backend 差一個量化步階，FIFO 會把那些幀保留這麼久）。`examples/pt2e_xnnpack.py` 在一個 TCN 上跑完整流程。
-* 限制：hop 與 batch 固定；暖機與 flush 仍走 eager；transposed conv 串流時是 conv + float 的 overlap-add，因此無法融合成單一的量化 kernel。
+* 以 ExecuTorch + XNNPACK lower（`executorch` extra，`tests/test_lowering.py`）時，每個 conv 都在整數 delegate 裡執行；從暖機之後一個 receptive field 起，串流結果與 lower 到同一 backend 的 offline 模型逐 bit 相同（暖機呼叫跑的是 q/dq graph，捨入可能和 backend 差一個量化步階，FIFO 會把那些幀保留這麼久）。`examples/pt2e_xnnpack.py` 在一個 TCN 與一個 encoder-decoder 上跑完整流程。
+* Transposed conv：原樣串流時，它是不含 bias 的 conv 加上 float 的 overlap-add（累加進 tail），沒有量化 kernel 能算這個。`export_for_streaming(..., subpixel_convtranspose=True)` 會先把每個 transposed conv 改寫成等價的 **sub-pixel** 形式 — 一個 `s·Cout` channel 的 conv、沿時間交錯 `s` 個相位、再做固定裁切（`streamization/rewrite.py`）— 於是 quantizer 看到的是一般 conv，state 是 int8 的輸入 FIFO，backend 也能融合。完全等價（在 k / s / d / p / output_padding / groups 全網格、1d 與 2d 上 float64 誤差 1e-15），`min_hop`、lookahead 與輸出 rate 與原模型相同，含 pretrained Demucs dns48。範例中的 encoder-decoder：不改寫時 2 / 4 個 conv 可融合，改寫後 4 / 4。代價：每個輸入幀 `s·(⌊d(k-1)/s⌋+1)` 個 tap（原本 `k`；`k` 為 `s` 的倍數時相同），以及 weight 的 scale 變成每相位一組，所以量化後是一個略微不同（更細）的模型。
+* 限制：hop 與 batch 固定；暖機與 flush 仍走 eager。
 
 ## 串流化你自己的 backbone
 

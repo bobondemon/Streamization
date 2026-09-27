@@ -230,3 +230,35 @@ def test_qat_graph_streams_after_training():
         assert err < 1e-5, err
         if any("dequantize_per_tensor" in str(n.target) for n in gm.graph.nodes):   # the convert_pt2e graph
             assert any(s.dtype == torch.int8 for s in res.state_specs)
+
+
+# --------------------------------------------------------------------------------------
+# transposed convs, rewritten to sub-pixel form before quantization
+# --------------------------------------------------------------------------------------
+
+_CONVT_ENTRIES = [e for e in _ENTRIES if "convt" in e.tags]
+
+
+@pytest.mark.parametrize("entry", _CONVT_ENTRIES, ids=lambda e: e.name)
+def test_subpixel_quantized_convt_model_is_fully_fusable(entry):
+    """After the rewrite a quantized encoder-decoder has no transposed conv and no float overlap-add
+    left: it streams exactly, and in its steady graph every conv is a fusable dq -> conv -> q."""
+    from test_steady import quantized_conv_patterns
+
+    m = entry.build()
+    x = entry.example_input()
+    if entry.batch_dim is not None:
+        x = torch.cat([x, x], dim=entry.batch_dim)           # keep the batch axis dynamic in export
+    gm = export_for_streaming(m, x, entry.time_dim, entry.batch_dim, subpixel_convtranspose=True)
+    p = prepare_pt2e(gm, StaticInt8Quantizer(backend_like=True))
+    for xi in _calibration(x):
+        p(xi)
+    q = convert_pt2e(p)
+    res, err = assert_streams_equal(q, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
+                                    length_step=entry.length_step, n_random=1, gm=q, dtype=None)
+    assert err < 1e-5, err
+    assert not any(s.role == "tail" for s in res.state_specs)
+    steady = res.export_steady(res.min_hop * max(1, 4 // res.min_hop)).export().module()
+    convs = [n for n in steady.graph.nodes if n.op == "call_function" and "conv" in str(n.target)]
+    assert convs and not any("transpose" in str(n.target) for n in convs)
+    assert quantized_conv_patterns(steady) == len(convs)

@@ -143,7 +143,7 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 | initial state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
 | `T_max`, `T_steady` | `analysis.py:374-377` | chapter 11 |
 | hop warning | `analysis.py:399-399` | non-multiple → periodic |
-| forward vs flush window | `streamization/builder.py:246-266` `emit_window` | chapter 12 §1.6 |
+| forward vs flush window | `streamization/builder.py:253-274` `emit_window` | chapter 12 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | warm up first, then measure one call |
 | tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:42-49` | |

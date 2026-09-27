@@ -9,6 +9,8 @@ could usefully swap out. It reads spec.recipe_args["lstm"] directly.
 """
 from __future__ import annotations
 
+import operator
+
 import torch.nn.functional as F
 from torch.fx import Node
 
@@ -123,6 +125,24 @@ def interpolate_fn(ec: EmitCtx):
     return ec.copy_node({ec.src: ec.x})
 
 
+def interleave(ec: EmitCtx):
+    """A reshape that merges time with inner dims: re-emit it with the time entry set to len(x) * f.
+
+    The original graph's size for that entry is the example length (or a size() of the full
+    sequence); here it must be the length of the (padded to >= 1 frame) chunk `ec.x`. flatten
+    carries no sizes and is re-emitted as it is.
+    """
+    c = ec.recipe_args
+    if not c["rewrite_size"]:
+        return ec.copy_node({ec.src: ec.x})
+    n = ec.node
+    as_list = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
+    shape = list(n.args[1]) if as_list else list(n.args[1:])
+    shape = [ec.value(d) for d in shape]
+    shape[ec.spec.out_time_dim] = ec.call_function(operator.mul, (ec.size(ec.x, ec.spec.time_dim), c["f"]))
+    return ec.create_node((ec.x, tuple(shape)) if as_list else (ec.x, *shape), {})
+
+
 # --------------------------------------------------------------------------------------
 
 
@@ -130,7 +150,7 @@ _RECIPES = {
     Kind.WINDOW: {"conv_module": conv_module, "pool_module": pool_module,
                   "conv_fn": conv_fn, "pool_fn": pool_fn, "pad": pad},
     Kind.CONVT: {"convt_module": convt_module, "convt_fn": convt_fn},
-    Kind.UPSAMPLE: {"upsample_module": upsample_module, "interpolate_fn": interpolate_fn},
+    Kind.UPSAMPLE: {"upsample_module": upsample_module, "interpolate_fn": interpolate_fn, "interleave": interleave},
 }
 
 

@@ -185,6 +185,12 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     steady graph 與 forward_gm 逐 bit 相同；量化 conv 的 backend pattern 數與 offline 相同；以 ExecuTorch + XNNPACK lower
     （`executorch` extra）後，暖機之後一個 receptive field 起與 lower 後的 offline 模型逐 bit 相同。`examples/pt2e_xnnpack.py`。
 
+16. ✅ **[新增]** sub-pixel transposed conv（2026-09-28）：`rewrite.subpixel_convtranspose` 把 convT 改寫成
+    conv（s·Cout channel）+ 逐軸時間交錯 + 固定裁切；`shape.time_merge_factor` 讓「時間與內側維度合併」的
+    reshape / flatten 成為 UPSAMPLE（`interleave` recipe）；`export_for_streaming(subpixel_convtranspose=True)`，並一律把
+    max_pool1d 以等價的 max_pool2d export（torch.export 會把 max_pool1d 的長度寫死）。13 個 convT zoo 模型（含 dns48）
+    串流等於原模型；量化後每個 conv 可融合；XNNPACK 上 6 個 convT 模型與 lower 後的 offline 模型逐 bit 相同。
+
 ## 驗證方式
 
 - `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。

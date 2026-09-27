@@ -406,7 +406,7 @@ class _Builder:
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         y = lookup_recipe(Kind.UPSAMPLE, spec, n)(self._emit_ctx(n, spec, x1, src))
-        self.env[n] = self.narrow(y, t, 0, self.mul(nfr, spec.f))
+        self.env[n] = self.narrow(y, spec.out_time_dim, 0, self.mul(nfr, spec.f))
 
     # ---- CROP --------------------------------------------------------------------------
     def emit_crop_head(self, n: Node, info: NodeInfo):

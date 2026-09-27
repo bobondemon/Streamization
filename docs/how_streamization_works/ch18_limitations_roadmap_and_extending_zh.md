@@ -81,7 +81,7 @@
 | pad | `registry/handlers/window.py:164-169` `_pad_spec` | 動態數量、沿時間的非 constant mode、負 pad |
 | convT / upsample | `registry/handlers/resample.py:27-28`、`registry/handlers/resample.py:55-65` `upsample_spec` | 明確 `output_size`、明確 `size`、非 nearest mode、非整數倍率 |
 | RNN | `registry/handlers/recurrent.py:19-31` `_rnn_module` | bidirectional、時間軸不在 module 預期的位置、非常數 `h0` |
-| getitem | `registry/handlers/shape.py:26-27`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
+| getitem | `registry/handlers/shape.py:27-28`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
 | linear / matmul / norms | `registry/handlers/pointwise.py:60-61` `_linear`、`registry/handlers/pointwise.py:73-81` `_matmul`、`registry/handlers/pointwise.py:90-91` `_batchnorm`、`registry/handlers/pointwise.py:113-114`、`registry/handlers/pointwise.py:125-126` `_layernorm_*`、`registry/handlers/pointwise.py:136-137` `_softmax_module`、`registry/handlers/pointwise.py:146-147` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
 | elementwise | `registry/handlers/helpers.py:58`、`registry/handlers/helpers.py:63`、`registry/handlers/helpers.py:73` `elementwise_spec`；`registry/handlers/helpers.py:40` `single_time_input`；`registry/handlers/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
@@ -140,7 +140,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:274-284`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry/handlers/shape.py:31`、`:35`）只能被 `output` 消費（`axis.py:293-296`）。
+`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:274-284`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry/handlers/shape.py:32`、`:35`）只能被 `output` 消費（`axis.py:293-296`）。
 
 兩個擴充點。兩者都註冊在最上層的 `P_USER` band，所以註冊的型別會贏過它自己或其父類別的內建（或禁止）項目（第 9 章 §2.10）：
 
@@ -384,7 +384,7 @@ max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 * `avg` 的 FIFO 以 `pl = 3` 個零幀初始化（第 6 章），steady state 保留 3 幀 —— 正是 offline module 的 `F.pad(x, (3, 0))`，只是分散到各次呼叫。
 * 誤差是 `5.96e-08` 而非 0：`avg_pool1d` 在 chunk 長度 1/3/8/32 上挑到不同 kernel（§1.2 第 1 點）。
 
-`res.forward_gm.code` 顯示標準的 `emit_window` 區塊出現兩次（與 FIFO `cat`、`size`、`pad`、`narrow`，第 12 章），中間包著 recipe 的 `avg_pool1d` 呼叫。如果你的 op 除了緩衝之外不需要額外計算，內建的 `"pad"` recipe（`registry/recipes/builtin.py:74-92`）就是一個可以直接按名稱重用的純 FIFO。
+`res.forward_gm.code` 顯示標準的 `emit_window` 區塊出現兩次（與 FIFO `cat`、`size`、`pad`、`narrow`，第 12 章），中間包著 recipe 的 `avg_pool1d` 呼叫。如果你的 op 除了緩衝之外不需要額外計算，內建的 `"pad"` recipe（`registry/recipes/builtin.py:76-94`）就是一個可以直接按名稱重用的純 FIFO。
 
 ### 3.4 新增一種 `Kind` —— 檢查清單
 
@@ -395,7 +395,7 @@ Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cac
 3. `axis.py:210-222` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
 4. `analysis.py:108-153` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
 5. `analysis.py:189-271` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算 steady / max 大小的 `frames` 陣列）。
-6. `builder.py:152-182` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。
+6. `builder.py:146-176` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。
 7. `report.py:157-162` `rows` —— 決定新 kind 的 `k / s / pl / pr` 是什麼（目前非 window 的 kind 都是 `None`）。
 8. 一個 zoo 模型（`model_zoo/`，第 15 章）搭配寬的 hop 集合；若 `N(T)` 有閉式解就加閉式 vs 模擬的測試；若該 kind 有區間 receptive field，加一個像 `tests/test_receptive_field_reference.py:54` 的 autograd 檢查。
 

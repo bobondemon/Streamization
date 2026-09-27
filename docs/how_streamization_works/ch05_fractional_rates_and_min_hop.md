@@ -74,7 +74,7 @@ A slice along time is not a window but a delay or a hold-back:
 * `x[..., c:]` (**CROP_HEAD**): output $m$ is input $m + c$, so $a' = a + c \cdot S$, $b' = b + c \cdot S$, $S$ unchanged. The stream *drops* the first $c$ frames at the start (a tiny `drop` state remembers how many are still to go).
 * `x[..., :-c]` (**CROP_TAIL**): output $m$ is input $m$, $(S, a, b)$ unchanged. But before flush the stream cannot know which frames are the last $c$, so it always *holds back* the newest $c$ frames (`hold` state) and drops them at flush.
 
-`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry/handlers/shape.py:93-100`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
+`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry/handlers/shape.py:94-101`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
 
 ### 1.5 RNNs
 
@@ -151,7 +151,7 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:136-151` | |
 | upsample restrictions | `streamization/registry/handlers/resample.py:55-67` `upsample_spec` | integer `f`, nearest only |
-| crop classification and restrictions | `streamization/registry/handlers/shape.py:89-100` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
+| crop classification and restrictions | `streamization/registry/handlers/shape.py:90-101` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
 | `NEG_INF` | `streamization/temporal.py:11` | the RNN's `a` |
 | min hop and warning | `streamization/analysis.py:392-399` | `lcm` of numerators; non-multiple → warning |
 | per-call frames | `streamization/analysis.py:389-390` | `hop / S` |

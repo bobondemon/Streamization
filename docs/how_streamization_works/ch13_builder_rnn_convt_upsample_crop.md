@@ -19,7 +19,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transpo
 
 ### 1.2 `emit_rnn`: the empty-chunk gate
 
-`emit_rnn` (`builder.py:314-356`):
+`emit_rnn` (`builder.py:299-341`):
 
 ```
 nfr  = size(x, t)
@@ -43,7 +43,7 @@ With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_i
 
 ### 1.3 `emit_convt`: overlap-add with tail, drop and hold
 
-`emit_convt` (`builder.py:359-412`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
+`emit_convt` (`builder.py:344-397`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
 
 ```
 x1   = pad_to_≥1(x)
@@ -72,25 +72,25 @@ module's arguments. The next point is why they are separated.
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample` (`builder.py:415-423`): `x1 = pad_to_≥1(x)`, hand it to the UPSAMPLE recipe — `upsample_module` reuses the original `nn.Upsample` module as it is, `interpolate_fn` substitutes `x1` into the original functional call (ch09 §2.11) —, then `narrow(y, t, 0, nfr·f)`. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05.
+`emit_upsample` (`builder.py:400-409`): `x1 = pad_to_≥1(x)`, hand it to the UPSAMPLE recipe — `upsample_module` reuses the original `nn.Upsample` module as it is, `interpolate_fn` substitutes `x1` into the original functional call (ch09 §2.11) —, then `narrow(y, t_out, 0, nfr·f)` along the output's time axis. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05. A third recipe, `interleave`, serves the reshape that merges time with the dims inside it (ch09 §2.4, the sub-pixel form of a transposed conv): it re-emits the reshape with the time entry set to `len(x1) · f`. Its output time axis can sit at another position than the input's, which is why the narrow uses `t_out`.
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
 * `emit_crop_head` (`builder.py:412-423`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
-* `emit_crop_tail` (`builder.py:416-426`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
-* `_rest_index` (`builder.py:425-429`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/handlers/shape.py:78`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
+* `emit_crop_tail` (`builder.py:431-442`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
+* `_rest_index` (`builder.py:425-429`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/handlers/shape.py:79`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:314-356` `emit_rnn` | `gate` at `builder.py:339`, `select` at `builder.py:341-344`, tuple `env` at `builder.py:337, 341` |
+| RNN emitter | `streamization/builder.py:299-341` `emit_rnn` | `gate` at `builder.py:339`, `select` at `builder.py:341-344`, tuple `env` at `builder.py:337, 341` |
 | tuple `getitem` resolution | `wrappers.py:31-32` | inside `_emit` |
-| convT emitter | `builder.py:359-412` `emit_convt` | `Lf` at `builder.py:370`, overlap-add `builder.py:375-378`, forward/flush `builder.py:379-384`, drop `builder.py:386-392`, hold `builder.py:396-409`, bias `builder.py:411-412` |
+| convT emitter | `builder.py:344-397` `emit_convt` | `Lf` at `builder.py:370`, overlap-add `builder.py:375-378`, forward/flush `builder.py:379-384`, drop `builder.py:386-392`, hold `builder.py:396-409`, bias `builder.py:411-412` |
 | bias-free wrappers | `wrappers.py:79-106` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)` with `-1` on the channel dim |
 | constants | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:415-423` `emit_upsample` | `narrow(…, nfr·f)` |
+| upsample emitter | `builder.py:400-409` `emit_upsample` | `narrow(…, nfr·f)` |
 | crop emitters | `builder.py:397-426` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
 | empty-chunk test | `tests/test_rnn.py:35-56` | hidden untouched |
 | convT state test | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |

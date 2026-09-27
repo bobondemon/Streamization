@@ -143,7 +143,7 @@ def quantized_conv_patterns(gm) -> int:
     return n_ok
 
 
-def quantized(name, batch=2):
+def quantized(name, batch=2, subpixel=False):
     pytest.importorskip("torchao")
     from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e
     from pt2e_quantizer import StaticInt8Quantizer
@@ -151,7 +151,8 @@ def quantized(name, batch=2):
 
     entry = by_name(name)
     x = torch.randn(batch, *entry.example_input().shape[1:])
-    p = prepare_pt2e(export_for_streaming(entry.build(), x, entry.time_dim, entry.batch_dim),
+    p = prepare_pt2e(export_for_streaming(entry.build(), x, entry.time_dim, entry.batch_dim,
+                                          subpixel_convtranspose=subpixel),
                      StaticInt8Quantizer(backend_like=True))
     g = torch.Generator().manual_seed(1)
     for _ in range(3):

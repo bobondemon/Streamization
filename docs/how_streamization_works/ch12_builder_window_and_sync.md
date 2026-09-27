@@ -559,7 +559,7 @@ padding, wrap it in a `StreamConv` — do not write `m.padding = 0`.
 The `conv_module` recipe does exactly that:
 
 ```python
-# streamization/registry/recipes/builtin.py:26-30
+# streamization/registry/recipes/builtin.py:28-32
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -663,14 +663,14 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | concept | code (`streamization/builder.py`) | here |
 |---|---|---|
 | what a builder carries | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| the four steps | `builder.py:117-138` `build`, `builder.py:220-223` `emit_output` | §1.3 |
+| the four steps | `builder.py:118-144` `build`, `builder.py:220-223` `emit_output` | §1.3 |
 | dispatch by `Kind` | `builder.py:146-176` `_emit` (`get_attr` at `builder.py:151-154`, tuple `getitem` at `builder.py:156-158`) | §1.3 |
 | integer arithmetic and constant folding | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
 | tensor helpers | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
 | copying and the three fixes | `builder.py:178-186` `lookup / _copy_with`, `builder.py:188-194` `_register_module_node`, `builder.py:197-218` `emit_copy` | §1.5 |
-| the window's FIFO subgraph | `builder.py:246-266` `emit_window`, `builder.py:291-296` `_time_src` | §1.6 |
+| the window's FIFO subgraph | `builder.py:253-274` `emit_window`, `builder.py:291-296` `_time_src` | §1.6 |
 | compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:283-286` `emit_window_compute`, `registry/recipes/builtin.py` the recipes, `builder.py:108-115` `new_module` | §1.7 |
-| aligning branches | `builder.py:220-243` `emit_sync` | §1.8 |
+| aligning branches | `builder.py:226-250` `emit_sync` | §1.8 |
 | two graphs, shared root | `builder.py:452-463` `build_graphs` | §1.9 |
 
 ## 3. Worked example
@@ -791,7 +791,7 @@ The same block of the forward graph is `cat = …; size = cat.size(2); sub = siz
 
 <details><summary>Answer</summary>
 
-The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`builder.py:72-73`) and the same `b == 1` branch in `mul` (`builder.py:65-66`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
+The `if isinstance(b, int) and b == 1: return a` in `floordiv` (`builder.py:73-74`) and the same `b == 1` branch in `mul` (`builder.py:66-67`), so with `s = 1` both nodes vanish; `add(…, 1)` still creates a node, because only adding 0 is skipped. With `stride=3` the block would contain `floordiv = sub_3 // 3` and `mul = max_3 * 3`, just like `c1` with `2` replaced by `3`. (In the CRNN itself this change would be rejected before the builder: the residual add would add `relu` at `S = 2` to `relu_1` at `S = 6`, so try it on a chain without a skip connection.)
 </details>
 
 **E2.** Streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))` on a 7-frame input, feed `[0:3]`, `[3:6]`, then `flush(x[..., 6:])`. Predict the frames emitted per call and explain why the flush graph needs `min(consumed, L)`.

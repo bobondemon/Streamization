@@ -204,7 +204,7 @@
   "torch._ops.aten.aten::fft_rfft": "forbidden(reason='fft over time is not streamable')",
   "torch._ops.aten.aten::fill_.Scalar": "inplace",
   "torch._ops.aten.aten::fill_.Tensor": "inplace",
-  "torch._ops.aten.aten::flatten.using_ints": "layoutspec",
+  "torch._ops.aten.aten::flatten.using_ints": "flatten",
   "torch._ops.aten.aten::flip": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::floor": "elementwisespec",
   "torch._ops.aten.aten::floor.Scalar": "elementwisespec",
@@ -673,7 +673,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.fft_fft": "forbidden(reason='fft over time is not streamable')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.fft_rfft": "forbidden(reason='fft over time is not streamable')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.fill_": "inplace",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.flatten": "layoutspec",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.flatten": "flatten",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.flip": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.floor": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.floor_divide": "elementwisespec",
@@ -885,7 +885,7 @@
   "torch.erf": "elementwisespec",
   "torch.exp": "elementwisespec",
   "torch.fft.fft": "forbidden(reason='fft over time is not streamable')",
-  "torch.flatten": "layoutspec",
+  "torch.flatten": "flatten",
   "torch.flip": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.floor": "elementwisespec",
   "torch.fmod": "elementwisespec",
@@ -1470,6 +1470,13 @@
     "FakeQuantize with its observer enabled quantizes each chunk with the scale seen so far; disable the observer (or convert_pt2e) before streamizing",
     "FixedQParamsFakeQuantize",
     "observer_enabled"
+   ]
+  ],
+  "flatten": [
+   "flatten",
+   [],
+   [
+    "flatten / nn.Flatten: an interleave when it merges time with inner dims, else a layout op."
    ]
   ],
   "flattenmodule": [
@@ -2447,7 +2454,7 @@
   "expand": "layoutspec",
   "expand_as": "layoutspec",
   "fill_": "elementwisespec",
-  "flatten": "layoutspec",
+  "flatten": "flatten",
   "flip": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "float": "elementwisespec",
   "floor": "elementwisespec",

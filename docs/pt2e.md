@@ -182,9 +182,46 @@ What was measured (`tests/test_steady.py`, `tests/test_lowering.py`, `examples/p
 The one-receptive-field caveat is the warm-up: its calls run eagerly on the q/dq graph, whose
 rounding can differ from XNNPACK's by a step, and the FIFOs carry those frames until they
 leave the receptive field. Static warm-up graphs (one per warm-up call) would close it; that
-is on the roadmap. A transposed conv streams as a bias-free conv plus a float overlap-add into
-its tail, so it cannot become one quantized kernel. `tasnet_like_separator` does not lower
-even offline (XNNPACK: "Attempting to convert non-NHWC compatible node to NHWC").
+is on the roadmap. Two zoo models do not lower even offline: `tasnet_like_separator`
+(XNNPACK: "Attempting to convert non-NHWC compatible node to NHWC") and `unet_convt` (the
+program fails to load, "error 0x1").
+
+## Transposed convs: the sub-pixel rewrite
+
+Streamed as it is, a transposed conv is a bias-free conv plus a float overlap-add into its
+tail: the frames at a chunk boundary are sums of two calls, which no quantized kernel
+computes. `export_for_streaming(..., subpixel_convtranspose=True)` (or
+`rewrite.subpixel_convtranspose(model)`, before `prepare_pt2e`) replaces each one by the equal
+sub-pixel form. Per spatial axis, output frame `o + p = t·s + r` receives tap `m` from input
+`t - ⌊m·d/s⌋` when `r = (m·d) mod s`, so phase `r` is an ordinary conv over the input:
+
+```
+ConvTranspose(Cin, Cout, k, s, p, op, d, groups)
+  = conv(Cin -> s·Cout, kernel ⌊d(k-1)/s⌋+1, padding R) -> interleave the s phases along the axis
+    -> crop p + (R-Q)·s at the head, s(R+1) + p - d(k-1) - 1 - op at the tail
+```
+
+with `Q = ⌊d(k-1)/s⌋`, `R = ⌈(d(k-1)+1+op)/s⌉ - 1`. The interleave is a reshape that merges
+the time axis with the phase axis just inside it; streamize treats it as an UPSAMPLE by `s`
+(`registry/handlers/shape.py:time_merge_factor`), the crops as CROP_HEAD / CROP_TAIL. The
+interleave goes one axis at a time, so a tensor never has more than 6 dims (XNNPACK's limit).
+
+| | result |
+|---|---|
+| rewrite vs `ConvTranspose1d/2d` (k, s, d, p, op, groups grid) | float64 ≤ 1e-15 |
+| 13 zoo models with transposed convs, incl. pretrained Demucs dns48 | stream = the original model; `min_hop`, lookahead, rate unchanged; no `tail` state |
+| quantized (backend-like), steady graph | every conv fusable, no transposed conv left |
+| XNNPACK | `convt_basic`, `convt_big_padding`, `convt_dilated_groups`, `convt2d_time_w/h`, `autoencoder_pool_convt`: stream = lowered offline, bit for bit, after one receptive field |
+
+Costs: `s·(Q+1)` taps per input frame instead of `k` (the same when `k` is a multiple of `s`,
+e.g. Demucs's k = 8, s = 4); per-phase weight scales, so the quantized model differs slightly
+from a quantized transposed conv (the reference is the rewritten model, quantized); in float
+the keeping buffer can grow (an input FIFO plus a crop hold instead of the tail; 64 -> 96 B
+for `convt_basic`, 383 -> 308 KB for dns48), in int8 it is a quarter of that.
+
+`export_for_streaming` also exports every 1d max-pool as the equal 2d one over a unit height
+(`rewrite.maxpool1d_as_2d`): torch.export specialises the time length of any `max_pool1d`
+(torch 2.13), which a rewritten graph would then bake into the interleave's sizes.
 
 ## Testing
 

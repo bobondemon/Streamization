@@ -149,7 +149,8 @@ def _glu_module(ctx: NodeCtx) -> TemporalSpec:
 
 
 def _flatten_module(ctx: NodeCtx) -> TemporalSpec:
-    return layout_spec(ctx)
+    from .shape import _flatten        # an interleave when it merges time with inner dims
+    return _flatten(ctx)
 
 
 def _output(ctx: NodeCtx) -> TemporalSpec:

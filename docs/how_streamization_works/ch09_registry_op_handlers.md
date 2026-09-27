@@ -79,7 +79,7 @@ There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the 
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`, `h0` |
-| indexing / shape ints | `registry/handlers/shape.py:17-101` `_getitem`, `registry/handlers/shape.py:104-114` `_getattr`, `registry/handlers/shape.py:117-126` `_size`, `registry/handlers/shape.py:129-134` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
+| indexing / shape ints | `registry/handlers/shape.py:18-102` `_getitem`, `registry/handlers/shape.py:105-115` `_getattr`, `registry/handlers/shape.py:118-127` `_size`, `registry/handlers/shape.py:130-135` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
 | ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:55-62` `_linear`, `registry/handlers/pointwise.py:65-86` `_matmul`, `registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
 | tables | `registry/handlers/names.py` lists; each op module's `install(reg)` | |
 | registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
@@ -196,7 +196,9 @@ The `tensors` and `check_align` parameters let other handlers reuse the function
 
 `layout_spec` (`registry/handlers/helpers.py:81-88`) handles ops such as `transpose`, `permute`, `unsqueeze` and `flatten` that only move dims around without changing values: it requires a single time-bearing input and takes the output time dim straight from the shape runs — the op may move the time axis anywhere as long as it stays a dim of its own. If the time axis is merged with another dim (`flatten(1)` turns `(B, C, T)` into `(B, C·T)`), the shape runs still see exactly one varying dim and `layout_spec` cannot tell; ch08's `_check` catches it because the output length is not `L` (ch07 exercise E4).
 
-`_view` (`registry/handlers/shape.py:137-140`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`wrappers.py:80-91`, ch12 §1.5).
+`_view` (`registry/handlers/shape.py:181-187`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`builder.py:205-217`, ch12 §1.5).
+
+One reshape is not a layout op: one that merges the time axis with the dims just *inside* it, `(…, T, s) → (…, T·s)`. Row-major, input frame `j`'s `s` elements become output frames `j·s … j·s+s−1`, so the length is multiplied by `s` and output frame `o` depends on input frame `o // s` — the nearest-upsample rule. `time_merge_factor` (`registry/handlers/shape.py:145-165`) recognises it (the dims outside time must keep their product, and so must the dims after the merged block), and `_view` / `_flatten` then return a `Kind.UPSAMPLE` spec with `f = s` and the `interleave` recipe, which re-emits the reshape with the time entry set to the chunk's length times `s`. Merging time with the dims *outside* it (`flatten(1)` of `(B, C, T)`) is still an error. This is the interleave of a transposed conv rewritten to sub-pixel form (`streamization/rewrite.py`, `docs/pt2e.md`).
 
 ### 2.5 Window ops
 
@@ -306,14 +308,14 @@ The tuple itself may not be used by other ops (`in_time`, `registry/handlers/con
 
 ### 2.8 `getitem`, `getattr`, `size` and ints
 
-`operator.getitem` (that is, `a[i]`) has three uses in a graph, and `_getitem` (`registry/handlers/shape.py:17-101`) tries them in three branches:
+`operator.getitem` (that is, `a[i]`) has three uses in a graph, and `_getitem` (`registry/handlers/shape.py:18-102`) tries them in three branches:
 
-1. **Taking from a tuple** (`registry/handlers/shape.py:24-37`): the input's spec has `extra["outputs"]` (an RNN). The index must be an int; a time-bearing element → `LAYOUT`; `None` (`h`) → a `CONST` marked `final_state`; an LSTM's `(h, c)` → a `CONST` that still carries `outputs`, to be indexed once more.
-2. **Taking from a shape** (`registry/handlers/shape.py:39-44`): `B, C, T = x.shape` is traced into one `getattr(x, "shape")` node plus three `getitem`s. `_getattr` (`registry/handlers/shape.py:104-114`) marks `x.shape` as a `CONST` and records `shape_of` (which entry is time) and `rank` in `extra`; a `getitem` that takes the time entry is marked `dyn_time=True` (ch08 §1.4's dynamic length).
-3. **Indexing a tensor** (`registry/handlers/shape.py:46-101`): first `Ellipsis` (`...`) is expanded into the right number of `:`, then the entry that lands on the time axis is found (`registry/handlers/shape.py:65-74`; `None` inserts a new dim that matches no input dim, so it is skipped), and the other entries are kept in `rest_index` (`registry/handlers/shape.py:75-78`). The time entry then decides:
+1. **Taking from a tuple** (`registry/handlers/shape.py:25-38`): the input's spec has `extra["outputs"]` (an RNN). The index must be an int; a time-bearing element → `LAYOUT`; `None` (`h`) → a `CONST` marked `final_state`; an LSTM's `(h, c)` → a `CONST` that still carries `outputs`, to be indexed once more.
+2. **Taking from a shape** (`registry/handlers/shape.py:40-45`): `B, C, T = x.shape` is traced into one `getattr(x, "shape")` node plus three `getitem`s. `_getattr` (`registry/handlers/shape.py:105-115`) marks `x.shape` as a `CONST` and records `shape_of` (which entry is time) and `rank` in `extra`; a `getitem` that takes the time entry is marked `dyn_time=True` (ch08 §1.4's dynamic length).
+3. **Indexing a tensor** (`registry/handlers/shape.py:47-102`): first `Ellipsis` (`...`) is expanded into the right number of `:`, then the entry that lands on the time axis is found (`registry/handlers/shape.py:66-75`; `None` inserts a new dim that matches no input dim, so it is skipped), and the other entries are kept in `rest_index` (`registry/handlers/shape.py:76-79`). The time entry then decides:
 
 ```python
-# streamization/registry/handlers/shape.py:79-101
+# streamization/registry/handlers/shape.py:80-102
 if isinstance(time_item, int):
     raise ctx.err("integer indexing on the time axis removes it")
 if not isinstance(time_item, slice):
@@ -339,11 +341,11 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:425-429`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:51-55`, `registry/handlers/shape.py:84-85`).
+When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:425-429`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:52-56`, `registry/handlers/shape.py:84-85`).
 
-`_getattr` (`registry/handlers/shape.py:104-114`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:117-126`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:148-150`) carries `dyn_time` too, since the element count includes the time length.
+`_getattr` (`registry/handlers/shape.py:105-115`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:118-127`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:201-203`) carries `dyn_time` too, since the element count includes the time length.
 
-What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:129-134`, registered at `registry/handlers/shape.py:160-161`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
+What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:130-135`, registered at `registry/handlers/shape.py:213-214`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
 
 ### 2.9 Ops with a `dim`
 
@@ -921,7 +923,7 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes/builtin.py:74-87`).
+It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes/builtin.py:76-89`).
 </details>
 
 **E3.** On `(B, C, T)`, `x.cumsum(dim=1)` is accepted and `x.cumsum(dim=-1)` is not. Where is that decided, and what `Kind` does the accepted one get?
@@ -945,7 +947,7 @@ x.cumsum(dim=-1)             -> UnsupportedOpError: node 'cumsum': operates alon
 
 <details><summary>Answer</summary>
 
-`_getitem` skips `None` when counting input dims (`registry/handlers/shape.py:69-70`): the entries map to input dims `0, 1, (new dim), 2`, so the time entry is `5:` → `CROP_HEAD`, `crop=5`; `rest_index` is `(:, :, None, :)`, with the time entry replaced by `:`; `time_dim` is 2, and `out_time_dim` comes from the shape runs: the output is `(B, C, 1, T − 5)`, so it is 3.
+`_getitem` skips `None` when counting input dims (`registry/handlers/shape.py:70-71`): the entries map to input dims `0, 1, (new dim), 2`, so the time entry is `5:` → `CROP_HEAD`, `crop=5`; `rest_index` is `(:, :, None, :)`, with the time entry replaced by `:`; `time_dim` is 2, and `out_time_dim` comes from the shape runs: the output is `(B, C, 1, T − 5)`, so it is 3.
 
 ```python
 show(last(lambda x: x[:, :, None, 5:], x))

@@ -158,7 +158,7 @@ def test_builtin_recipes_are_all_registered():
     want = {(Kind.WINDOW, "conv_module"), (Kind.WINDOW, "pool_module"), (Kind.WINDOW, "conv_fn"),
             (Kind.WINDOW, "pool_fn"), (Kind.WINDOW, "pad"),
             (Kind.CONVT, "convt_module"), (Kind.CONVT, "convt_fn"),
-            (Kind.UPSAMPLE, "upsample_module"), (Kind.UPSAMPLE, "interpolate_fn")}
+            (Kind.UPSAMPLE, "upsample_module"), (Kind.UPSAMPLE, "interpolate_fn"), (Kind.UPSAMPLE, "interleave")}
     assert set(REGISTRY.recipes) == want
 
 

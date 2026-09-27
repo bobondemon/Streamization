@@ -81,11 +81,11 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | pad | `registry/handlers/window.py:164-169` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
 | convT / upsample | `registry/handlers/resample.py:27-28`, `registry/handlers/resample.py:55-65` `upsample_spec` | explicit `output_size`, explicit `size`, non-nearest mode, non-integer factor |
 | RNN | `registry/handlers/recurrent.py:19-31` `_rnn_module` | bidirectional, time axis not where the module expects, non-constant `h0` |
-| getitem | `registry/handlers/shape.py:26-27`, `:52-55`, `:79-101` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
+| getitem | `registry/handlers/shape.py:27-28`, `:52-55`, `:79-101` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
 | linear / matmul / norms | `registry/handlers/pointwise.py:60-61` `_linear`, `registry/handlers/pointwise.py:73-81` `_matmul`, `registry/handlers/pointwise.py:90-91` `_batchnorm`, `registry/handlers/pointwise.py:113-114`, `registry/handlers/pointwise.py:125-126` `_layernorm_*`, `registry/handlers/pointwise.py:136-137` `_softmax_module`, `registry/handlers/pointwise.py:146-147` `_glu_module` | contraction over time; training BN; normalised / split dims containing time |
 | elementwise | `registry/handlers/helpers.py:58`, `registry/handlers/helpers.py:63`, `registry/handlers/helpers.py:73` `elementwise_spec`; `registry/handlers/helpers.py:40` `single_time_input`; `registry/handlers/context.py:47` `in_time` | AT: time lost / misaligned; constant input varying along time; tuple consumed directly |
 | unknown ops | `registry/core.py:141-158` `extract` | unknown module / function / method → "use `register_pointwise()`" |
-| rates / builder | `analysis.py:123-126`; `builder.py:176`, `builder.py:181`, `registry/recipes/builtin.py:51`, `registry/handlers/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
+| rates / builder | `analysis.py:123-126`; `builder.py:176`, `builder.py:181`, `registry/recipes/builtin.py:53`, `registry/handlers/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
 
 The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
 
@@ -140,7 +140,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/handlers/shape.py:31`, `:35`) may only be consumed by `output` (`axis.py:293-296`).
+The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/handlers/shape.py:32`, `:35`) may only be consumed by `output` (`axis.py:293-296`).
 
 The two extension points. Both register at `P_USER`, the top band, so a registered type beats the built-in (or forbidden) entry for itself or for a parent class (chapter 9 §2.10):
 
@@ -384,7 +384,7 @@ max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 * The FIFO of `avg` is initialised with `pl = 3` zero frames (ch06) and holds 3 in steady state — exactly the `F.pad(x, (3, 0))` of the offline module, now spread across calls.
 * The error is `5.96e-08`, not 0: `avg_pool1d` on chunk lengths 1/3/8/32 picks different kernels (§1.2, note 1).
 
-`res.forward_gm.code` shows the standard `emit_window` block twice (`cat` with the FIFO, `size`, `pad`, `narrow`, ch12) around the recipe's `avg_pool1d` call. If your op needs nothing beyond the buffering, the built-in `"pad"` recipe (`registry/recipes/builtin.py:74-92`) is a pure FIFO you can reuse by name.
+`res.forward_gm.code` shows the standard `emit_window` block twice (`cat` with the FIFO, `size`, `pad`, `narrow`, ch12) around the recipe's `avg_pool1d` call. If your op needs nothing beyond the buffering, the built-in `"pad"` recipe (`registry/recipes/builtin.py:76-94`) is a pure FIFO you can reuse by name.
 
 ### 3.4 Adding a new `Kind` — the checklist
 
@@ -395,7 +395,7 @@ A handler can only express the existing kinds. A new temporal behaviour (e.g. `A
 3. `axis.py:210-222` `_expected_out_len` — the `L → L'` rule, so `_check` validates your handler.
 4. `analysis.py:108-153` `_pass_rf` — the `S, a, b` update (`a = −inf` for recurrent kinds).
 5. `analysis.py:189-271` `_pass_counts` — `N(T)` and every carried state as a `StateSpec` (role name, initial frames, `frames` array for steady / max sizes).
-6. `builder.py:152-182` `_emit` dispatch + an `emit_*` method for forward *and* flush (`self.final`), writing `self.state_out[...]` for every state you declared.
+6. `builder.py:146-176` `_emit` dispatch + an `emit_*` method for forward *and* flush (`self.final`), writing `self.state_out[...]` for every state you declared.
 7. `report.py:157-162` `rows` — decide what `k / s / pl / pr` mean for the new kind (they are `None` for non-window kinds today).
 8. A zoo model (`model_zoo/`, ch15) with a wide hop set, a closed-form vs simulation test if `N(T)` has one, and — if the kind has an interval receptive field — an autograd check like `tests/test_receptive_field_reference.py:54`.
 

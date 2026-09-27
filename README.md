@@ -129,7 +129,8 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
 * windows: `Conv1d / Conv2d`, `MaxPool / AvgPool` (1d / 2d), `F.pad`, `ConstantPad*` — time may be any spatial axis
 * multi-input ops (`add`, `mul`, `cat`, `stack`, `where`, ...) with automatic branch alignment
 * `nn.RNN / GRU / LSTM` (unidirectional; hidden state carried)
-* `ConvTranspose1d / 2d` (overlap-add), `nn.Upsample / F.interpolate` (`nearest`, integer factor)
+* `ConvTranspose1d / 2d` (overlap-add, or the sub-pixel rewrite), `nn.Upsample / F.interpolate` (`nearest`, integer
+  factor), and a reshape / flatten that interleaves time with inner dims (`(…, T, s) -> (…, T·s)`, rate × s)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
 whole sequence (attention, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
@@ -230,9 +231,17 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
 * Lowered with ExecuTorch + XNNPACK (`executorch` extra, `tests/test_lowering.py`), every conv runs in an integer
   delegate and the stream equals the offline model lowered to the same backend, bit for bit, from one receptive
   field after warm-up on (the warm-up calls run on the q/dq graph, whose rounding can differ from the backend's by a
-  step, and the FIFOs carry those frames that long). `examples/pt2e_xnnpack.py` runs the chain on a TCN.
-* Limits: fixed hop and batch; warm-up and flush stay eager; a transposed conv streams as conv + overlap-add in float,
-  so it is not fused into one quantized kernel.
+  step, and the FIFOs carry those frames that long). `examples/pt2e_xnnpack.py` runs the chain on a TCN and on an encoder-decoder.
+* Transposed convs: streamed as they are, a transposed conv is a bias-free conv plus a float overlap-add into its tail,
+  which no quantized kernel computes. `export_for_streaming(..., subpixel_convtranspose=True)` rewrites each one first
+  into the equal **sub-pixel** form -- a conv with `s·Cout` channels, an interleave of the `s` phases along time, and
+  constant crops (`streamization/rewrite.py`) -- so the quantizer sees a plain conv, the state is an int8 input FIFO
+  and the backend fuses it. Exact (float64 1e-15 over the full k / s / d / p / output_padding / groups grid, 1d and
+  2d), same `min_hop`, lookahead and output rate as the original, the pretrained Demucs dns48 included. In the example's
+  encoder-decoder, 2 / 4 convs fuse without it and 4 / 4 with it. Costs: `s·(⌊d(k-1)/s⌋+1)` taps per input frame
+  instead of `k` (equal when `k` is a multiple of `s`), and per-phase weight scales, so the quantized model is a
+  slightly different (finer) one.
+* Limits: fixed hop and batch; warm-up and flush stay eager.
 
 ## Streamizing your own backbone
 

@@ -74,7 +74,7 @@ $b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往�
 * `x[..., c:]`（**CROP_HEAD**）：輸出 $m$ 是輸入 $m + c$，所以 $a' = a + c \cdot S$、$b' = b + c \cdot S$、$S$ 不變。串流版在一開始把前 $c$ 幀 *丟掉*（一個很小的 `drop` state 記得還剩幾幀要丟）。
 * `x[..., :-c]`（**CROP_TAIL**）：輸出 $m$ 就是輸入 $m$，$(S, a, b)$ 不變。但串流版在 flush 之前不知道哪些是最後 $c$ 幀，所以永遠 *扣住* 最新的 $c$ 幀（`hold` state），直到 flush 才把它們丟掉。
 
-`x[..., :c]`（固定長度的前綴）與 `x[..., -c:]`（固定長度的後綴）不能串流，會被拒絕（`registry/handlers/shape.py:93-100`）：前者的輸出長度不隨輸入增長，後者要等到序列結束才知道從哪裡開始。
+`x[..., :c]`（固定長度的前綴）與 `x[..., -c:]`（固定長度的後綴）不能串流，會被拒絕（`registry/handlers/shape.py:94-101`）：前者的輸出長度不隨輸入增長，後者要等到序列結束才知道從哪裡開始。
 
 ### 1.5 RNN
 
@@ -151,7 +151,7 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | convT / upsample / crop / RNN 的 `S, a, b` | `streamization/analysis.py:136-151` | |
 | upsample 的限制 | `streamization/registry/handlers/resample.py:55-67` `upsample_spec` | 整數 `f`、僅 nearest |
-| crop 的分類與限制 | `streamization/registry/handlers/shape.py:89-100`（`_getitem` 內） | `CROP_HEAD` / `CROP_TAIL` |
+| crop 的分類與限制 | `streamization/registry/handlers/shape.py:90-101`（`_getitem` 內） | `CROP_HEAD` / `CROP_TAIL` |
 | `NEG_INF` | `streamization/temporal.py:11` | RNN 的 `a` |
 | min hop 與警告 | `streamization/analysis.py:392-399` | 分子的 `lcm`；非倍數 → 警告 |
 | 每次呼叫的幀數 | `streamization/analysis.py:389-390` | `hop / S` |

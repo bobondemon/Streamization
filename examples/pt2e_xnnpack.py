@@ -1,5 +1,8 @@
 """Stream an int8 model on XNNPACK: PT2E quantize -> streamize -> export_steady -> ExecuTorch lowering.
 
+Two models: a causal TCN, and an encoder-decoder whose transposed convs are rewritten to
+sub-pixel form (`export_for_streaming(..., subpixel_convtranspose=True)`) so that they fuse.
+
     export_for_streaming -> prepare_pt2e -> calibrate -> convert_pt2e
       -> streamize                  (q/dq reference graph, integer FIFOs)
       -> export_steady(hop)         (fixed shapes, lengths folded, no-op narrow / pad removed)
@@ -46,6 +49,72 @@ class TCN(nn.Module):
         for conv, p in zip(self.blocks, self.pads):
             y = torch.relu(conv(nn.functional.pad(y, (p, 0)))) + y
         return self.out(y)                                   # (B, 12, T)
+
+
+class EncDec(nn.Module):
+    """A small enhancement-style encoder-decoder: two strided convs down, two transposed convs up."""
+
+    def __init__(self):
+        super().__init__()
+        self.enc = nn.ModuleList([nn.Conv1d(40, 64, 4, stride=2, padding=1), nn.Conv1d(64, 64, 4, stride=2, padding=1)])
+        self.dec = nn.ModuleList([nn.ConvTranspose1d(64, 64, 4, stride=2, padding=1),
+                                  nn.ConvTranspose1d(64, 40, 4, stride=2, padding=1)])
+
+    def forward(self, x):                                    # (B, 40, T), T a multiple of 4
+        for c in self.enc:
+            x = torch.relu(c(x))
+        x = torch.relu(self.dec[0](x))
+        return self.dec[1](x)
+
+
+def fusable(gm) -> tuple:
+    """(convs a backend fuses as dq -> conv [-> relu] -> q, all convs)."""
+    ok = total = 0
+    for c in gm.graph.nodes:
+        if c.op != "call_function" or "conv" not in str(c.target):
+            continue
+        total += 1
+        out = c
+        if len(out.users) == 1 and "relu" in str(next(iter(out.users)).target):
+            out = next(iter(out.users))
+        ok += "dequantize" in str(c.args[0].target) and bool(out.users) and \
+            all("quantize_per_tensor" in str(u.target) for u in out.users)
+    return ok, total
+
+
+def encoder_decoder():
+    """Transposed convs: streamed as they are they overlap-add in float; rewritten to sub-pixel form they fuse."""
+    torch.manual_seed(0)
+    model = EncDec().eval()
+    x = torch.randn(2, 40, 64)
+    print("\n== encoder-decoder with ConvTranspose1d")
+    for subpixel in (False, True):
+        gm = export_for_streaming(model, x, subpixel_convtranspose=subpixel)
+        prepared = prepare_pt2e(gm, XNNPACKQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=True)))
+        for _ in range(8):
+            prepared(torch.randn(2, 40, 64))
+        quantized = convert_pt2e(prepared)
+        result = streamize(quantized, x)
+        steady = result.export_steady(hop=4 * result.min_hop)
+        ok, total = fusable(steady.export().module())
+        roles = collections.Counter(f"{st.role}:{str(st.dtype).split('.')[-1]}" for st in result.state_specs)
+        print(f"subpixel_convtranspose={subpixel!s:5s}: {ok}/{total} convs fusable; states {dict(roles)}")
+        if not subpixel:
+            continue
+        lowered = to_edge_transform_and_lower(steady.export(), partitioner=[XnnpackPartitioner()])
+        program = Runtime.get().load_program(lowered.to_executorch().buffer)
+        method = program.load_method("forward")
+        xx = torch.randn(2, 40, 400)
+        run = SteadyRunner(result, steady, program=lambda *a: tuple(method.execute(list(a))))
+        outs = [run.feed(c) for c in torch.split(xx, steady.hop, dim=-1)]
+        off = Runtime.get().load_program(to_edge_transform_and_lower(
+            torch.export.export(quantized, (xx,)), partitioner=[XnnpackPartitioner()]).to_executorch().buffer)
+        y_off = off.load_method("forward").execute([xx])[0]
+        first = sum(o.shape[-1] for o in outs[:steady.warmup_calls]) + int(result.analysis.analysis.output_infos[0].rf)
+        y = torch.cat(outs, dim=-1)
+        n = y.shape[-1] - first
+        print(f"  on XNNPACK, frames {first}..{first + n - 1} == the offline model on XNNPACK: "
+              f"{torch.equal(y.narrow(-1, first, n), y_off.narrow(-1, first, n))}")
 
 
 def main():
@@ -113,3 +182,4 @@ def main():
 if __name__ == "__main__":
     with tee_report(os.path.join(OUT, "report.txt")):
         main()
+        encoder_decoder()

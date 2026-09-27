@@ -31,7 +31,7 @@ from .context import NodeCtx
 from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
 from .pointwise import _batchnorm_fn, _dim_op, _layernorm_fn, _linear, _matmul
 from .resample import _convt_fn, upsample_spec
-from .shape import _size, _view
+from .shape import _flatten, _size, _view
 from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn
 from ..tables import P_FALLBACK, P_FORBIDDEN
 
@@ -69,7 +69,7 @@ _BINARY = [
     "logical_xor", "bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not",
 ]
 _LAYOUT = [
-    "transpose", "permute", "unsqueeze", "squeeze", "flatten", "unflatten", "swapaxes", "swapdims", "movedim",
+    "transpose", "permute", "unsqueeze", "squeeze", "unflatten", "swapaxes", "swapdims", "movedim",
     "moveaxis", "t", "mT", "mH", "adjoint", "numpy_T", "expand_as", "view_as", "reshape_as", "view_as_real",
     "view_as_complex", "real", "imag", "conj",
 ]
@@ -236,6 +236,7 @@ def install(reg) -> None:
     each(_UNARY + _BINARY, elementwise_spec, P_FALLBACK)
     each(_LAYOUT, layout_spec, P_FALLBACK)
     each(_VIEW, _view)
+    each(["flatten"], _flatten)
     each(_CONST, const_spec, P_FALLBACK)
     for name, pos in _REDUCE.items():
         each([name], _dim_op(pos))

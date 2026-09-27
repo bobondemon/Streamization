@@ -106,7 +106,8 @@ def test_forbidden_modules_are_rejected():
 def test_function_overrides():
     """torch.reshape is written twice (layout, then view); view must win."""
     assert _resolve_function(torch.reshape).__qualname__.replace("_", "") == "view"
-    assert _resolve_function(torch.flatten).__qualname__.replace("_", "") == "layoutspec"
+    # flatten too is written twice (layout sweep, then _flatten, which also spots a time interleave)
+    assert _resolve_function(torch.flatten).__qualname__.replace("_", "") == "flatten"
     # reductions beat the binary sweep; operator.* int arithmetic beats the unary sweep
     assert "dimop" in _resolve_function(torch.max).__qualname__.replace("_", "").lower()
     assert _resolve_function(torch.maximum).__qualname__.replace("_", "") == "elementwisespec"
@@ -118,7 +119,7 @@ def test_function_overrides():
 def test_method_overrides():
     assert _resolve_method("reshape").__qualname__.replace("_", "") == "view"
     assert _resolve_method("view").__qualname__.replace("_", "") == "view"
-    assert _resolve_method("flatten").__qualname__.replace("_", "") == "layoutspec"
+    assert _resolve_method("flatten").__qualname__.replace("_", "") == "flatten"
     assert "dimop" in _resolve_method("max").__qualname__.replace("_", "").lower()
 
 

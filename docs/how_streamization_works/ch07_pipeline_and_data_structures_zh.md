@@ -147,13 +147,13 @@ extra: dict = field(default_factory=dict)
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 376` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:156` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry/handlers/recurrent.py:36`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`、`axis.py:232, 294`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:295` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:285`、`registry/handlers/shape.py:43, 133` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
-| `shape_of`、`rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
-| `rewrite_time_size` | `registry/handlers/shape.py:139`（`view` / `reshape`） | `builder.py:211` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
-| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:442` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
+| `output` | `registry/handlers/pointwise.py:157` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `outputs` | `registry/handlers/recurrent.py:36`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:232, 294`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:32, 36` | `axis.py:295` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:285`、`registry/handlers/shape.py:44, 134` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `shape_of`、`rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:40-42` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
+| `rewrite_time_size` | `registry/handlers/shape.py:186`（`view` / `reshape`） | `builder.py:211` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
+| `rest_index` | `registry/handlers/shape.py:97, 101` | `builder.py:442` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
 | `runs` | `axis.py:305` | `registry/handlers/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
 | `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:85` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
 | `k`、`d` | `registry/handlers/window.py:18-19`、`registry/handlers/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
@@ -290,8 +290,8 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:292, 296`（動態長度 / 最終 state 的規則）、`analysis.py:153, 276`、`builder.py:176, 181, 296`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51`（大多是防禦性檢查） |
-| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:81`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:292, 296`（動態長度 / 最終 state 的規則）、`analysis.py:153, 276`、`builder.py:176, 181, 296`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:53`（大多是防禦性檢查） |
+| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:92`, `registry/handlers/pointwise.py:81`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 
 ## 3. 手算範例：CRNN 的資料結構

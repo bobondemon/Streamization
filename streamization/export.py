@@ -85,14 +85,33 @@ def exported_module(ep) -> fx.GraphModule:
 
 
 def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = -1,
-                         batch_dim: Optional[int] = 0, strict: bool = False) -> fx.GraphModule:
+                         batch_dim: Optional[int] = 0, strict: bool = False,
+                         subpixel_convtranspose: bool = False) -> fx.GraphModule:
     """torch.export `model` with a dynamic time (and batch) axis, ready for `prepare_pt2e` or `streamize`.
 
     The time axis must be dynamic -- `streamize` runs the graph at a second length to find
     it, and a graph exported for one length has that length baked into its view sizes.
     torch.export specialises a size-1 axis, so give an example batch of at least 2 if the
     batch axis should stay dynamic.
+
+    `subpixel_convtranspose`: rewrite every transposed conv into its sub-pixel form first
+    (`streamization.rewrite`), so that a quantizer sees plain convs and the stream has no
+    float overlap-add. Use it before `prepare_pt2e` when the model will be quantized.
+
+    1d max-pools are exported as the equal 2d ones (`rewrite.maxpool1d_as_2d`): torch.export
+    specialises the time length of a max_pool1d.
     """
+    from .rewrite import maxpool1d_as_2d, subpixel_convtranspose as subpixel
+    try:                                          # both rewrites need an fx graph of the model
+        gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
+    except Exception:
+        gm = None
+    if gm is None and subpixel_convtranspose:     # not symbolically traceable: rewrite an exported graph
+        gm = normalize_exported(export_for_streaming(model, example_input, time_dim, batch_dim, strict))
+    if gm is not None:
+        if subpixel_convtranspose:
+            gm = subpixel(gm)
+        model = maxpool1d_as_2d(gm)               # torch.export would specialise the length of a max_pool1d
     x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
     args = tuple(example_input) if isinstance(example_input, (tuple, list)) else (example_input,)
     dims = {time_dim % x.dim(): torch.export.Dim.AUTO}

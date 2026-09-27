@@ -143,7 +143,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | 初始 state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
 | `T_max`、`T_steady` | `analysis.py:374-377` | 第 11 章 |
 | hop 警告 | `analysis.py:399-399` | 非倍數 → 週期性 |
-| forward 與 flush 的 window | `streamization/builder.py:246-266` `emit_window` | 第 12 章 §1.6 |
+| forward 與 flush 的 window | `streamization/builder.py:253-274` `emit_window` | 第 12 章 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | 先 warm-up，再量一次呼叫 |
 | 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:42-49` | |

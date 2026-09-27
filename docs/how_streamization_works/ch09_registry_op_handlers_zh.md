@@ -79,7 +79,7 @@ registry/
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`、`_convt_module`、`_convt_fn` | 拒絕 `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`、`h0` |
-| 索引 / shape 整數 | `registry/handlers/shape.py:17-101` `_getitem`、`registry/handlers/shape.py:104-114` `_getattr`、`registry/handlers/shape.py:117-126` `_size`、`registry/handlers/shape.py:129-134` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
+| 索引 / shape 整數 | `registry/handlers/shape.py:18-102` `_getitem`、`registry/handlers/shape.py:105-115` `_getattr`、`registry/handlers/shape.py:118-127` `_size`、`registry/handlers/shape.py:130-135` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
 | 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:55-62` `_linear`、`registry/handlers/pointwise.py:65-86` `_matmul`、`registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
 | 表 | `registry/handlers/names.py` 清單；各 op 模組的 `install(reg)` | |
 | registry 物件 | `registry/tables.py:42-128` `Registry`、priority band `:23-26` | |
@@ -196,7 +196,9 @@ def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: 
 
 `layout_spec`（`registry/handlers/helpers.py:81-88`）處理 `transpose`、`permute`、`unsqueeze`、`flatten` 這類只搬動維度、不改變數值的 op：要求單一帶時間的輸入，輸出的時間維直接取自 shape run — op 可以把時間軸搬到任何位置，只要它還是獨立的一維。如果時間軸和別的維合併了（`flatten(1)` 把 `(B, C, T)` 變成 `(B, C·T)`），shape run 仍然只看到一維在變，`layout_spec` 分辨不出來；是第 8 章的 `_check` 發現輸出長度不是 `L` 而抓到它（第 7 章練習 E4）。
 
-`_view`（`registry/handlers/shape.py:137-140`）是 `layout_spec` 再加上 `extra["rewrite_time_size"] = True`。原因是 `x.view(B, C, T)` 裡的 `T` 通常是 offline 時從 `x.shape` 取出的整數，甚至是寫死的常數；串流時每次呼叫的長度都不同，所以 builder 會把 shape 裡的時間項換成這次實際的長度 `x.size(t)`（`wrappers.py:80-91`，第 12 章 §1.5）。
+`_view`（`registry/handlers/shape.py:181-187`）是 `layout_spec` 再加上 `extra["rewrite_time_size"] = True`。原因是 `x.view(B, C, T)` 裡的 `T` 通常是 offline 時從 `x.shape` 取出的整數，甚至是寫死的常數；串流時每次呼叫的長度都不同，所以 builder 會把 shape 裡的時間項換成這次實際的長度 `x.size(t)`（`builder.py:205-217`，第 12 章 §1.5）。
+
+有一種 reshape 不是 layout op：把時間軸與它*內側*的維度合併的，`(…, T, s) → (…, T·s)`。在 row-major 下，輸入幀 `j` 的 `s` 個元素變成輸出幀 `j·s … j·s+s−1`，所以長度乘上 `s`，輸出幀 `o` 只依賴輸入幀 `o // s` — 正是 nearest upsample 的規則。`time_merge_factor`（`registry/handlers/shape.py:145-165`）辨認這種情況（時間外側的維度乘積必須不變，合併區塊之後的維度乘積也是），`_view` / `_flatten` 隨即回傳 `f = s` 的 `Kind.UPSAMPLE` spec 與 `interleave` recipe，重發 reshape 時把時間項設為 chunk 長度乘 `s`。把時間與*外側*維度合併（`(B, C, T)` 的 `flatten(1)`）仍然報錯。這就是 transposed conv 改寫成 sub-pixel 形式後的交錯（`streamization/rewrite.py`、`docs/pt2e.md`）。
 
 ### 2.5 Window op
 
@@ -306,14 +308,14 @@ tuple 本身不能直接給其他 op 使用（`in_time`，`registry/handlers/con
 
 ### 2.8 `getitem`、`getattr`、`size` 與整數
 
-`operator.getitem`（也就是 `a[i]`）在 graph 裡有三種用途，`_getitem`（`registry/handlers/shape.py:17-101`）依序分成三個分支：
+`operator.getitem`（也就是 `a[i]`）在 graph 裡有三種用途，`_getitem`（`registry/handlers/shape.py:18-102`）依序分成三個分支：
 
-1. **從 tuple 取值**（`registry/handlers/shape.py:24-37`）：輸入的 spec 有 `extra["outputs"]`（RNN）。索引必須是整數；取到帶時間的元素 → `LAYOUT`；取到 `None`（`h`）→ 帶 `final_state` 的 `CONST`；取到 LSTM 的 `(h, c)` → 仍帶 `outputs` 的 `CONST`，之後還要再 `getitem` 一次。
-2. **從 shape 取值**（`registry/handlers/shape.py:39-44`）：`B, C, T = x.shape` 會 trace 成一個 `getattr(x, "shape")` node 加三個 `getitem`。`_getattr`（`registry/handlers/shape.py:104-114`）把 `x.shape` 標成 `CONST`，並在 `extra` 記下 `shape_of`（哪一項是時間）和 `rank`；這裡的 `getitem` 若取到時間那一項，就標上 `dyn_time=True`（第 8 章 §1.4 的動態長度）。
-3. **索引 tensor**（`registry/handlers/shape.py:46-101`）：先把 `Ellipsis`（`...`）展開成對應數量的 `:`，找出落在時間軸上的那一項（`registry/handlers/shape.py:65-74`；`None` 會插入新維但不對應任何輸入維，所以跳過），其他項記進 `rest_index`（`registry/handlers/shape.py:75-78`）。然後依時間那一項決定：
+1. **從 tuple 取值**（`registry/handlers/shape.py:25-38`）：輸入的 spec 有 `extra["outputs"]`（RNN）。索引必須是整數；取到帶時間的元素 → `LAYOUT`；取到 `None`（`h`）→ 帶 `final_state` 的 `CONST`；取到 LSTM 的 `(h, c)` → 仍帶 `outputs` 的 `CONST`，之後還要再 `getitem` 一次。
+2. **從 shape 取值**（`registry/handlers/shape.py:40-45`）：`B, C, T = x.shape` 會 trace 成一個 `getattr(x, "shape")` node 加三個 `getitem`。`_getattr`（`registry/handlers/shape.py:105-115`）把 `x.shape` 標成 `CONST`，並在 `extra` 記下 `shape_of`（哪一項是時間）和 `rank`；這裡的 `getitem` 若取到時間那一項，就標上 `dyn_time=True`（第 8 章 §1.4 的動態長度）。
+3. **索引 tensor**（`registry/handlers/shape.py:47-102`）：先把 `Ellipsis`（`...`）展開成對應數量的 `:`，找出落在時間軸上的那一項（`registry/handlers/shape.py:66-75`；`None` 會插入新維但不對應任何輸入維，所以跳過），其他項記進 `rest_index`（`registry/handlers/shape.py:76-79`）。然後依時間那一項決定：
 
 ```python
-# streamization/registry/handlers/shape.py:79-101
+# streamization/registry/handlers/shape.py:80-102
 if isinstance(time_item, int):
     raise ctx.err("integer indexing on the time axis removes it")
 if not isinstance(time_item, slice):
@@ -339,11 +341,11 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:425-429`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:51-55`、`registry/handlers/shape.py:84-85`）。
+時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:425-429`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:52-56`、`registry/handlers/shape.py:84-85`）。
 
-`_getattr`（`registry/handlers/shape.py:104-114`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:117-126`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:148-150`）也帶 `dyn_time`，因為元素個數含有時間長度。
+`_getattr`（`registry/handlers/shape.py:105-115`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:118-127`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:201-203`）也帶 `dyn_time`，因為元素個數含有時間長度。
 
-那整數再經過算術（`T // 2`）之後呢？`operator.add`、`sub`、`mul`、`truediv`、`floordiv`、`pow`、`neg`、`mod` 既能作用在 tensor 上也能作用在 Python 整數上，所以它們列在 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`），對應到 `_int_arith`（`registry/handlers/shape.py:129-134`，在 `registry/handlers/shape.py:160-161` 登記）。結果是 tensor 時（`ctx.out_rank` 不是 `None`），`_int_arith` 直接交給 `elementwise_spec`；結果是整數時，它回傳一個 `CONST`，只要有任何輸入帶 `dyn_time`，這個 `CONST` 就也帶 `dyn_time`。所以 `T // 2` 仍然代表時間長度：第 8 章的規則允許它繼續流進整數算術（`axis.py:281`）或 `view`，但會像拒絕 `x * x.size(-1)` 一樣拒絕 `x * (x.size(-1) // 2)`（§3.5）。`C // 2` 得到 `dyn_time = False`，仍是普通的整數。`torch.*` 函式（`torch.add`、`torch.mul` ……）只接受 tensor，所以仍然對應 `elementwise_spec`。
+那整數再經過算術（`T // 2`）之後呢？`operator.add`、`sub`、`mul`、`truediv`、`floordiv`、`pow`、`neg`、`mod` 既能作用在 tensor 上也能作用在 Python 整數上，所以它們列在 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`），對應到 `_int_arith`（`registry/handlers/shape.py:130-135`，在 `registry/handlers/shape.py:213-214` 登記）。結果是 tensor 時（`ctx.out_rank` 不是 `None`），`_int_arith` 直接交給 `elementwise_spec`；結果是整數時，它回傳一個 `CONST`，只要有任何輸入帶 `dyn_time`，這個 `CONST` 就也帶 `dyn_time`。所以 `T // 2` 仍然代表時間長度：第 8 章的規則允許它繼續流進整數算術（`axis.py:281`）或 `view`，但會像拒絕 `x * x.size(-1)` 一樣拒絕 `x * (x.size(-1) // 2)`（§3.5）。`C // 2` 得到 `dyn_time = False`，仍是普通的整數。`torch.*` 函式（`torch.add`、`torch.mul` ……）只接受 tensor，所以仍然對應 `elementwise_spec`。
 
 ### 2.9 帶 `dim` 的 op
 
@@ -897,7 +899,7 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-結果仍是 `WINDOW`（`k = s = 1`、`pl = pr = 0`），因為 `_pad_spec` 一律回傳 `WINDOW`；builder 會把時間那一對 pad 歸零（這裡本來就沒有），再用剩下的 pad 重新發出 `F.pad`（`registry/recipes/builtin.py:74-87`）。
+結果仍是 `WINDOW`（`k = s = 1`、`pl = pr = 0`），因為 `_pad_spec` 一律回傳 `WINDOW`；builder 會把時間那一對 pad 歸零（這裡本來就沒有），再用剩下的 pad 重新發出 `F.pad`（`registry/recipes/builtin.py:76-89`）。
 </details>
 
 **E3.** `(B, C, T)` 上的 `x.cumsum(dim=1)` 被接受，`x.cumsum(dim=-1)` 不被接受。決定在哪裡做？被接受的那個是什麼 `Kind`？
@@ -921,7 +923,7 @@ x.cumsum(dim=-1)             -> UnsupportedOpError: node 'cumsum': operates alon
 
 <details><summary>參考解答</summary>
 
-`_getitem` 數輸入維時跳過 `None`（`registry/handlers/shape.py:69-70`）：各項對應到輸入維 `0, 1, (新的一維), 2`，所以時間那一項是 `5:` → `CROP_HEAD`、`crop=5`；`rest_index` 是把時間項換成 `:` 之後的 `(:, :, None, :)`；`time_dim` 是 2，`out_time_dim` 來自 shape run：輸出是 `(B, C, 1, T − 5)`，所以是 3。
+`_getitem` 數輸入維時跳過 `None`（`registry/handlers/shape.py:70-71`）：各項對應到輸入維 `0, 1, (新的一維), 2`，所以時間那一項是 `5:` → `CROP_HEAD`、`crop=5`；`rest_index` 是把時間項換成 `:` 之後的 `(:, :, None, :)`；`time_dim` 是 2，`out_time_dim` 來自 shape run：輸出是 `(B, C, 1, T − 5)`，所以是 3。
 
 ```python
 show(last(lambda x: x[:, :, None, 5:], x))

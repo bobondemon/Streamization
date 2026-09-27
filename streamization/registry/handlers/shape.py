@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import operator
+from typing import Optional
 
 import torch
 from torch.fx import Node
@@ -9,7 +10,7 @@ from torch.fx import Node
 from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import const_spec, elementwise_spec, layout_spec, norm_dim, tensor_rank
+from .helpers import const_spec, elementwise_spec, layout_spec, norm_dim, single_time_input, tensor_rank
 from .names import _INT_ARITH_FNS, _VIEW_METHODS
 from ..tables import P_FALLBACK
 
@@ -134,10 +135,62 @@ def _int_arith(ctx: NodeCtx) -> TemporalSpec:
     return const_spec(ctx, dyn_time=dyn)
 
 
+def _prod(dims) -> int:
+    out = 1
+    for d in dims:
+        out *= d
+    return out
+
+
+def time_merge_factor(in_shape, t_in: int, out_shape, t_out: int) -> Optional[int]:
+    """f when a reshape merges the time axis with the f elements of the dims just inside it.
+
+    Row-major, (P..., T, F..., R...) -> (P'..., T*f, R'...) with prod(P) == prod(P'),
+    prod(F) == f and prod(R) == prod(R') puts input frame j's F block at output frames
+    j*f .. j*f+f-1 and nothing else there: output frame o depends on input frame o // f,
+    the nearest-upsample rule. This is the interleave of a sub-pixel (polyphase) conv.
+    Merging time with the dims *outside* it (flatten(1) of (B, C, T)) is not this.
+    """
+    if not (isinstance(in_shape, tuple) and isinstance(out_shape, tuple)):
+        return None
+    if _prod(in_shape[:t_in]) != _prod(out_shape[:t_out]):
+        return None
+    T = in_shape[t_in]
+    rest_out = _prod(out_shape[t_out + 1:])
+    f = 1
+    for m in range(t_in + 1, len(in_shape)):
+        f *= in_shape[m]
+        if out_shape[t_out] == T * f and _prod(in_shape[m + 1:]) == rest_out:
+            return f if f > 1 else None
+    return None
+
+
+def _time_merge_spec(ctx: NodeCtx, rewrite_size: bool) -> Optional[TemporalSpec]:
+    """Kind.UPSAMPLE for a reshape / flatten that interleaves time with inner dims, else None."""
+    a, t = single_time_input(ctx)
+    t_out = ctx.out_time_dim
+    if a is None or t_out is None or isinstance(t_out, tuple):
+        return None
+    f = time_merge_factor(ctx.in_shape(a), t, ctx.out_shape, t_out)
+    if f is None:
+        return None
+    return TemporalSpec(Kind.UPSAMPLE, time_dim=t, f=f, out_time_dim=t_out,
+                        recipe_args={"type": "interleave", "f": f, "rewrite_size": rewrite_size})
+
+
 def _view(ctx: NodeCtx) -> TemporalSpec:
+    merged = _time_merge_spec(ctx, rewrite_size=True)
+    if merged is not None:
+        return merged
     spec = layout_spec(ctx)
     spec.extra["rewrite_time_size"] = True
     return spec
+
+
+def _flatten(ctx: NodeCtx) -> TemporalSpec:
+    """flatten / nn.Flatten: an interleave when it merges time with inner dims, else a layout op."""
+    merged = _time_merge_spec(ctx, rewrite_size=False)
+    return merged if merged is not None else layout_spec(ctx)
 
 
 def _dim_method(ctx: NodeCtx) -> TemporalSpec:
@@ -160,6 +213,8 @@ def install(reg) -> None:
     for f in _INT_ARITH_FNS:
         reg.function(f, _int_arith, priority=P_FALLBACK)
     reg.function(torch.reshape, _view)
+    reg.function(torch.flatten, _flatten)
+    reg.method("flatten", _flatten)
     reg.function(operator.getitem, _getitem)
     reg.function(getattr, _getattr)
     for m in _VIEW_METHODS:

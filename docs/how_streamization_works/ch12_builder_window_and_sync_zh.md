@@ -546,7 +546,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
 `conv_module` 這個 recipe 正是這樣做的：
 
 ```python
-# streamization/registry/recipes/builtin.py:26-30
+# streamization/registry/recipes/builtin.py:28-32
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -650,14 +650,14 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | 觀念 | 程式碼（`streamization/builder.py`） | 本章 |
 |---|---|---|
 | builder 帶的狀態 | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| 四個步驟 | `builder.py:117-138` `build`、`builder.py:220-223` `emit_output` | §1.3 |
+| 四個步驟 | `builder.py:118-144` `build`、`builder.py:220-223` `emit_output` | §1.3 |
 | 依 `Kind` 分派 | `builder.py:146-176` `_emit`（`get_attr` 在 `builder.py:151-154`，tuple `getitem` 在 `builder.py:156-158`） | §1.3 |
 | 整數算術與常數摺疊 | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
 | tensor 小工具 | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
 | 複製與三個修正 | `builder.py:178-186` `lookup / _copy_with`、`builder.py:188-194` `_register_module_node`、`builder.py:197-218` `emit_copy` | §1.5 |
-| window 的 FIFO 子圖 | `builder.py:246-266` `emit_window`、`builder.py:291-296` `_time_src` | §1.6 |
+| window 的 FIFO 子圖 | `builder.py:253-274` `emit_window`、`builder.py:291-296` `_time_src` | §1.6 |
 | 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:283-286` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:108-115` `new_module` | §1.7 |
-| 分支對齊 | `builder.py:220-243` `emit_sync` | §1.8 |
+| 分支對齊 | `builder.py:226-250` `emit_sync` | §1.8 |
 | 兩張 graph、共用 root | `builder.py:452-463` `build_graphs` | §1.9 |
 
 ## 3. 手算範例
@@ -778,7 +778,7 @@ forward graph 的同一區塊是 `cat = …; size = cat.size(2); sub = size - 3;
 
 <details><summary>參考解答</summary>
 
-`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`builder.py:72-73`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:65-66`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
+`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`builder.py:73-74`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:66-67`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
 </details>
 
 **E2.** 對 7 幀的輸入 streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))`，餵 `[0:3]`、`[3:6]`，再 `flush(x[..., 6:])`。預測每次呼叫吐的幀數，並解釋為什麼 flush graph 需要 `min(consumed, L)`。

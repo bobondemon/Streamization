@@ -32,12 +32,19 @@ def _lower(ep):
     return lowered, lambda *args: tuple(method.execute([a.contiguous() for a in args]))
 
 
-# tasnet_like_separator is left out: XNNPACK cannot lower even its offline graph
-# ("Attempting to convert non-NHWC compatible node to NHWC").
-@pytest.mark.parametrize("name", ["conv_causal_tcn", "residual_causal_and_noncausal", "conv_pool_downsample",
-                                  "wavenet_gated", "crnn"])
-def test_lowered_stream_equals_lowered_offline(name):
-    entry, q, x = quantized(name)
+# Left out because XNNPACK / ExecuTorch fail on their *offline* graphs already:
+# tasnet_like_separator ("Attempting to convert non-NHWC compatible node to NHWC") and
+# unet_convt (the lowered program fails to load: "Failed to load method forward, error 0x1").
+@pytest.mark.parametrize("name, subpixel", [
+    ("conv_causal_tcn", False), ("residual_causal_and_noncausal", False), ("conv_pool_downsample", False),
+    ("wavenet_gated", False), ("crnn", False),
+    # encoder-decoders, their transposed convs rewritten to sub-pixel form before quantization
+    ("convt_basic", True), ("convt_big_padding", True), ("convt_dilated_groups", True), ("convt2d_time_w", True),
+    ("convt2d_time_h", True),
+    ("autoencoder_pool_convt", True)],
+    ids=lambda v: v if isinstance(v, str) else ("subpixel" if v else ""))
+def test_lowered_stream_equals_lowered_offline(name, subpixel):
+    entry, q, x = quantized(name, subpixel=subpixel)
     res = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim)
     st = res.export_steady(4 * res.min_hop)
     lowered, program = _lower(st.export())
