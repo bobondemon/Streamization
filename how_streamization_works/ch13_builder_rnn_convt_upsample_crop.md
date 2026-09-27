@@ -9,7 +9,7 @@
 * Read `emit_upsample`, `emit_crop_head` / `emit_crop_tail` and `_rest_index`.
 * Walk the generated code of `convt_basic`, trace the states of a big-padding transposed conv call by call, and watch a GRU's hidden state stay untouched by empty chunks.
 
-Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transposed conv needs `tail / drop / hold`, and `tau`, `D`, `h`), [ch11](ch11_analysis_counts_and_states.md) (the frame counts and shape of each state) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery, and compute recipes and `EmitCtx` in §1.7).
+Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transposed conv needs `tail / drop / hold`, and `tau`, `D`, `h`), [ch11](ch11_analysis_counts_and_states.md) (the frame counts and shape of each state) and [ch12](ch12_builder_window_and_sync.md) (the builder machinery, and recipes and `EmitCtx` in §1.7).
 
 ## 1. Concept
 
@@ -32,7 +32,7 @@ h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
 
-The RNN is the **only one of these four emitters with no compute recipe** (ch09 §2.11), and
+The RNN is the **only one of these four emitters with no recipe** (ch09 §2.11), and
 the reason is written above: `h_in` has to be assembled from state, `h'` written back to it,
 and `env[n]` holds a tuple rather than a single node. A recipe's contract is "prepared input
 → one output node", which none of that fits, so `emit_rnn` stays in the builder.

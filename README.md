@@ -140,12 +140,12 @@ linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. U
 ## Teaching it an op of your own
 
 An op is taught in two halves, and neither needs a library edit. A **handler** says what the
-op does to the time axis; a **compute recipe** says how to recompute it on a buffered chunk.
+op does to the time axis; a **recipe** says how to recompute it on a buffered chunk.
 `scoped()` undoes both, so a registration need not be global and permanent:
 
 ```python
 from streamization import Kind
-from streamization.registry import (handler_for, compute_for, single_time_input,
+from streamization.registry import (handler_for, recipe_for, single_time_input,
                                     const_spec, window_spec, EmitCtx)
 
 @handler_for(CausalAvgPool1d)                 # what it does to time
@@ -157,10 +157,10 @@ def causal_avg_spec(ctx):
     #                      t, k, s, d,    pl, pr, pad_value, ki, compute
     return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
 
-@compute_for(Kind.WINDOW, "causal_avg")       # how to compute it on a chunk
+@recipe_for(Kind.WINDOW, "causal_avg")        # how to compute it on a chunk
 def causal_avg_emit(ec: EmitCtx):
     # ec.x already has the k-1 frames of history prepended, so there is no F.pad here
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
 The length probes check your handler: get `pl` wrong and `classify_graph` reports the frame

@@ -28,8 +28,7 @@ so a cached or shared spec object would be mutated across nodes. Raise `ctx.err(
 from __future__ import annotations
 
 from .context import NodeCtx
-from .emit import (ConvtOut, EmitCtx, compute_for, lookup_compute,
-                   register_compute)
+from .emit import ConvtOut, EmitCtx, lookup_recipe, recipe_for, register_recipe
 from .core import (extract, handler_for, install_builtins, register_handler,
                    register_pointwise, scoped)
 from .helpers import (bind_args, const_spec, elementwise_spec, forbidden, layout_spec,
@@ -50,5 +49,5 @@ __all__ = [
     # argument / shape helpers
     "single_time_input", "spatial_index", "bind_args", "ntuple", "norm_dim", "tensor_rank",
     # the emit half: how a spec's op is recomputed on a buffered chunk
-    "EmitCtx", "ConvtOut", "register_compute", "compute_for", "lookup_compute",
+    "EmitCtx", "ConvtOut", "register_recipe", "recipe_for", "lookup_recipe",
 ]

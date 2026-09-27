@@ -192,7 +192,7 @@ The snippets below run in order in one Python session (from the repo root). `war
 import warnings; warnings.simplefilter("ignore")
 import torch, torch.nn as nn, torch.nn.functional as F, torch.fx as fx
 from streamization import streamize, UnsupportedOpError, AxisTrackingError
-from streamization.registry import (register_pointwise, register_handler, register_compute,
+from streamization.registry import (register_pointwise, register_handler, register_recipe,
                                     single_time_input, const_spec, window_spec, EmitCtx, scoped)
 from streamization.temporal import TemporalSpec, Kind
 from streamization.runner import verify_equivalence
@@ -332,7 +332,7 @@ def causal_avg_handler(pl_override=None):          # what it does to the time ax
 def causal_avg_emit(ec: EmitCtx):                  # how to compute it on a chunk
     # ec.x is the FIFO buffer: the pl = k-1 frames of history are already prepended, so
     # there is deliberately no F.pad here -- that is what streaming replaces.
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
 
@@ -353,7 +353,7 @@ try:
     streamize(gm, x)
 except UnsupportedOpError as e:
     print("unregistered      :", e)
-register_compute(Kind.WINDOW, "causal_avg", causal_avg_emit)
+register_recipe(Kind.WINDOW, "causal_avg", causal_avg_emit)
 register_handler(CausalAvgPool1d, causal_avg_handler(pl_override=0))
 try:
     streamize(gm, x)
@@ -398,7 +398,7 @@ A handler can only express the existing kinds. A new temporal behaviour (e.g. `A
 7. `report.py:157-162` `rows` — decide what `k / s / pl / pr` mean for the new kind (they are `None` for non-window kinds today).
 8. A zoo model (`model_zoo/`, ch15) with a wide hop set, a closed-form vs simulation test if `N(T)` has one, and — if the kind has an interval receptive field — an autograd check like `tests/test_receptive_field_reference.py:54`.
 
-Only step 6 needs a library edit. If your new emitter has per-op variation — as WINDOW, CONVT and UPSAMPLE do — give it a compute table of its own by calling `lookup_compute(YourKind, spec, n)` the way `emit_window_compute` does (§2.11 of ch09); recipes for it are then registrable from outside, like every shipped one.
+Only step 6 needs a library edit. If your new emitter has per-op variation — as WINDOW, CONVT and UPSAMPLE do — give it a recipe table of its own by calling `lookup_recipe(YourKind, spec, n)` the way `emit_window_compute` does (§2.11 of ch09); recipes for it are then registrable from outside, like every shipped one.
 
 ## 4. Exercises
 

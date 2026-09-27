@@ -40,7 +40,7 @@ Streamization/
     axis.py         ShapeProp 三次（L、2L、B+1）推論時間/batch 軸；classify_graph；一致性檢查
     registry/       (op, target / module type) -> handler；pointwise / reduction / 禁止 op 表；
                     priority band 表格、register_pointwise() / register_handler() / scoped()、
-                    以及 emit 端的 register_compute()
+                    以及 emit 端的 register_recipe()
     analysis.py     S/a/b、最小 hop H、frame 數模擬 N_n(T)、sync 判定與 surplus、StateSpec 大小、sync_details()
     builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（StreamConv/StreamPool/StreamConvT/FnConvT/AddBias）
     runner.py       StreamRunner(feed / flush / run / reset)、concat_outputs、verify_equivalence
@@ -94,7 +94,7 @@ Streamization/
 - Pool：MaxPool `pad_value=-inf`；`ceil_mode`、`return_indices`、AvgPool `count_include_pad=False` 且有時間 padding → 報錯。
 - RNN：`bidirectional` 報錯；h0 只能是 None 或 get_attr 常數；time 位置依 batch_first 檢查；輸出 tuple 樹 `[t, None]` / `[t, (None, None)]`。
 - 未知 op 預設報錯；`register_pointwise(target)` / `register_handler(target, fn)` 可擴充，
-  自訂的 WINDOW / CONVT / UPSAMPLE op 再用 `register_compute(kind, type, recipe)` 補上 emit 端。
+  自訂的 WINDOW / CONVT / UPSAMPLE op 再用 `register_recipe(kind, type, recipe)` 補上 emit 端。
 
 ## 數學（`analysis.py`）
 

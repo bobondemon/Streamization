@@ -134,7 +134,7 @@ Field by field:
 * `time_dim` is the time dim of the *input* tensor, `out_time_dim` that of the *output*. They differ only for `LAYOUT` nodes (the CRNN's `transpose`: 2 → 1); both are `None` for `CONST`.
 * `k_eff, s, pl, pr, pad_value` are the window parameters of chapters 3 and 6, used only by `WINDOW`. `k_eff = d·(k − 1) + 1` already folds the dilation in; the raw `k` and `d` are also kept in `extra["k"]`, `extra["d"]`.
 * `f` (`UPSAMPLE`), `p`, `op` (`CONVT`), `crop` (`CROP_*`) are the other kinds' own parameters (chapter 5).
-* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of a padding tuple (`registry/emit.py:68` `EmitCtx.ki`; chapter 12 §1.7).
+* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of a padding tuple (`registry/emit.py:70` `EmitCtx.ki`; chapter 12 §1.7).
 * `batch_first` is used only by RNNs: is the input `(B, T, C)` or `(T, B, C)`.
 * `compute` is a small dict for the builder (e.g. `{"type": "conv_module", "nd": 1, "target": "c1"}`): the registry decides "what this op is", the builder reads `compute` to decide "how to re-emit it".
 * `extra` is a bag of flags passed between stages; the table below lists every key the code base uses. Many of them are only needed in later chapters; for now it is enough to know they exist:
@@ -285,7 +285,7 @@ The three subclasses of `StreamizationError` all carry `(node, reason)`, formatt
 
 | exception | meaning | raised at |
 |---|---|---|
-| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:170, 175, 281`, `registry/emit.py:142`, `registry/recipes.py:51` (mostly defensive) |
+| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:170, 175, 281`, `registry/emit.py:144`, `registry/recipes.py:51` (mostly defensive) |
 | `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:40` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/helpers.py:58, 63, 87`, `registry/shape.py:91`, `registry/pointwise.py:78` (time axis lost); `axis.py:180` re-raises it |
 | `AlignmentError` | the inputs of a multi-input node have different `S` (chapter 4) | only `analysis.py:126` |
 

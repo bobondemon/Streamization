@@ -1,4 +1,4 @@
-"""The compute-recipe registry: how a spec's op is re-emitted on a buffered chunk.
+"""The recipe registry: how a spec's op is re-emitted on a buffered chunk.
 
 A handler says *what* an op does to the time axis (a TemporalSpec); a recipe says *how* to
 compute it once the builder has assembled the input. They are the two halves of teaching
@@ -9,7 +9,8 @@ new chunk, right-pads it to at least k_eff, calls the recipe, then narrows the r
 updates the state. The recipe only maps *prepared input node -> output node*: it never sees
 state, lengths, or whether this is the forward or the flush graph.
 
-Recipes are keyed by (Kind, spec.compute["type"]) and return:
+Recipes are keyed by (Kind, spec.compute["type"]) -- the type tag the handler wrote --
+and return:
 
     WINDOW     a Node -- the full, un-narrowed output
     UPSAMPLE   a Node
@@ -36,7 +37,7 @@ class ConvtOut(NamedTuple):
 
 
 class EmitCtx:
-    """Everything a compute recipe may need from the builder, and nothing more.
+    """Everything a recipe may need from the builder, and nothing more.
 
     `root` is deliberately not exposed: build_graphs runs two builders over one shared
     module dict, so a recipe writing a fixed name would collide between the forward and the
@@ -61,7 +62,8 @@ class EmitCtx:
         return self.node.target
 
     @property
-    def compute(self) -> dict:
+    def recipe_args(self) -> dict:
+        """The note the handler left on the spec: this recipe's own arguments."""
         return self.spec.compute
 
     @property
@@ -120,24 +122,24 @@ class EmitCtx:
 # --------------------------------------------------------------------------------------
 
 
-def register_compute(kind: Kind, type_name: str, recipe: Callable, *,
-                     priority: int = P_USER, reg: Registry = None) -> None:
+def register_recipe(kind: Kind, type_name: str, recipe: Callable, *,
+                    priority: int = P_USER, reg: Registry = None) -> None:
     """Bind a recipe to the compute["type"] a handler puts on its spec."""
-    (REGISTRY if reg is None else reg).compute(kind, type_name, recipe, priority=priority)
+    (REGISTRY if reg is None else reg).recipe(kind, type_name, recipe, priority=priority)
 
 
-def compute_for(kind: Kind, type_name: str, *, priority: int = P_USER, reg: Registry = None):
-    """Decorator form of register_compute."""
+def recipe_for(kind: Kind, type_name: str, *, priority: int = P_USER, reg: Registry = None):
+    """Decorator form of register_recipe -- the emit-half counterpart of handler_for."""
     def deco(recipe: Callable) -> Callable:
-        register_compute(kind, type_name, recipe, priority=priority, reg=reg)
+        register_recipe(kind, type_name, recipe, priority=priority, reg=reg)
         return recipe
     return deco
 
 
-def lookup_compute(kind: Kind, spec: TemporalSpec, node: Node, reg: Registry = None) -> Callable:
+def lookup_recipe(kind: Kind, spec: TemporalSpec, node: Node, reg: Registry = None) -> Callable:
     c = spec.compute or {}
     typ = c.get("type")
-    recipe = (REGISTRY if reg is None else reg).lookup_compute(kind, typ)
+    recipe = (REGISTRY if reg is None else reg).lookup_recipe(kind, typ)
     if recipe is None:
-        raise UnsupportedOpError(node.name, f"unknown {kind.value} compute {typ}")
+        raise UnsupportedOpError(node.name, f"unknown {kind.value} recipe {typ}")
     return recipe

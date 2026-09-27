@@ -34,7 +34,7 @@
 
 查不到就丟出「unknown …; use register_pointwise() if it is pointwise along time」。
 
-三張表放在同一個 `Registry` 物件上（`registry/tables.py:42-121`），整個 process 共用的實例是 `registry.REGISTRY`。它在 import 時由 `install_builtins`（`registry/core.py:35-40`）填好一次：先呼叫每個 op 模組的 `install(reg)`，再裝上禁止清單。import 之後有 185 個 function、143 個 method、49 個 module 項目（涵蓋 75 個型別），外加 9 個 compute recipe（§2.11）。
+三張表放在同一個 `Registry` 物件上（`registry/tables.py:42-128`），整個 process 共用的實例是 `registry.REGISTRY`。它在 import 時由 `install_builtins`（`registry/core.py:35-40`）填好一次：先呼叫每個 op 模組的 `install(reg)`，再裝上禁止清單。import 之後有 185 個 function、143 個 method、49 個 module 項目（涵蓋 75 個型別），外加 9 個 recipe（§2.11）。
 
 function 是 185 而不是把清單加總得到的 186：`torch.contiguous_format` 原本在 layout 清單裡，但它是 `memory_format` 列舉值、不可呼叫，永遠不可能是 call target。
 
@@ -64,10 +64,10 @@ function 是 185 而不是把清單加總得到的 186：`torch.contiguous_forma
 | 索引 / shape 整數 | `registry/shape.py:17-101` `_getitem`、`registry/shape.py:104-114` `_getattr`、`registry/shape.py:117-126` `_size`、`registry/shape.py:129-134` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/names.py:19-20`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
 | 帶 `dim` 的 op | `registry/pointwise.py:25-49` `_dim_op`、`registry/pointwise.py:52-59` `_linear`、`registry/pointwise.py:62-83` `_matmul`、`registry/pointwise.py:86-133` norm / softmax / GLU | |
 | 表 | `registry/names.py` 清單；各 op 模組的 `install(reg)` | |
-| registry 物件 | `registry/tables.py:42-121` `Registry`、priority band `:23-26` | |
+| registry 物件 | `registry/tables.py:42-128` `Registry`、priority band `:23-26` | |
 | 擴充 API | `registry/core.py:71-113` `register_pointwise`、`register_handler`、`handler_for`、`scoped` | |
 | 分派 | `registry/core.py:116-154` `_lookup_module`、`extract` | |
-| compute recipe | `registry/emit.py` `EmitCtx`、`registry/recipes.py` 九個內建 | §2.11 |
+| recipe | `registry/emit.py` `EmitCtx`、`registry/recipes.py` 九個內建 | §2.11 |
 
 ### 2.1 `NodeCtx`
 
@@ -448,7 +448,7 @@ with scoped():
 # 離開之後 Swish 又變回未知的 op
 ```
 
-### 2.11 另一半：compute recipe
+### 2.11 另一半：recipe
 
 到這裡為止，handler 產出的 `TemporalSpec` 回答的是「**這個 op 對時間軸做了什麼**」：`Kind.WINDOW`、`k_eff = 3`、`s = 2`、`pl = 1`。這些數字足夠第 10、11 章算出 receptive field、每次呼叫的幀數與 state 大小 —— 那些都是純算術。
 
@@ -458,7 +458,7 @@ with scoped():
 {"type": "conv_module", "nd": nd, "target": ctx.node.target}
 ```
 
-`"target"` 說是原圖裡的哪一個 submodule，`"nd"` 說是 1d 還是 2d，而 `"type"` 說**這張便條該交給誰讀**。讀便條的那一半叫 **compute recipe**。
+`"target"` 說是原圖裡的哪一個 submodule，`"nd"` 說是 1d 還是 2d，而 `"type"` 說**這張便條該交給誰讀**。讀便條的那一半叫 **recipe**。
 
 #### 便條也是查表
 
@@ -492,18 +492,18 @@ recipe 收到一個物件，慣例叫 `ec`。它和 §2.1 的 `NodeCtx` 是同�
 | 成員 | 是什麼 |
 |---|---|
 | `ec.x` | 備妥的輸入，是**新 graph 裡的一個 node** |
-| `ec.compute` | handler 留的那張便條 |
+| `ec.recipe_args` | handler 留的那張便條，也就是 `spec.compute` 這個 dict |
 | `ec.call_function(f, args)` | 在新 graph 裡產生一個「呼叫 `f`」的 node，並把那個 node 回傳 |
 
 一個「對最近 `k` 幀取平均」的 op，recipe 可以短成這樣：
 
 ```python
-@compute_for(Kind.WINDOW, "causal_avg")
+@recipe_for(Kind.WINDOW, "causal_avg")
 def causal_avg_emit(ec):
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
-`compute_for(kind, type)` 是註冊用的 decorator，和 §2.10 的 `handler_for` 是同一個模式。注意這裡**沒有補 padding**：左邊那 `pl` 幀歷史已經在 `ec.x` 裡了，那正是串流取代掉的部分。
+`recipe_for(kind, type)` 是註冊用的 decorator，和 §2.10 的 `handler_for` 是同一個模式。注意這裡**沒有補 padding**：左邊那 `pl` 幀歷史已經在 `ec.x` 裡了，那正是串流取代掉的部分。
 
 #### 為什麼切得這麼窄
 

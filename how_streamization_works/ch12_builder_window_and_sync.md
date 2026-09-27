@@ -509,14 +509,14 @@ to the recipe:
 # streamization/builder.py:268-274
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
     """Hand the buffered, padded input to the op's registered recipe."""
-    recipe = lookup_compute(Kind.WINDOW, spec, n)
+    recipe = lookup_recipe(Kind.WINDOW, spec, n)
     return recipe(self._emit_ctx(n, spec, pb))
 
 def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> EmitCtx:
     return EmitCtx(self, n, spec, x, src)
 ```
 
-`EmitCtx` (`registry/emit.py:38-115`) is the `ec` of chapter 9 §2.11: **a recipe's workbench**.
+`EmitCtx` (`registry/emit.py:39-117`) is the `ec` of chapter 9 §2.11: **a recipe's workbench**.
 The builder does not hand itself to the recipe; it wraps the small part a recipe is allowed to
 use in this object — otherwise registering an op would mean first understanding `_Builder`'s
 internal state.
@@ -524,7 +524,7 @@ internal state.
 | member | what for |
 |---|---|
 | `ec.x` | the prepared input, a node in the new graph. For WINDOW this is `pb`, the FIFO joined onto the chunk and padded if short; for CONVT / UPSAMPLE it is `x1`, padded to at least one frame (ch13) |
-| `ec.node`, `ec.spec`, `ec.compute` | the original node, its spec, and the note the handler left |
+| `ec.node`, `ec.spec`, `ec.recipe_args` | the original node, its spec, and the note the handler left. `ec.recipe_args` *is* the `spec.compute` of ④ above -- one dict, named from the recipe's end, where it reads as "my own arguments" |
 | `ec.src` | the time-bearing input node of the original graph; `interpolate_fn` uses it for `copy_node({src: x})` |
 | `ec.ki` | which entry of a padding tuple is time (`None` for the `pad` recipe, which has no time entry) |
 | `ec.target`, `ec.name` | the original node's target and name, for building a wrapper's name |
@@ -552,13 +552,13 @@ The `conv_module` recipe does exactly that:
 ```python
 # streamization/registry/recipes.py:27-31
 def conv_module(ec: EmitCtx):
-    c = ec.compute
+    c = ec.recipe_args
     m = ec.submodule(c["target"])
     name = ec.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ec.ki))
     return ec.call_module(name, (ec.x,))
 ```
 
-An unregistered `compute["type"]` raises `unknown window compute <type>`, which is also what a third-party op gets if it declares a type but forgets the recipe.
+An unregistered `compute["type"]` raises `unknown window recipe <type>`, which is also what a third-party op gets if it declares a type but forgets the recipe.
 
 A wrapper needs a name to be put into `root`; `new_module` picks one that is not taken yet:
 

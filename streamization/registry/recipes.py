@@ -5,7 +5,7 @@ here unchanged so that a third-party recipe registers the same way a built-in on
 
 The RNN deliberately has no recipe: emit_rnn builds its hidden state from info.states,
 emits a select() gate and stores a tuple into the environment, so there is nothing a table
-could usefully swap out. It reads compute["lstm"] directly.
+could usefully swap out. It reads spec.compute["lstm"] directly.
 """
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ from .tables import P_BUILTIN
 
 
 def conv_module(ec: EmitCtx):
-    c = ec.compute
+    c = ec.recipe_args
     m = ec.submodule(c["target"])
     name = ec.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ec.ki))
     return ec.call_module(name, (ec.x,))
 
 
 def pool_module(ec: EmitCtx):
-    c = ec.compute
+    c = ec.recipe_args
     m = ec.submodule(c["target"])
     w = StreamPool(c["kind"], c["nd"], ec.ki, m.kernel_size, m.stride, m.padding,
                    getattr(m, "dilation", 1), getattr(m, "count_include_pad", True),
@@ -42,7 +42,7 @@ def pool_module(ec: EmitCtx):
 
 
 def conv_fn(ec: EmitCtx):
-    c = ec.compute
+    c = ec.recipe_args
     b = c["bound"]
     nd = c["nd"]
     pad = b["padding"]
@@ -59,7 +59,7 @@ def conv_fn(ec: EmitCtx):
 
 
 def pool_fn(ec: EmitCtx):
-    c = ec.compute
+    c = ec.recipe_args
     b = c["bound"]
     nd = c["nd"]
     if c["kind"] == "max":
@@ -73,7 +73,7 @@ def pool_fn(ec: EmitCtx):
 
 def pad(ec: EmitCtx):
     """A pure FIFO: the time-axis padding is already in the buffer, so zero it here."""
-    c = ec.compute
+    c = ec.recipe_args
     amounts = list(c["pad"])
     e = c["e"]
     if 2 * e + 1 < len(amounts):
@@ -93,14 +93,14 @@ def pad(ec: EmitCtx):
 
 
 def convt_module(ec: EmitCtx) -> ConvtOut:
-    c = ec.compute
+    c = ec.recipe_args
     m = ec.submodule(c["target"])
     name = ec.new_module(f"{c['target']}__stream", StreamConvT(m, c["nd"], ec.ki))
     return ConvtOut(ec.call_module(name, (ec.x,)), AddBias(c["nd"], m))
 
 
 def convt_fn(ec: EmitCtx) -> ConvtOut:
-    c = ec.compute
+    c = ec.recipe_args
     b = c["bound"]
     nd = c["nd"]
     w = FnConvT(nd, ec.ki, b["stride"], b["padding"], b["output_padding"], b["groups"], b["dilation"])
@@ -137,4 +137,4 @@ _RECIPES = {
 def install(reg) -> None:
     for kind, by_type in _RECIPES.items():
         for type_name, recipe in by_type.items():
-            reg.compute(kind, type_name, recipe, priority=P_BUILTIN)
+            reg.recipe(kind, type_name, recipe, priority=P_BUILTIN)

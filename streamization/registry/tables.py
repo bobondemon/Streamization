@@ -40,13 +40,19 @@ class _ModuleEntry(NamedTuple):
 
 
 class Registry:
-    """The three dispatch tables plus the compute-recipe table."""
+    """The three handler dispatch tables plus the recipe table.
+
+    The first three answer "which handler runs for this node" and are keyed on what the fx
+    node calls. `recipes` answers the later question "which emitter runs for this spec" and
+    is keyed on (Kind, the type tag the handler wrote onto spec.compute) -- a different
+    stage, not a fourth flavour of the same lookup.
+    """
 
     def __init__(self) -> None:
         self.functions: dict = {}
         self.methods: dict = {}
         self.modules: list = []
-        self.computes: dict = {}
+        self.recipes: dict = {}
         self._seq = 0
 
     def _next(self) -> int:
@@ -78,8 +84,9 @@ class Registry:
         # one even when the two entries are not the same set of types.
         self.modules.sort(key=lambda e: (e.priority, -e.seq))
 
-    def compute(self, kind, type_name: str, recipe, *, priority: int = P_BUILTIN) -> None:
-        self._put(self.computes, (kind, type_name), recipe, priority)
+    def recipe(self, kind, type_name: str, recipe, *, priority: int = P_BUILTIN) -> None:
+        """Bind an emit recipe to the (Kind, type tag) a handler puts on its spec."""
+        self._put(self.recipes, (kind, type_name), recipe, priority)
 
     # ---- lookup --------------------------------------------------------------------
     def lookup_function(self, target) -> Optional[Callable]:
@@ -96,8 +103,8 @@ class Registry:
                 return e.handler
         return None
 
-    def lookup_compute(self, kind, type_name: str) -> Optional[Callable]:
-        e = self.computes.get((kind, type_name))
+    def lookup_recipe(self, kind, type_name: str) -> Optional[Callable]:
+        e = self.recipes.get((kind, type_name))
         return None if e is None else e.handler
 
     # ---- views (for tests and introspection) ----------------------------------------
@@ -113,10 +120,10 @@ class Registry:
     # ---- snapshot / restore ---------------------------------------------------------
     def snapshot(self) -> tuple:
         return (dict(self.functions), dict(self.methods), list(self.modules),
-                dict(self.computes), self._seq)
+                dict(self.recipes), self._seq)
 
     def restore(self, snap: tuple) -> None:
-        self.functions, self.methods, modules, self.computes, self._seq = (
+        self.functions, self.methods, modules, self.recipes, self._seq = (
             dict(snap[0]), dict(snap[1]), list(snap[2]), dict(snap[3]), snap[4])
         self.modules = modules
 

@@ -98,12 +98,12 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 ## 教它你自己的 op
 
 新增一個 op 分成兩半，兩半都不需要改 library。**handler** 說這個 op 對時間軸做了什麼；
-**compute recipe** 說拿到一段 buffer 好的 chunk 要怎麼算。`scoped()` 可以把兩者一起還原，
+**recipe** 說拿到一段 buffer 好的 chunk 要怎麼算。`scoped()` 可以把兩者一起還原，
 所以註冊不必是全域且永久的：
 
 ```python
 from streamization import Kind
-from streamization.registry import (handler_for, compute_for, single_time_input,
+from streamization.registry import (handler_for, recipe_for, single_time_input,
                                     const_spec, window_spec, EmitCtx)
 
 @handler_for(CausalAvgPool1d)                 # 對時間軸做了什麼
@@ -115,10 +115,10 @@ def causal_avg_spec(ctx):
     #                      t, k, s, d,    pl, pr, pad_value, ki, compute
     return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
 
-@compute_for(Kind.WINDOW, "causal_avg")       # 拿到 chunk 要怎麼算
+@recipe_for(Kind.WINDOW, "causal_avg")        # 拿到 chunk 要怎麼算
 def causal_avg_emit(ec: EmitCtx):
     # ec.x 前面已經接上 k-1 幀的歷史，所以這裡刻意沒有 F.pad
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
 長度探測會幫你檢查 handler：`pl` 寫錯時 `classify_graph` 會報出它預期的幀數，而不是安靜地

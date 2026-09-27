@@ -192,7 +192,7 @@ def register_handler(target, handler: Callable, *, priority: int = P_USER) -> No
 import warnings; warnings.simplefilter("ignore")
 import torch, torch.nn as nn, torch.nn.functional as F, torch.fx as fx
 from streamization import streamize, UnsupportedOpError, AxisTrackingError
-from streamization.registry import (register_pointwise, register_handler, register_compute,
+from streamization.registry import (register_pointwise, register_handler, register_recipe,
                                     single_time_input, const_spec, window_spec, EmitCtx, scoped)
 from streamization.temporal import TemporalSpec, Kind
 from streamization.runner import verify_equivalence
@@ -332,7 +332,7 @@ def causal_avg_handler(pl_override=None):          # 對時間軸做了什麼
 def causal_avg_emit(ec: EmitCtx):                  # 拿到 chunk 要怎麼算
     # ec.x 就是 FIFO buffer：pl = k-1 幀的歷史已經接在前面，所以這裡刻意沒有 F.pad
     # —— 那正是串流化取代掉的部分。
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
 
@@ -353,7 +353,7 @@ try:
     streamize(gm, x)
 except UnsupportedOpError as e:
     print("unregistered      :", e)
-register_compute(Kind.WINDOW, "causal_avg", causal_avg_emit)
+register_recipe(Kind.WINDOW, "causal_avg", causal_avg_emit)
 register_handler(CausalAvgPool1d, causal_avg_handler(pl_override=0))
 try:
     streamize(gm, x)
@@ -398,7 +398,7 @@ Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cac
 7. `report.py:157-162` `rows` —— 決定新 kind 的 `k / s / pl / pr` 是什麼（目前非 window 的 kind 都是 `None`）。
 8. 一個 zoo 模型（`model_zoo/`，第 15 章）搭配寬的 hop 集合；若 `N(T)` 有閉式解就加閉式 vs 模擬的測試；若該 kind 有區間 receptive field，加一個像 `tests/test_receptive_field_reference.py:54` 的 autograd 檢查。
 
-只有第 6 步需要改到 library。如果你的新 emitter 有逐 op 的變化 —— 像 WINDOW、CONVT、UPSAMPLE 那樣 —— 就照 `emit_window_compute` 的做法呼叫 `lookup_compute(YourKind, spec, n)` 給它一張自己的 compute 表（第 9 章 §2.11）；之後它的 recipe 就能像所有內建的一樣從外部註冊。
+只有第 6 步需要改到 library。如果你的新 emitter 有逐 op 的變化 —— 像 WINDOW、CONVT、UPSAMPLE 那樣 —— 就照 `emit_window_compute` 的做法呼叫 `lookup_recipe(YourKind, spec, n)` 給它一張自己的 recipe 表（第 9 章 §2.11）；之後它的 recipe 就能像所有內建的一樣從外部註冊。
 
 ## 4. 練習
 

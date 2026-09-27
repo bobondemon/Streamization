@@ -15,7 +15,7 @@ from torch.fx import Graph, GraphModule, Node
 from torch.fx.node import map_arg
 
 from .analysis import Analysis, _convt_consts
-from .registry.emit import EmitCtx, lookup_compute
+from .registry.emit import EmitCtx, lookup_recipe
 from .errors import UnsupportedOpError
 from .temporal import Kind, NodeInfo, TemporalSpec
 
@@ -267,7 +267,7 @@ class _Builder:
 
     def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
         """Hand the buffered, padded input to the op's registered recipe."""
-        recipe = lookup_compute(Kind.WINDOW, spec, n)
+        recipe = lookup_recipe(Kind.WINDOW, spec, n)
         return recipe(self._emit_ctx(n, spec, pb))
 
     def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> EmitCtx:
@@ -328,7 +328,7 @@ class _Builder:
         states = {st.role: st for st in info.states}
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
-        full, bias_mod, bias_args = lookup_compute(Kind.CONVT, spec, n)(self._emit_ctx(n, spec, x1, src))
+        full, bias_mod, bias_args = lookup_recipe(Kind.CONVT, spec, n)(self._emit_ctx(n, spec, x1, src))
         Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
         full = self.narrow(full, t, 0, Lf)
         full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -382,7 +382,7 @@ class _Builder:
         rank = len(self.infos[src.name].shape)
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
-        y = lookup_compute(Kind.UPSAMPLE, spec, n)(self._emit_ctx(n, spec, x1, src))
+        y = lookup_recipe(Kind.UPSAMPLE, spec, n)(self._emit_ctx(n, spec, x1, src))
         self.env[n] = self.narrow(y, t, 0, self.mul(nfr, spec.f))
 
     # ---- CROP --------------------------------------------------------------------------

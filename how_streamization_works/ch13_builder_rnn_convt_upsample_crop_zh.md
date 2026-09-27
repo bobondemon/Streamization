@@ -9,7 +9,7 @@
 * 讀懂 `emit_upsample`、`emit_crop_head` / `emit_crop_tail` 與 `_rest_index`。
 * 走一遍 `convt_basic` 產生的程式碼、逐次呼叫追蹤大 padding transposed conv 的 state，並觀察 GRU 的 hidden state 不被空 chunk 改動。
 
-先備知識：[第 5 章](ch05_fractional_rates_and_min_hop_zh.md) §1.2（transposed conv 為什麼需要 `tail / drop / hold`，以及 `tau`、`D`、`h`）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（每種 state 的幀數與 shape）與 [第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制、compute recipe 與 `EmitCtx`，§1.7）。
+先備知識：[第 5 章](ch05_fractional_rates_and_min_hop_zh.md) §1.2（transposed conv 為什麼需要 `tail / drop / hold`，以及 `tau`、`D`、`h`）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（每種 state 的幀數與 shape）與 [第 12 章](ch12_builder_window_and_sync_zh.md)（builder 的基礎機制、recipe 與 `EmitCtx`，§1.7）。
 
 ## 1. 觀念
 
@@ -32,7 +32,7 @@ h'   = h_in + (h1 − h_in) · gate   # select(new, old)
 env[n] = (y_out, h')
 ```
 
-RNN 是這四個 emitter 裡**唯一沒有 compute recipe 的**（第 9 章 §2.11）。原因就寫在上面這段：`h_in` 要從 state 組出來、`h'` 要寫回 state、`env[n]` 存的是一個 tuple 而不是單一 node。recipe 的契約是「備妥的輸入 → 一個輸出 node」，這些都裝不進去，所以 `emit_rnn` 整段留在 builder 裡。
+RNN 是這四個 emitter 裡**唯一沒有 recipe 的**（第 9 章 §2.11）。原因就寫在上面這段：`h_in` 要從 state 組出來、`h'` 要寫回 state、`env[n]` 存的是一個 tuple 而不是單一 node。recipe 的契約是「備妥的輸入 → 一個輸出 node」，這些都裝不進去，所以 `emit_rnn` 整段留在 builder 裡。
 
 遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`wrappers.py:43`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
 

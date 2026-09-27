@@ -134,7 +134,7 @@ extra: dict = field(default_factory=dict)
 * `time_dim` 是 *輸入* tensor 的時間維，`out_time_dim` 是 *輸出* 的。兩者只在 `LAYOUT` node 不同（CRNN 的 `transpose`：2 → 1）；`CONST` 兩者皆為 `None`。
 * `k_eff, s, pl, pr, pad_value` 是第 3、6 章的視窗參數，只有 `WINDOW` 用。`k_eff = d·(k − 1) + 1` 已把 dilation 折進去；原始的 `k`、`d` 另外保存在 `extra["k"]`、`extra["d"]`。
 * `f`（`UPSAMPLE`）、`p`、`op`（`CONVT`）、`crop`（`CROP_*`）是其他 Kind 各自的參數（第 5 章）。
-* `kernel_index` 指出 2-D op 的哪個空間項是時間（0 = H，1 = W）；builder 需要它把 padding tuple 裡正確的那一項歸零（`registry/emit.py:68` `EmitCtx.ki`；第 12 章 §1.7）。
+* `kernel_index` 指出 2-D op 的哪個空間項是時間（0 = H，1 = W）；builder 需要它把 padding tuple 裡正確的那一項歸零（`registry/emit.py:70` `EmitCtx.ki`；第 12 章 §1.7）。
 * `batch_first` 只有 RNN 用：輸入是 `(B, T, C)` 還是 `(T, B, C)`。
 * `compute` 是一個給 builder 的小 dict（例如 `{"type": "conv_module", "nd": 1, "target": "c1"}`）：registry 決定「這個 op 是什麼」，builder 看 `compute` 決定「怎麼重新發出它」。
 * `extra` 是一袋各階段之間傳遞的旗標，下面的表列出整個 code base 用到的鍵。很多鍵在後面的章節才會用到，現在只需要知道它們存在：
@@ -285,7 +285,7 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 175, 281`, `registry/emit.py:142`, `registry/recipes.py:51`（大多是防禦性檢查） |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 175, 281`, `registry/emit.py:144`, `registry/recipes.py:51`（大多是防禦性檢查） |
 | `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/helpers.py:58, 63, 87`, `registry/shape.py:91`, `registry/pointwise.py:78`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 

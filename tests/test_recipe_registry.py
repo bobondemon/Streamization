@@ -1,7 +1,7 @@
-"""The emit half of the extension API: a custom op's own compute recipe.
+"""The emit half of the extension API: a custom op's own recipe.
 
-Before the compute table this was impossible -- emit_window_compute was an if-chain ending
-in `unknown window compute`, so a genuinely new windowed op could only borrow an existing
+Before the recipe table this was impossible -- emit_window_compute was an if-chain ending
+in `unknown window recipe`, so a genuinely new windowed op could only borrow an existing
 recipe (and had to fake that recipe's module attributes to do it).
 """
 import pytest
@@ -10,8 +10,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from streamization import Kind, UnsupportedOpError, streamize
-from streamization.registry import (REGISTRY, ConvtOut, EmitCtx, compute_for, const_spec,
-                                    handler_for, register_compute, scoped, single_time_input,
+from streamization.registry import (REGISTRY, ConvtOut, EmitCtx, const_spec, handler_for,
+                                    recipe_for, register_recipe, scoped, single_time_input,
                                     window_spec)
 from helpers import trace_with_leaves
 
@@ -47,11 +47,11 @@ def _register_causal_avg():
         #                      t, k, s, d,    pl, pr, pad_value, ki, compute
         return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
 
-    @compute_for(Kind.WINDOW, "causal_avg")
+    @recipe_for(Kind.WINDOW, "causal_avg")
     def emit(ec: EmitCtx):
         # ec.x is the FIFO buffer: the k-1 frames of history are already prepended, so there
         # is deliberately no F.pad here -- that is what streaming replaces.
-        return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+        return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 
     return spec, emit
 
@@ -93,11 +93,11 @@ def test_recipe_runs_once_per_graph_and_gets_distinct_module_names():
             k = ctx.module.k
             return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "wrapped", "k": k})
 
-        @compute_for(Kind.WINDOW, "wrapped")
+        @recipe_for(Kind.WINDOW, "wrapped")
         def emit(ec: EmitCtx):
             name = ec.new_module("avgwrap__stream", nn.Identity())
             seen.append(name)
-            return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+            return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 
         class M(nn.Module):
             def __init__(self):
@@ -141,17 +141,17 @@ def test_unknown_compute_type_raises():
                 return self.odd(x)
 
         gm = trace_with_leaves(M().eval(), Odd)
-        with pytest.raises(UnsupportedOpError, match="unknown window compute nope"):
+        with pytest.raises(UnsupportedOpError, match="unknown window recipe nope"):
             streamize(gm, torch.randn(1, 2, 16))
 
 
-def test_register_compute_is_undone_by_scoped():
-    n = len(REGISTRY.computes)
+def test_register_recipe_is_undone_by_scoped():
+    n = len(REGISTRY.recipes)
     with scoped():
-        register_compute(Kind.WINDOW, "temp", lambda ec: None)
-        assert REGISTRY.lookup_compute(Kind.WINDOW, "temp") is not None
-    assert len(REGISTRY.computes) == n
-    assert REGISTRY.lookup_compute(Kind.WINDOW, "temp") is None
+        register_recipe(Kind.WINDOW, "temp", lambda ec: None)
+        assert REGISTRY.lookup_recipe(Kind.WINDOW, "temp") is not None
+    assert len(REGISTRY.recipes) == n
+    assert REGISTRY.lookup_recipe(Kind.WINDOW, "temp") is None
 
 
 def test_builtin_recipes_are_all_registered():
@@ -159,7 +159,7 @@ def test_builtin_recipes_are_all_registered():
             (Kind.WINDOW, "pool_fn"), (Kind.WINDOW, "pad"),
             (Kind.CONVT, "convt_module"), (Kind.CONVT, "convt_fn"),
             (Kind.UPSAMPLE, "upsample_module"), (Kind.UPSAMPLE, "interpolate_fn")}
-    assert set(REGISTRY.computes) == want
+    assert set(REGISTRY.recipes) == want
 
 
 def test_custom_convt_recipe_returns_convtout(streams_equal):
@@ -169,7 +169,7 @@ def test_custom_convt_recipe_returns_convtout(streams_equal):
     calls = []
 
     with scoped():
-        @compute_for(Kind.CONVT, "convt_module")
+        @recipe_for(Kind.CONVT, "convt_module")
         def emit(ec: EmitCtx) -> ConvtOut:
             out = convt_module(ec)
             calls.append(type(out).__name__)

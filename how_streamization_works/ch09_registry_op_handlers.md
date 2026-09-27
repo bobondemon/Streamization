@@ -34,7 +34,7 @@ Two design principles run through the whole file:
 
 A miss raises "unknown …; use register_pointwise() if it is pointwise along time".
 
-The three tables live on one `Registry` object (`registry/tables.py:42-121`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:35-40`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 185 function, 143 method and 49 module entries (75 types), plus 9 compute recipes (§2.11).
+The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:35-40`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 185 function, 143 method and 49 module entries (75 types), plus 9 recipes (§2.11).
 
 The count of function entries is 185 rather than the 186 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
 
@@ -64,10 +64,10 @@ Most handlers follow the same four steps:
 | indexing / shape ints | `registry/shape.py:17-101` `_getitem`, `registry/shape.py:104-114` `_getattr`, `registry/shape.py:117-126` `_size`, `registry/shape.py:129-134` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
 | ops with a `dim` | `registry/pointwise.py:25-49` `_dim_op`, `registry/pointwise.py:52-59` `_linear`, `registry/pointwise.py:62-83` `_matmul`, `registry/pointwise.py:86-133` norm / softmax / GLU | |
 | tables | `registry/names.py` lists; each op module's `install(reg)` | |
-| registry object | `registry/tables.py:42-121` `Registry`, priority bands `:23-26` | |
+| registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
 | extension API | `registry/core.py:71-113` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
 | dispatch | `registry/core.py:116-154` `_lookup_module`, `extract` | |
-| compute recipes | `registry/emit.py` `EmitCtx`, `registry/recipes.py` the nine built-ins | §2.11 |
+| recipes | `registry/emit.py` `EmitCtx`, `registry/recipes.py` the nine built-ins | §2.11 |
 
 ### 2.1 `NodeCtx`
 
@@ -448,7 +448,7 @@ with scoped():
 # Swish is unknown again here
 ```
 
-### 2.11 The other half: compute recipes
+### 2.11 The other half: recipes
 
 So far a handler's `TemporalSpec` answers one question: **what this op does to the time axis**
 — `Kind.WINDOW`, `k_eff = 3`, `s = 2`, `pl = 1`. Those numbers are enough for chapters 10 and
@@ -463,7 +463,7 @@ So the handler also leaves a note on the spec — the last line of the code in �
 ```
 
 `"target"` says which submodule of the original graph, `"nd"` says 1-d or 2-d, and `"type"`
-says **who should read this note**. The half that reads it is a **compute recipe**.
+says **who should read this note**. The half that reads it is a **recipe**.
 
 #### The note is a table lookup too
 
@@ -506,18 +506,18 @@ The example below uses three of `ec`'s members:
 | member | what it is |
 |---|---|
 | `ec.x` | the prepared input, as **a node in the new graph** |
-| `ec.compute` | the note the handler left |
+| `ec.recipe_args` | the note the handler left -- the `spec.compute` dict |
 | `ec.call_function(f, args)` | make a node in the new graph that calls `f`, and return that node |
 
 An op that averages the last `k` frames can have a recipe this short:
 
 ```python
-@compute_for(Kind.WINDOW, "causal_avg")
+@recipe_for(Kind.WINDOW, "causal_avg")
 def causal_avg_emit(ec):
-    return ec.call_function(F.avg_pool1d, (ec.x, ec.compute["k"], 1))
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
 ```
 
-`compute_for(kind, type)` is the registration decorator, the same pattern as §2.10's
+`recipe_for(kind, type)` is the registration decorator, the same pattern as §2.10's
 `handler_for`. Note that nothing pads here: the `pl` frames of history are already in `ec.x`,
 and supplying them is exactly what streaming replaces.
 
