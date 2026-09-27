@@ -57,7 +57,7 @@ In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *
 | per-kind length rules | `axis.py:210-222` `_expected_out_len` | |
 | consistency check | `axis.py:225-255` `_check` | three raise sites (228, 235, 255) |
 | dynamic-length rule | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`, `_DYN_OK_FUNCTIONS` |
-| final-state rule | `axis.py:285-288` | |
+| final-state rule | `axis.py:293-296` | |
 | main loop | `axis.py:267-303` `classify_graph` | argument rules, then handler, then deferred errors, then `_check` |
 
 ### 2.1 `_Prop`: a `ShapeProp` that blames the right node
@@ -161,7 +161,7 @@ for run in ("base", "longer"):
 `classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`registry/handlers/window.py:76-89`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
 
 ```python
-# streamization/axis.py:289-298
+# streamization/axis.py:297-306
 try:
     spec = registry.extract(ctx)
 except AxisTrackingError:

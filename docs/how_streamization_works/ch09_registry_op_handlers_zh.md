@@ -20,7 +20,7 @@
 
 整個 registry 貫穿兩條設計原則：
 
-* **預設拒絕。** 沒有登記在表裡的 module / function / method 一律是錯誤，即使看起來無害 — 一個沒有參數、輸入輸出 shape 相同的 module，內部也可能沿時間做 `cumsum`（`registry/core.py:145-146` 的註解）。確定它沿時間是 pointwise 的話，使用者可以用 `register_pointwise` 主動加入（§2.10）。
+* **預設拒絕。** 沒有登記在表裡的 module / function / method 一律是錯誤，即使看起來無害 — 一個沒有參數、輸入輸出 shape 相同的 module，內部也可能沿時間做 `cumsum`（`registry/core.py:146-147` 的註解）。確定它沿時間是 pointwise 的話，使用者可以用 `register_pointwise` 主動加入（§2.10）。
 * **時間軸必須保持可分離。** 串流時每次只看到一小段幀，所以每個 handler 都要確認這個 op 不會把「不同時間」的幀混在一起：reduction、softmax、`cat`、`Linear`、`matmul`、`LayerNorm`、`GLU` 只有在作用的維「不是」時間軸時才接受；slice 只能把時間軸變成 `x[..., c:]`（丟掉開頭 `c` 幀）或 `x[..., :-c]`（丟掉結尾 `c` 幀）這兩種形式，也就是第 5 章的 `CROP_HEAD` / `CROP_TAIL`。
 
 ### 1.2 三張表
@@ -34,7 +34,7 @@
 
 查不到就丟出「unknown …; use register_pointwise() if it is pointwise along time」。
 
-三張表放在同一個 `Registry` 物件上（`registry/tables.py:42-128`），整個 process 共用的實例是 `registry.REGISTRY`。它在 import 時由 `install_builtins`（`registry/core.py:39-44`）填好一次：先呼叫每個 op 模組的 `install(reg)`，再裝上禁止清單。import 之後有 185 個 function、143 個 method、49 個 module 項目（涵蓋 75 個型別），外加 9 個 recipe（§2.11）。
+三張表放在同一個 `Registry` 物件上（`registry/tables.py:42-128`），整個 process 共用的實例是 `registry.REGISTRY`。它在 import 時由 `install_builtins`（`registry/core.py:40-45`）填好一次：先呼叫每個 op 模組的 `install(reg)`，再裝上禁止清單。import 之後有 185 個 function、143 個 method、51 個 module 項目（涵蓋 77 個型別），外加 9 個 recipe（§2.11）。在這 185 個 Python API function 之外，還有數百個給 `torch.export` graph 用的 ATen `OpOverload` 項目（`registry/handlers/aten.py`、`quant.py`）— 每個 overload 一項，所以數量隨安裝的 torch 而定；見 `docs/pt2e.md`。
 
 function 是 185 而不是把清單加總得到的 186：`torch.contiguous_format` 原本在 layout 清單裡，但它是 `memory_format` 列舉值、不可呼叫，永遠不可能是 call target。
 
@@ -75,15 +75,15 @@ registry/
 | 輔助函式 | `registry/handlers/helpers.py:17-114` `ntuple`、`norm_dim`、`tensor_rank`、`single_time_input`、`const_spec`、`forbidden`、`spatial_index`、`bind_args` | |
 | elementwise | `registry/handlers/helpers.py:50-78` `elementwise_spec` | `POINTWISE` 或 `SYNC`；對齊檢查 |
 | layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`、`registry/handlers/shape.py:137-140` `_view` | `rewrite_time_size` |
-| window op | `registry/handlers/window.py:15-20` `window_spec`、`registry/handlers/window.py:23-48` `_conv_module`、`registry/handlers/window.py:54-83` `_conv_fn`、`registry/handlers/window.py:86-139` pool、`registry/handlers/window.py:142-174` pad | |
+| window op | `registry/handlers/window.py:15-20` `window_spec`、`registry/handlers/window.py:23-48` `_conv_module`、`registry/handlers/window.py:54-83` `_conv_fn`、`registry/handlers/window.py:86-139` pool、`registry/handlers/window.py:158-190` pad | |
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`、`_convt_module`、`_convt_fn` | 拒絕 `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
-| RNN | `registry/handlers/recurrent.py:13-38` `_rnn_module` | `extra["outputs"]`、`h0` |
+| RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`、`h0` |
 | 索引 / shape 整數 | `registry/handlers/shape.py:17-101` `_getitem`、`registry/handlers/shape.py:104-114` `_getattr`、`registry/handlers/shape.py:117-126` `_size`、`registry/handlers/shape.py:129-134` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
-| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-49` `_dim_op`、`registry/handlers/pointwise.py:52-59` `_linear`、`registry/handlers/pointwise.py:62-83` `_matmul`、`registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
+| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:55-62` `_linear`、`registry/handlers/pointwise.py:65-86` `_matmul`、`registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
 | 表 | `registry/handlers/names.py` 清單；各 op 模組的 `install(reg)` | |
 | registry 物件 | `registry/tables.py:42-128` `Registry`、priority band `:23-26` | |
-| 擴充 API | `registry/core.py:75-117` `register_pointwise`、`register_handler`、`handler_for`、`scoped` | |
+| 擴充 API | `registry/core.py:76-118` `register_pointwise`、`register_handler`、`handler_for`、`scoped` | |
 | 分派 | `registry/core.py:120-158` `_lookup_module`、`extract` | |
 | recipe | `registry/recipes/emit.py` `EmitCtx`、`registry/recipes/builtin.py` 九個內建 | §2.11 |
 
@@ -256,8 +256,8 @@ def _conv_module(nd: int):
 
 * `_conv_fn(nd)`（`registry/handlers/window.py:54-83`）：`F.conv1d` / `F.conv2d`。用 `bind_args` 讀引數；kernel 大小要從權重的 shape 讀（`wshape[2 + ki]`，權重 shape 是 `(C_out, C_in, kH, kW)`），所以權重必須是 graph 裡的 node（`get_attr`），否則讀不到 shape。
 * `_pool_params`（`registry/handlers/window.py:86-95`）：pool 的 `stride=None` 表示等於 kernel。`ceil_mode=True` 被拒絕：最後一個不完整的視窗要不要輸出取決於總長度，串流時還不知道。`AvgPool(count_include_pad=False)` 且時間方向有 padding 也被拒絕：邊緣視窗的除數會隨位置不同。
-* `_pool_module` / `_pool_fn`（`registry/handlers/window.py:98-139`）：max pooling 的 `pad_value` 是 `-inf`（`registry/handlers/window.py:111`、`registry/handlers/window.py:111`）。第 6 章的 FIFO 用 `pad_value` 填開頭的 `pl` 幀；max 要忽略這些幀，所以要填 max 的單位元素 `-inf`，不能填 0。
-* `_pad_spec`（`registry/handlers/window.py:142-156`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（`registry/handlers/window.py:144-147`；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
+* `_pool_module` / `_pool_fn`（`registry/handlers/window.py:114-155`）：max pooling 的 `pad_value` 是 `-inf`（`registry/handlers/window.py:111`、`registry/handlers/window.py:111`）。第 6 章的 FIFO 用 `pad_value` 填開頭的 `pl` 幀；max 要忽略這些幀，所以要填 max 的單位元素 `-inf`，不能填 0。
+* `_pad_spec`（`registry/handlers/window.py:158-172`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（`registry/handlers/window.py:160-163`；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
 
 ### 2.6 Transposed conv 與 upsample
 
@@ -268,7 +268,7 @@ def _conv_module(nd: int):
 ### 2.7 RNN
 
 ```python
-# streamization/registry/handlers/recurrent.py:13-38
+# streamization/registry/handlers/recurrent.py:14-39
 def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
@@ -297,10 +297,10 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     return spec
 ```
 
-* 第 18-19 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
-* 第 20-23 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
-* 第 24-31 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
-* 第 35-37 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
+* 第 19-20 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
+* 第 21-24 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
+* 第 25-32 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
+* 第 36-38 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
 
 tuple 本身不能直接給其他 op 使用（`in_time`，`registry/handlers/context.py:46-47`）。`y, h = gru(x)` 會被 trace 成兩個 `getitem` node，由 `_getitem` 的第一個分支處理（§2.8）：`y` 變成 `LAYOUT`，`h` 變成帶 `final_state` 的 `CONST`，而第 8 章 §1.4 的規則只允許 graph 的 `output` 使用它。
 
@@ -339,7 +339,7 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:402-406`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:51-55`、`registry/handlers/shape.py:84-85`）。
+時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:410-414`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:51-55`、`registry/handlers/shape.py:84-85`）。
 
 `_getattr`（`registry/handlers/shape.py:104-114`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:117-126`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:148-150`）也帶 `dyn_time`，因為元素個數含有時間長度。
 
@@ -348,8 +348,9 @@ raise ctx.err("slicing the time axis with both start and stop is not supported")
 ### 2.9 帶 `dim` 的 op
 
 ```python
-# streamization/registry/handlers/pointwise.py:25-49
-def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False):
+# streamization/registry/handlers/pointwise.py:25-52
+def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False, default_dim=None):
+    """`default_dim` is the op's own default when the argument is omitted (ATen `glu` / `cat`)."""
     def h(ctx: NodeCtx) -> TemporalSpec:
         if is_cat:
             tensors = list(ctx.node.args[0]) if len(ctx.node.args) > 0 else list(ctx.node.kwargs["tensors"])
@@ -361,7 +362,9 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
             return const_spec(ctx)
         a, t = ta[0]
         rank = tensor_rank(ctx.in_shape(a))
-        d = ctx.arg(dim_pos, dim_name, None)
+        d = ctx.arg(dim_pos, dim_name, default_dim)
+        if isinstance(d, (tuple, list)) and len(d) == 0:
+            d = None                    # an empty dim list reduces over every dim
         if d is None:
             if allow_none:
                 return elementwise_spec(ctx, tensors, check_align=is_cat)
@@ -378,17 +381,17 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 `_dim_op` 是 reduction、softmax、`cumsum`、`flip`、`cat`、`stack` 共用的工廠。`dim_pos` 是 `dim` 在位置引數中的索引：`x.sum(1)` 與 `torch.sum(x, 1)` 的 node 引數都是 `(x, 1)`，所以是 1；`torch.roll(x, 3, 1)` 是 2。清單 `_REDUCE_FNS` / `_REDUCE_METHODS`（`registry/handlers/names.py:48-59`）記錄每個 op 的 `dim_pos`。
 
-* 沒給 `dim`（`x.mean()`）→ 對 reduction 來說是所有維，包括時間，拒絕。（`allow_none` 目前沒有呼叫者傳 `True`。）
+* 沒給 `dim`（`x.mean()`），或是空的 dim list（`torch.amax(x, dim=())`，torch.export 的 graph 就是這樣寫「所有維」）→ 對 reduction 來說是所有維，包括時間，拒絕。（`allow_none` 目前沒有呼叫者傳 `True`。）`default_dim` 給那些省略 `dim` 時有自己預設值的 op — ATen 的 `glu`（`-1`）與 `cat`（`0`）。
 * 任一個 dim 正規化後等於時間維 → 「operates along the time axis」。
 * 否則交給 `elementwise_spec`。`cat` / `stack` 的多個輸入要沿時間逐幀配對，所以做對齊檢查（`check_align=is_cat`）；reduction 不做，因為拿掉一維之後時間軸離最後一維的距離可能改變：`(B, C, T, F)` 做 `x.mean(3)` 得到 `(B, C, T)`，時間軸的 `r − t` 從 2 變成 1（§3.6）。
 
 其他有維度限制的 handler：
 
-* `_linear`（`registry/handlers/pointwise.py:52-59`）：`Linear` 作用在最後一維，所以時間在最後一維時拒絕 — 那等於把所有幀混成一個向量。
-* `_matmul`（`registry/handlers/pointwise.py:62-83`）：兩個運算元都帶時間時，時間必須是兩者的 batch 維（不能是矩陣的兩維之一）而且對齊；只有一個帶時間時，時間不能是被加總的那一維（`x` 的最後一維、`y` 的倒數第二維）。
-* `_batchnorm`（`registry/handlers/pointwise.py:86-89`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
-* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:92-112`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
-* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:115-133`）：`dim` 是時間就拒絕。
+* `_linear`（`registry/handlers/pointwise.py:55-62`）：`Linear` 作用在最後一維，所以時間在最後一維時拒絕 — 那等於把所有幀混成一個向量。
+* `_matmul`（`registry/handlers/pointwise.py:65-86`）：兩個運算元都帶時間時，時間必須是兩者的 batch 維（不能是矩陣的兩維之一）而且對齊；只有一個帶時間時，時間不能是被加總的那一維（`x` 的最後一維、`y` 的倒數第二維）。
+* `_batchnorm`（`registry/handlers/pointwise.py:89-92`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
+* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:107-127`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
+* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:130-148`）：`dim` 是時間就拒絕。
 
 ### 2.10 表、分派與擴充
 
@@ -442,7 +445,7 @@ band 之所以重要，是因為兩種表的慣例相反 —— dict 是「後�
 同一個 band 內，較晚的 module 註冊會贏 —— 這正是「重新註冊一個修正過的 handler 會覆蓋前一個」的依據。`reg.module` 對型別與 band 都相同的項目是**取代**而不是遮蔽，所以註冊兩次不會再留下兩筆。
 
 ```python
-# streamization/registry/core.py:75-84
+# streamization/registry/core.py:76-85
 def register_pointwise(target, *, priority: int = P_USER):
     """Declare a function / method name / module type pointwise along time.
 
@@ -455,9 +458,9 @@ def register_pointwise(target, *, priority: int = P_USER):
     return target
 ```
 
-`_register`（`registry/core.py:55-67`）依 target 的型別歸檔：字串 → method，`nn.Module` 子類**或它們的 tuple** → module，其餘 → function。`register_handler(target, handler)`（`registry/handlers/context.py:70-72`）與它的 decorator 形式 `handler_for(target)`（`registry/handlers/context.py:75-84`）用同樣的方式註冊你自己寫的 handler；第 18 章的「新增一個 op」就是用它們。
+`_register`（`registry/core.py:56-68`）依 target 的型別歸檔：字串 → method，`nn.Module` 子類**或它們的 tuple** → module，其餘 → function。`register_handler(target, handler)`（`registry/handlers/context.py:70-72`）與它的 decorator 形式 `handler_for(target)`（`registry/handlers/context.py:75-84`）用同樣的方式註冊你自己寫的 handler；第 18 章的「新增一個 op」就是用它們。
 
-以上都會改動整個 process 共用的 registry，因此會影響之後每一次 `streamize`。`scoped()`（`registry/core.py:104-117`）會把區塊內的所有註冊還原，區塊裡拋例外也一樣：
+以上都會改動整個 process 共用的 registry，因此會影響之後每一次 `streamize`。`scoped()`（`registry/core.py:105-118`）會把區塊內的所有註冊還原，區塊裡拋例外也一樣：
 
 ```python
 with scoped():
@@ -844,7 +847,7 @@ print(len(registry.REGISTRY.modules))
 UnsupportedOpError node 'w': unknown module type Weird; use register_pointwise() if it is pointwise along time
 Weird elementwise_spec priority 10
 pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
-49
+51
 ```
 
 `register_pointwise(Weird)` 把 `(Weird, elementwise_spec)` 歸檔在最上層的 `P_USER` band，之後 `w` 就被當成 pointwise。`scoped()` 在離開時把 registry 還原成 import 時的狀態，所以不會影響 session 的其餘部分 —— 少了它，這次註冊會持續整個 process。
@@ -884,7 +887,7 @@ AxisTrackingError: node 'body_0': fails when the example input is run (RuntimeEr
 
 <details><summary>參考解答</summary>
 
-`e = rank − 1 − t = 4 − 1 − 1 = 2`，而 `2e + 1 = 5` 不小於 `len(pad) = 4`，所以時間方向完全沒有 pad：`pl = pr = 0`（`registry/handlers/window.py:145-147`）。這個 pad 只動到第 3 維（`(1, 2)`）和第 2 維（`(3, 4)`）。
+`e = rank − 1 − t = 4 − 1 − 1 = 2`，而 `2e + 1 = 5` 不小於 `len(pad) = 4`，所以時間方向完全沒有 pad：`pl = pr = 0`（`registry/handlers/window.py:161-163`）。這個 pad 只動到第 3 維（`(1, 2)`）和第 2 維（`(3, 4)`）。
 
 ```python
 show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1))
@@ -901,7 +904,7 @@ window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 
 <details><summary>參考解答</summary>
 
-`"cumsum"` 在 `_REDUCE_METHODS` 裡、dim 位置是 1（`registry/handlers/names.py:56`），所以 handler 是 `_dim_op(1)`。`norm_dim(1, 3) = 1 ≠ t = 2` → 交給 `elementwise_spec` → `POINTWISE`（一個帶時間的輸入）。`dim=-1` 時 `norm_dim(-1, 3) = 2 == t` → 「operates along the time axis (not streamable)」（`registry/handlers/pointwise.py:46-47`）。
+`"cumsum"` 在 `_REDUCE_METHODS` 裡、dim 位置是 1（`registry/handlers/names.py:56`），所以 handler 是 `_dim_op(1)`。`norm_dim(1, 3) = 1 ≠ t = 2` → 交給 `elementwise_spec` → `POINTWISE`（一個帶時間的輸入）。`dim=-1` 時 `norm_dim(-1, 3) = 2 == t` → 「operates along the time axis (not streamable)」（`registry/handlers/pointwise.py:49-50`）。
 
 ```python
 show(last(lambda x: x.cumsum(dim=1), x))

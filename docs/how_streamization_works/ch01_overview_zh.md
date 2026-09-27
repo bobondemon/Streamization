@@ -111,7 +111,7 @@ StreamizeResult（streamize() 回傳）
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 進入點 | `streamization/__init__.py:15` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
+| 進入點 | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
 | 呼叫各階段 | `__init__.py:27-30` | `classify_graph` → `analyze` → `build_graphs` |
 | 組裝結果 | `__init__.py:35-41` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`、`runner()` |
@@ -215,21 +215,21 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 
 <details><summary>參考解答</summary>
 
-`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:338-343`。）
+`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:344-349`。）
 </details>
 
 **E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。先預測每次呼叫吐幾幀，再驗證。
 
 <details><summary>參考解答</summary>
 
-lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的（測試套件刻意會餵空 chunk，`tests/conftest.py:39-46`）。
+lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累積 6 幀後：`6 - 2 = 4`；累積 12 幀後：`12 - 2 - 4 = 6`；`flush()` 吐最後 2 幀。實際印出 `[0, 0, 4, 6]` 且 `allclose == True`。空 chunk 是合法的（測試套件刻意會餵空 chunk，`tests/conftest.py:42-49`）。
 </details>
 
 **E3.** 把 `examples/crnn.py` 的 `MaxPool1d(2)` 改成 `MaxPool1d(3)`（改在暫存副本上）再跑一次。`min hop` 變成多少？為什麼？
 
 <details><summary>參考解答</summary>
 
-`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的 `lcm`（`analysis.py:305-310`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
+`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的 `lcm`（`analysis.py:311-316`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
 </details>
 
 **E4.** 跑完整測試套件與 receptive-field 範例：

@@ -29,7 +29,7 @@ y_tail = runner.flush()         # end of stream: injects every layer's right pad
 to 3.10 (uv downloads it if the machine does not have it).
 
 ```bash
-uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile
+uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile + torchao
 uv pip install --python .venv/bin/python --no-deps denoiser   # optional: pre-trained Demucs dns48 (weights downloaded on first use)
 ```
 
@@ -167,6 +167,43 @@ The length probes check your handler: get `pl` wrong and `classify_graph` report
 count it expected rather than producing a silently wrong stream. `register_pointwise` is the
 one-liner for the common case, and also works as a class decorator.
 
+## torch.export and PT2E quantization
+
+`streamize()` also takes a `torch.export` graph -- an `ExportedProgram`, `ep.module()`, or what PT2E
+quantization makes of it -- and verifies the stream against the **quantized** offline model:
+
+```python
+from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
+from streamization import export_for_streaming, streamize
+
+gm = export_for_streaming(model.eval(), x, time_dim=-1)   # torch.export with a dynamic time (and batch) axis
+prepared = prepare_pt2e(gm, quantizer)
+for utt in calibration_set:                               # or calibrate on a stream -- see below
+    prepared(utt)
+quantized = convert_pt2e(prepared)
+result = streamize(quantized, x)                          # q/dq ops are pointwise; conv FIFOs, RNN states as usual
+```
+
+* Every op family of the table above has its ATen form (`aten.conv1d.default`, `aten.slice.Tensor`,
+  `aten.lstm.input`, ...); all 74 non-error zoo models stream after export (one xfail: torch.export itself bakes the
+  length into a reshape after `nn.GRU`), and all 71 of those, quantized, match the quantized offline model to
+  float32 rounding -- most of them exactly (`tests/test_export.py`, `tests/test_pt2e.py`).
+* The export scaffolding -- the runtime shape guard, `aten._assert_*`, the pytree codegen, dead nodes -- is
+  stripped; the exported module itself is not modified.
+* Static quantization is pointwise along time: after `convert_pt2e` every scale / zero point is a constant.
+  Per-channel is fine unless the channel axis is time. Dynamic per-tensor quantization (`choose_qparams`) is
+  rejected -- its scale comes from the whole sequence; per-token dynamic quantization streams when time is not the
+  last dim.
+* The *prepared* graph can be streamized too, so a model can be **calibrated on a stream**: a min/max observer is
+  chunk-invariant and ends with the offline qparams. Moving-average and histogram observers, and a FakeQuantize
+  whose observer is still enabled, depend on the chunking and are rejected. `streamize()` restores every buffer
+  after its own shape probes, so it never calibrates the observers itself.
+* torch.export specialises size-1 axes: give an example batch of at least 2 to keep the batch axis dynamic.
+
+`examples/pt2e_crnn.py` runs the whole chain on the CRNN of `examples/crnn.py` (needs the `pt2e` extra:
+`uv pip install --python .venv/bin/python -e ".[pt2e]"`). The ATen / quantization handlers are in
+`streamization/registry/handlers/aten.py` and `quant.py`; `docs/pt2e.md` has the details.
+
 ## Streamizing your own backbone
 
 `streamize()` works on any `nn.Module` / `GraphModule`; the model zoo is only the regression corpus. Real models
@@ -260,6 +297,8 @@ ported yet.
 * "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 (different chunk lengths may pick different kernels).
 * Shapes vary during warm-up; after warm-up and at a multiple of `min_hop` they are constant.
 * One time-bearing tensor input; the batch size of `init_state` defaults to the example's.
+* Exported graphs: only the pre-dispatch form (`ep.module()`, what PT2E uses), not `run_decompositions()`;
+  the time axis must be exported dynamic.
 * Interval receptive-field bounds are tight along integer-stride paths and a superset across fractional rates.
 
 ## Roadmap / TODO
@@ -271,7 +310,13 @@ ported yet.
 * Block-wise / causal attention with a KV cache (currently rejected).
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
 * Exact (non-interval) receptive-field sets across fractional-rate paths.
-* **torchao quantization**: accept graphs carrying [torchao](https://github.com/pytorch/ao) quantization nodes
-  (`quantize_()`-converted linear / conv modules, quantize–dequantize ops, `AffineQuantizedTensor` weights) —
-  classify the (de)quantize ops as pointwise along time, let the streaming wrappers (`StreamConv`, ...) reuse the
-  quantized weights instead of `m.weight`, and verify the stream against the *quantized* offline model.
+* ~~**PT2E quantization**~~ (done, see above). Still open around it:
+  * **integer state**: FIFOs and delay lines hold the dequantized float frames. Buffering the int8 tensor in
+    front of a `dequantize` instead would cut the keeping buffer to a quarter.
+  * **windowed statistics**: an observer or a dynamic-quantization scale computed over a bounded window of `W`
+    frames is a window op in its own right -- sliding: `WINDOW(k=W, s=1)`, block-wise: `WINDOW(k=W, s=W)` -- so its
+    receptive field, lookahead and state follow from the existing formulas. A running statistic (moving-average
+    observer) is causal recurrent state, like an RNN (`a = -inf`). Both are rejected today.
+  * **eager torchao quantization**: `quantize_()`-converted modules carrying `AffineQuantizedTensor` weights
+    (not a PT2E graph) -- the streaming wrappers (`StreamConv`, ...) would have to reuse the quantized weight.
+  * graphs after `run_decompositions()` (core ATen: `aten.convolution`, `_native_batch_norm_legit_no_training`).

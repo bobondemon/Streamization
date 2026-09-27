@@ -57,7 +57,7 @@
 | 各 Kind 的長度規則 | `axis.py:210-222` `_expected_out_len` | |
 | 一致性檢查 | `axis.py:225-255` `_check` | 三個丟出點（228、235、255） |
 | 動態長度規則 | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`、`_DYN_OK_FUNCTIONS` |
-| 最終 state 規則 | `axis.py:285-288` | |
+| 最終 state 規則 | `axis.py:293-296` | |
 | 主迴圈 | `axis.py:267-303` `classify_graph` | 先引數規則，再 handler，再延後錯誤，再 `_check` |
 
 ### 2.1 `_Prop`：會怪對 node 的 `ShapeProp`
@@ -161,7 +161,7 @@ for run in ("base", "longer"):
 `classify_graph` 依拓撲順序處理每個 node。對每個 node 先檢查兩條引數規則（`registry/handlers/window.py:76-89`，§1.4）：標記 `dyn_time` 的輸入只能流入 `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`、`torch.reshape`、產生整數的算術、或 `output`；標記 `final_state` 的輸入只能流入 `output` 或 tuple 的 `getitem`。然後呼叫 handler：
 
 ```python
-# streamization/axis.py:289-298
+# streamization/axis.py:297-306
 try:
     spec = registry.extract(ctx)
 except AxisTrackingError:

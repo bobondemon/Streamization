@@ -83,7 +83,7 @@
 |---|---|---|
 | `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:284-318` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hold state | 已經算出、但仍可能被 offline 的右側裁切移除的幀，forward 路徑先扣住：transposed conv 為 `min(N2, h)` 幀，`CROP_TAIL` 為 `min(N_in, c)`。由 `flush` 釋放。`analysis.py:237-239, 246-249`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
-| hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:311-315`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
+| hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:317-321`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
 
 ### K
 
@@ -105,7 +105,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| min hop（minimal hop，最小 hop） | 所有 node 的 `S` 分子取 `lcm`：能讓每個 node 每次呼叫都吐出整數幀（`hop / S`）的最小 hop。`analysis.py:305-310`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
+| min hop（minimal hop，最小 hop） | 所有 node 的 `S` 分子取 `lcm`：能讓每個 node 每次呼叫都吐出整數幀（`hop / S`）的最小 hop。`analysis.py:311-316`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
 | model zoo（模型庫） | `model_zoo/`：93 個註冊模型（conv、pool、layout、residual、RNN、up-sampling、語音網路、影像 backbone、pre-trained Demucs、20 個預期失敗的模型），測試套件用多組 hop 與隨機切塊串流它們。 | [ch15 §1.1](ch15_model_zoo_and_tests_zh.md) |
 
 ### N
@@ -130,7 +130,7 @@
 |---|---|---|
 | rate（幀率） | `1/S`：node 每個網路輸入幀吐出的幀數（`1, 1/2, 3/2, …`）；報表的 `rate` 欄。`temporal.py:135-137`。 | [ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | receptive field（感受野，`rf`） | 一個輸出幀可能依賴的網路輸入幀數：`rf = b − a + 1`（Distill 的 `r_0`，式 2）；RNN 之後為 `inf`。這是 *理論* 感受野，串流緩衝必須完整涵蓋它。`temporal.py:139-145`。 | [ch03 §1.1](ch03_receptive_field_single_path_zh.md) |
-| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry/core.py:75-89`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
+| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry/core.py:76-90`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
 
 ### S
 
@@ -151,7 +151,7 @@
 | `tau` / `D` / `h`（transposed conv） | `tau = max(k_eff − s, 0)` 重疊尾巴；`D = p + max(0, s − k_eff)` 串流結尾被移除的幀數；`h = max(0, D − tau − op)` forward 路徑必須扣住的幀數。`analysis.py:101-105` `_convt_consts`。 | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md)、[ch11 §1.4](ch11_analysis_counts_and_states_zh.md) |
 | `TemporalSpec` | handler 對一個 node 沿時間行為的描述：`kind`、`time_dim` / `out_time_dim`、`k_eff`、`s`、`pl`、`pr`、`pad_value`、`f`、`p`、`op`、`crop`、`kernel_index`、`batch_first`、`recipe_args`、`extra`，以及 `k_fwd` 屬性。`temporal.py:27-51`。 | [ch07 §2.2](ch07_pipeline_and_data_structures_zh.md)、[ch09 §1.1](ch09_registry_op_handlers_zh.md) |
 | time axis（時間軸，`time_dim`） | 序列被切塊的那個維度。輸入由使用者指定（預設 `time_dim=-1`），其他 node 則以「唯一隨 `L` 改變大小的維度」找出；`LAYOUT` op 可能移動它（`out_time_dim`）。`axis.py:88-98`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §2.2](ch07_pipeline_and_data_structures_zh.md) |
-| `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:329-330`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
+| `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:335-336`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 
 ### U
 

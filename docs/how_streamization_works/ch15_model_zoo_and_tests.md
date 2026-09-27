@@ -321,7 +321,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). Now replay the other two: the sync surplus of `c(x) + x` (`test_analysis.py:49`), and the hops and one random chunking the oracle uses for `L = 70, H = 2` (`conftest.py:37`, `:39-46`):
+Read the first block against ch06: the first output frame needs input up to `b = 4`, i.e. 5 frames, so `N(5) = 1`; then one more frame every `S = 2` inputs. The second block is ch03's interval `[2j − 4, 2j + 4]` clipped to the sequence — and autograd agrees frame for frame (this model is in the `tight` set). Now replay the other two: the sync surplus of `c(x) + x` (`test_analysis.py:49`), and the hops and one random chunking the oracle uses for `L = 70, H = 2` (`conftest.py:40`, `:39-46`):
 
 ```python
 class Res(nn.Module):
@@ -406,7 +406,7 @@ Sanity-check the numbers with ch10/ch11 before trusting them: the pool has `k = 
 
 <details><summary>Answer</summary>
 
-`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:36-37`), so `resnet_v1_200` is streamed at hop 32, at hop 64, and once with random chunk sizes in `[0, 3·32 + 2]`.
+`hops` is only set for slow models (image backbones, Demucs), where each extra run costs seconds; one random chunking still covers empty chunks and non-multiples. With `hops=[32, 64]` the fixed set `{1, H, 2H, H+1, L//3, L}` is skipped entirely (`conftest.py:39-40`), so `resnet_v1_200` is streamed at hop 32, at hop 64, and once with random chunk sizes in `[0, 3·32 + 2]`.
 </details>
 
 **E2.** In `test_convtranspose.py:10-11` the grid filter is `op < s and op < d·(k−1)+1 or op == 0`. Which PyTorch rule does it encode, and why does the test still wrap the offline call in `try / except RuntimeError`?

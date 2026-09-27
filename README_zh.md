@@ -26,7 +26,7 @@ y_tail = runner.flush()         # 串流結尾：注入每一層的 right paddin
 `uv.lock` 鎖定所有相依套件，環境可重現；`.python-version` 把直譯器固定在 3.10（機器上沒有的話 uv 會自動下載）。
 
 ```bash
-uv sync --all-extras                                          # 依 uv.lock 建立 .venv：streamization + torch + numpy + pytest + soundfile
+uv sync --all-extras                                          # 依 uv.lock 建立 .venv：streamization + torch + numpy + pytest + soundfile + torchao
 uv pip install --python .venv/bin/python --no-deps denoiser   # 選用：pre-trained 的 Demucs dns48（權重第一次使用時下載）
 ```
 
@@ -124,6 +124,30 @@ def causal_avg_emit(ec: EmitCtx):
 長度探測會幫你檢查 handler：`pl` 寫錯時 `classify_graph` 會報出它預期的幀數，而不是安靜地
 產生錯誤的串流結果。`register_pointwise` 是最常見情況的一行寫法，也可以當 class decorator。
 
+## torch.export 與 PT2E 量化
+
+`streamize()` 也接受 `torch.export` 產生的 graph — `ExportedProgram`、`ep.module()`，或 PT2E 量化之後的結果 — 並以 **量化後的** offline 模型作為串流結果的驗證基準：
+
+```python
+from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
+from streamization import export_for_streaming, streamize
+
+gm = export_for_streaming(model.eval(), x, time_dim=-1)   # 以動態的時間（與 batch）軸做 torch.export
+prepared = prepare_pt2e(gm, quantizer)
+for utt in calibration_set:                               # 也可以串流校正 — 見下
+    prepared(utt)
+quantized = convert_pt2e(prepared)
+result = streamize(quantized, x)                          # q/dq op 是 pointwise；conv FIFO、RNN state 照常
+```
+
+* 上面表格裡每一類 op 都有對應的 ATen 形式（`aten.conv1d.default`、`aten.slice.Tensor`、`aten.lstm.input`…）；74 個非報錯的 zoo 模型 export 後都能串流（一個 xfail：torch.export 自己把長度寫死在 `nn.GRU` 之後的 reshape 裡），其中 71 個量化後與量化的 offline 模型在 float32 捨入誤差內一致，大多數完全相同（`tests/test_export.py`、`tests/test_pt2e.py`）。
+* export 的鷹架 — 執行期的 shape guard、`aten._assert_*`、pytree codegen、dead node — 會被移除；不會修改 export 出來的模組本身。
+* 靜態量化沿時間是 pointwise：`convert_pt2e` 之後每個 scale / zero point 都是常數。per-channel 只要 channel 軸不是時間軸就沒問題。動態 per-tensor 量化（`choose_qparams`）會被拒絕 — 它的 scale 來自整條序列；per-token 動態量化在時間軸不是最後一維時可以串流。
+* *prepared* graph 也能串流化，所以可以 **用串流做校正**：min/max observer 與切塊方式無關，最後得到的 qparams 與 offline 相同。moving-average 與 histogram observer，以及 observer 仍啟用的 FakeQuantize，都與切塊方式有關，會被拒絕。`streamize()` 在自己的 shape probe 之後會還原所有 buffer，所以它自己不會去校正 observer。
+* torch.export 會把大小為 1 的軸 specialize：要讓 batch 軸保持動態，範例的 batch 至少給 2。
+
+`examples/pt2e_crnn.py` 以 `examples/crnn.py` 的 CRNN 跑完整個流程（需要 `pt2e` extra：`uv pip install --python .venv/bin/python -e ".[pt2e]"`）。ATen / 量化的 handler 在 `streamization/registry/handlers/aten.py` 與 `quant.py`；細節見 `docs/pt2e.md`。
+
 ## 串流化你自己的 backbone
 
 `streamize()` 可以用在任何 `nn.Module` / `GraphModule` 上；model zoo 只是回歸測試的語料庫。真實模型通常需要先包一層薄薄的 **adapter**，因為它們的 `forward` 常把可串流的核心包在整句層級的 glue 裡：
@@ -189,6 +213,7 @@ def causal_avg_emit(ec: EmitCtx):
 * 「精確」指的是 fp32 下的 `torch.allclose(rtol=1e-5, atol=1e-6)`（不同 chunk 長度可能走到不同的 kernel）。
 * warm-up 期間 shape 會變；warm-up 之後且 hop 是 `min_hop` 的倍數時 shape 固定。
 * 只支援一個帶時間軸的 tensor 輸入；`init_state` 的 batch 大小預設為範例輸入的。
+* export 出來的 graph：只支援 pre-dispatch 形式（`ep.module()`，也就是 PT2E 用的），不支援 `run_decompositions()`；時間軸必須以動態方式 export。
 * receptive-field 的區間界限在整數 stride 的路徑上是緊的，跨分數 rate 時是超集合。
 
 ## Roadmap / TODO
@@ -198,4 +223,8 @@ def causal_avg_emit(ec: EmitCtx):
 * 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
 * 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
 * 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
-* **torchao 量化**：接受帶有 [torchao](https://github.com/pytorch/ao) quantization node 的 graph（經 `quantize_()` 轉換的 linear / conv 模組、quantize–dequantize op、`AffineQuantizedTensor` 權重）— 把 (de)quantize op 歸類為沿時間 pointwise，讓串流 wrapper（`StreamConv` 等）直接重用量化後的權重而不是 `m.weight`，並以 *量化後的* offline 模型作為串流結果的驗證基準。
+* ~~**PT2E 量化**~~（已完成，見上）。相關的待辦：
+  * **整數 state**：FIFO 與 delay line 存的是 dequantize 之後的 float 幀。改成緩衝 `dequantize` 之前的 int8 tensor，keeping buffer 可以降到四分之一。
+  * **window 統計量**：在 `W` 幀的有限 window 上計算的 observer 或動態量化 scale，本身就是一個 window op — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以 receptive field、lookahead 與 state 都能由現有公式得出。running 統計量（moving-average observer）則是因果的遞迴 state，和 RNN 一樣（`a = -inf`）。兩者目前都會被拒絕。
+  * **eager 的 torchao 量化**：經 `quantize_()` 轉換、帶 `AffineQuantizedTensor` 權重的模組（不是 PT2E graph）— 串流 wrapper（`StreamConv` 等）得改成重用量化後的權重。
+  * `run_decompositions()` 之後的 graph（core ATen：`aten.convolution`、`_native_batch_norm_legit_no_training`）。

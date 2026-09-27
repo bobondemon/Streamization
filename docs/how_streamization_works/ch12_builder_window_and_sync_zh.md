@@ -204,7 +204,7 @@ def _emit(self, n: Node) -> None:
 
 （`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面兩個特例：
 
-* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:421-425`）放進 `root`，再複製 node。
+* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:429-433`）放進 `root`，再複製 node。
 * 對 tuple 做 `getitem`：RNN 的 emitter 會在 `env` 裡存一個 *新 node 的 tuple*，之後的 `y[0]` 在建圖時直接取出對應的 node，不產生新 node。第 13 章會用到，本章可以忽略。
 
 ### 1.4 長度算術：值為整數的 node 與常數摺疊
@@ -537,7 +537,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
 `conv_module` 這個 recipe 正是這樣做的：
 
 ```python
-# streamization/registry/recipes/builtin.py:27-31
+# streamization/registry/recipes/builtin.py:26-30
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -615,7 +615,7 @@ def emit_sync(self, n: Node, info: NodeInfo):
 最後，`build_graphs` 把上面的一切組起來：
 
 ```python
-# streamization/builder.py:428-439
+# streamization/builder.py:436-447
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -647,7 +647,7 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | window 的 FIFO 子圖 | `builder.py:246-266` `emit_window`、`builder.py:276-281` `_time_src` | §1.6 |
 | 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:268-271` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:107-114` `new_module` | §1.7 |
 | 分支對齊 | `builder.py:220-243` `emit_sync` | §1.8 |
-| 兩張 graph、共用 root | `builder.py:428-439` `build_graphs` | §1.9 |
+| 兩張 graph、共用 root | `builder.py:436-447` `build_graphs` | §1.9 |
 
 ## 3. 手算範例
 

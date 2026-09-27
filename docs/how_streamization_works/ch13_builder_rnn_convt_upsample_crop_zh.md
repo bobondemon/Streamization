@@ -19,7 +19,7 @@
 
 ### 1.2 `emit_rnn`：空 chunk 的 gate
 
-`emit_rnn`（`builder.py:284-318`）：
+`emit_rnn`（`builder.py:284-326`）：
 
 ```
 nfr  = size(x, t)
@@ -36,11 +36,11 @@ RNN 是這四個 emitter 裡**唯一沒有 recipe 的**（第 9 章 §2.11）。
 
 遇到空 chunk 時，GRU 跑在一個零幀上、產生某個 `h1 ≠ h_in`；gate 是 `False`，所以 `(h1 − h_in)·False = 0`，state 原封不動回傳。`tests/test_rnn.py:35-56` 驗證的正是這件事：四次 1 幀的呼叫進 `k = 5` 的 valid conv，GRU 什麼都收不到，hidden state 保持全零（`wrappers.py:43`）。用算術而不是 `torch.where` 來寫這個選擇，讓它維持是純 elementwise op 配一個 Python bool，可以 trace、在任何裝置上跑，也不需要 mask tensor。
 
-`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple 值的 `getitem` 解掉（`wrappers.py:31-32`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`builder.py:309-314`）。
+`env[n]` 是一個 **tuple** `(y_out, h')`。原始 graph 透過 `getitem` node 讀 RNN（`y, _ = self.gru(...)`）；`_emit` 在建圖時就把對 tuple 值的 `getitem` 解掉（`builder.py:150-152`）而不發出 node，所以那些原始 `getitem` 在 streaming graph 中消失。LSTM 的 `h_in` 是兩個 state placeholder 的 pair，`h1` 用兩個 builder 發出的 `getitem` 拆開，`select` 各套一次（`builder.py:309-314`）。
 
 ### 1.3 `emit_convt`：帶 tail、drop、hold 的 overlap-add
 
-`emit_convt`（`builder.py:321-374`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
+`emit_convt`（`builder.py:329-382`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
 
 ```
 x1   = pad_to_≥1(x)
@@ -66,40 +66,40 @@ out  = AddBias(y)                                 # bias 在這裡加、只加�
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample`（`builder.py:377-386`）：`x1 = pad_to_≥1(x)`，交給 UPSAMPLE 的 recipe，再 `narrow(y, t, 0, nfr·f)`。recipe 有兩個：`upsample_module` 原樣沿用原本的 `nn.Upsample` module，`interpolate_fn` 則把 `x1` 代入原本的 functional 呼叫（第 9 章 §2.11）。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
+`emit_upsample`（`builder.py:385-394`）：`x1 = pad_to_≥1(x)`，交給 UPSAMPLE 的 recipe，再 `narrow(y, t, 0, nfr·f)`。recipe 有兩個：`upsample_module` 原樣沿用原本的 `nn.Upsample` module，`interpolate_fn` 則把 `x1` 代入原本的 functional 呼叫（第 9 章 §2.11）。整數倍的 nearest upsampling 以「輸入幀」為單位是 pointwise 的，所以沒有 state — 只有第 5 章的分數 `S = S_in / f`。
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
-* `emit_crop_head`（`builder.py:389-400`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
-* `emit_crop_tail`（`builder.py:408-418`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
-* `_rest_index`（`builder.py:402-406`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/handlers/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
+* `emit_crop_head`（`builder.py:397-408`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
+* `emit_crop_tail`（`builder.py:416-426`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
+* `_rest_index`（`builder.py:410-414`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/handlers/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:284-318` `emit_rnn` | `gate` 在 `builder.py:301`、`select` 在 `builder.py:303-306`、tuple `env` 在 `:463/:467` |
+| RNN emitter | `streamization/builder.py:284-326` `emit_rnn` | `gate` 在 `builder.py:309`、`select` 在 `builder.py:311-314`、tuple `env` 在 `builder.py:322, 326` |
 | tuple `getitem` 解析 | `wrappers.py:31-32` | 在 `_emit` 裡 |
-| convT emitter | `builder.py:321-374` `emit_convt` | `Lf` 在 `builder.py:332`、overlap-add `builder.py:337-340`、forward/flush `builder.py:341-346`、drop `builder.py:348-354`、hold `builder.py:358-372`、bias `builder.py:373-374` |
+| convT emitter | `builder.py:329-382` `emit_convt` | `Lf` 在 `builder.py:340`、overlap-add `builder.py:345-348`、forward/flush `builder.py:349-354`、drop `builder.py:356-362`、hold `builder.py:366-380`、bias `builder.py:381-382` |
 | 無 bias 的 wrapper | `wrappers.py:79-106` `StreamConvT`、`FnConvT` | 對 padding 與 output_padding 做 `zero_time` |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)`，channel 維是 `-1` |
 | 常數 | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:377-386` `emit_upsample` | `narrow(…, nfr·f)` |
-| crop emitter | `builder.py:389-418` | `emit_crop_head`、`_rest_index`、`emit_crop_tail` |
+| upsample emitter | `builder.py:385-394` `emit_upsample` | `narrow(…, nfr·f)` |
+| crop emitter | `builder.py:397-426` | `emit_crop_head`、`_rest_index`、`emit_crop_tail` |
 | 空 chunk 測試 | `tests/test_rnn.py:35-56` | hidden 不變 |
 | convT state 測試 | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |
 
 `emit_rnn` 全文：
 
 ```python
-# streamization/builder.py:284-318
+# streamization/builder.py:284-326
 def emit_rnn(self, n: Node, info: NodeInfo):
     spec = info.spec
     t = spec.time_dim
     src = self._time_src(n, t)
     x = self.lookup(src)
     rank = len(self.infos[src.name].shape)
-    self.root[n.target] = self.gm.get_submodule(n.target)
+    fn = spec.recipe_args.get("fn")          # an ATen RNN op (torch.export) instead of a module
     nfr = self.size(x, t)
     x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
     lstm = spec.recipe_args["lstm"]
@@ -107,9 +107,17 @@ def emit_rnn(self, n: Node, info: NodeInfo):
         h_in = tuple(self.state_in[st.name] for st in info.states)
     else:
         h_in = self.state_in[info.states[0].name]
-    out = self.g.call_module(n.target, (x1, h_in))
+    if fn is None:
+        self.root[n.target] = self.gm.get_submodule(n.target)
+        out = self.g.call_module(n.target, (x1, h_in))
+    else:
+        rest = map_arg(n.args[2:], self.lookup)
+        out = self.g.call_function(fn, (x1, list(h_in) if lstm else h_in, *rest))
     y = self.g.call_function(operator.getitem, (out, 0))
-    h1 = self.g.call_function(operator.getitem, (out, 1))
+    if fn is not None and lstm:              # flat (out, h, c)
+        h1 = tuple(self.g.call_function(operator.getitem, (out, i)) for i in (1, 2))
+    else:
+        h1 = self.g.call_function(operator.getitem, (out, 1))
     gate = self.gt0(nfr)
 
     def select(new, old):
@@ -119,27 +127,28 @@ def emit_rnn(self, n: Node, info: NodeInfo):
 
     y_out = self.narrow(y, t, 0, nfr)
     if lstm:
-        hs = tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
+        hs = h1 if isinstance(h1, tuple) else tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
         new_h = tuple(select(hs[i], h_in[i]) for i in range(2))
         for st, v in zip(info.states, new_h):
             self.state_out[st.name] = v
-        self.env[n] = (y_out, new_h)
+        self.env[n] = (y_out, *new_h) if fn is not None else (y_out, new_h)
     else:
         new_h = select(h1, h_in)
         self.state_out[info.states[0].name] = new_h
         self.env[n] = (y_out, new_h)
 ```
 
-* 第 290 行：RNN module 以原本的 target 放進新 `root`（和第 12 章 §1.5 的一般 module 一樣，參數共用）。
+* 第 290 行：當 node 是 ATen 的 RNN op（`aten.lstm.input` 等，來自 `torch.export`；見 `docs/pt2e.md`）而不是 `call_module` 時，`fn` 會被設定。
 * 第 291-292 行：`nfr` 與 `pad_to_≥1`（§1.1）。
-* 第 294-300 行：state 當作 RNN 的第二個引數傳進去 — GRU 是一個 placeholder，LSTM 是 `(h, c)` 兩個 placeholder 的 tuple；再用兩個 `getitem` 拆開 `(y, h1)`。
-* 第 301-306 行：gate 與 `select`（§1.2）。`gt0` 是第 12 章 §1.4 的整數小工具，產生 `size > 0` 這個 node。
-* 第 308-318 行：輸出 narrow 到 `nfr` 幀；新 state 寫進 `state_out`，而 `env[n]` 存成 tuple，給原圖的 `getitem` 取用（§1.2）。
+* 第 294-303 行：state 當作 RNN 的第二個引數傳進去 — GRU 是一個 placeholder，LSTM 是 `(h, c)` 兩個 placeholder 的 tuple。module 以原本的 target 放進新 `root`（第 299 行，和第 12 章 §1.5 的一般 module 一樣，參數共用），以 `call_module` 呼叫；ATen op 則連同其餘引數（weight list 與各個旗標）查表後重新發出（第 302-303 行），LSTM 的 state 以 list 傳入。
+* 第 304-308 行：用 `getitem` 拆開輸出。module 回傳 `(y, h1)`，LSTM 的 `h1 = (h, c)`；ATen 的 LSTM 回傳扁平的 `(y, h, c)`，所以 `h1` 直接就是兩個 node。
+* 第 309-314 行：gate 與 `select`（§1.2）。`gt0` 是第 12 章 §1.4 的整數小工具，產生 `size > 0` 這個 node。
+* 第 316-326 行：輸出 narrow 到 `nfr` 幀；新 state 寫進 `state_out`，而 `env[n]` 存成 tuple，給原圖的 `getitem` 取用（§1.2）— module 是 `(y, (h, c))`，ATen 的 LSTM 是扁平的 `(y, h, c)`，各自對應該 graph 的 `getitem` 所用的索引。
 
 Overlap-add 的核心與 forward / flush 的分岔：
 
 ```python
-# streamization/builder.py:332-346
+# streamization/builder.py:340-354
 Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
 full = self.narrow(full, t, 0, Lf)
 full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -160,7 +169,7 @@ else:
 Drop 計數器：
 
 ```python
-# streamization/builder.py:348-354
+# streamization/builder.py:356-362
 if "drop" in states:
     drop = self.state_in[states["drop"].name]
     Ld = self.size(drop, 0)
@@ -315,7 +324,7 @@ empty chunk: out 0 h unchanged: True
     return (narrow_2, narrow_1, add_1)
 ```
 
-若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、`getitem_3 = getitem_1[1]`（builder 發出，`builder.py:310`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` — 原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
+若是會回傳 state tuple 的 LSTM（`model_zoo/rnn.py:42-52`，`y * 2, (h, c)`），程式碼會多出 `getitem_2 = getitem_1[0]`、`getitem_3 = getitem_1[1]`（builder 發出，`builder.py:318`）、每個 state 各一個 `select`，以及輸出行 `return ((mul_2, (add, add_1)), add, add_1)` — 原始的 `(h, c)` getitem 透過 `env` tuple 解掉，gate 過的 state 同時出現在模型輸出裡與攜帶的 state 裡。
 
 ## 4. 練習
 

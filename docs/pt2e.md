@@ -1,83 +1,114 @@
 # Streamizing an exported / PT2E-quantized graph
 
-Status: **not supported out of the box, but reachable.** The dispatch machinery needs no
-change; what is missing is an ATen handler pack and a pre-processing step. This note records
-what was measured on torch 2.13 so the work can start from facts rather than guesses.
+Status: **supported** for the pre-dispatch graph that `torch.export` returns from
+`ep.module()` -- which is also what `prepare_pt2e` / `convert_pt2e` consume and produce.
+Measured on torch 2.13 + torchao 0.18.
 
-## What already works
+```python
+from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
+from streamization import export_for_streaming, streamize
 
-`torch.export.export(...).module()` keeps weights as `get_attr` and the model's single
-`placeholder`, so it matches what `streamize()` expects. `node.target` becomes a
-`torch._ops.OpOverload`, which is hashable, so the function table takes it as a key
-**unchanged** -- teaching the library an ATen op is `reg.function(aten.conv1d.default, ...)`,
-not a new dispatch mechanism.
-
-`aten.conv1d.default`'s signature is `(input, weight, bias, stride, padding, dilation,
-groups)`, identical to the names `window.conv_fn` binds, so the existing handler is reusable
-as-is apart from the defaults (below).
-
-Measured end to end on `Conv1d -> ReLU`, after the two pre-processing steps:
-
-```
-streamized OK | min_hop 2 | states [('s0_conv1d_fifo', 'fifo', 1)]
-max abs err vs offline: 2.38e-07
+gm = export_for_streaming(model.eval(), x, time_dim=-1)   # Dim.AUTO on time and batch
+prepared = prepare_pt2e(gm, quantizer)
+...                                                       # calibrate, offline or on a stream
+result = streamize(convert_pt2e(prepared), x)
 ```
 
-and with PT2E-shaped fake-quant arithmetic (`clamp(round(x/scale)+zp)` then `(q-zp)*scale`)
-in front of it: `max abs err 1.19e-07`.
+`streamize()` also accepts an `ExportedProgram` directly (it calls
+`ep.module(check_guards=False)`), and a plain `ep.module()` graph with its guard.
 
-## The five blockers
+## What an exported graph changes, and where each is handled
 
-1. **Export bakes in the sequence length.** Without `dynamic_shapes`, export inserts a
-   `_guards_fn` module asserting `x.size()[2] == 32`, and the 2L length probe in `axis.py`
-   fails immediately with `AxisTrackingError: node '_guards_fn': fails when the sequence
-   length changes`. Export with `dynamic_shapes={'x': {2: torch.export.Dim('T')}}`.
-2. **The guard node still has to go.** Even with a dynamic dim, `Dim(min=4)` asserts
-   `x.size()[2] >= 4` at *runtime*, and streaming feeds shorter chunks:
-   `AssertionError: Guard failed`. A PT2E integration must erase the guard `call_module`
-   nodes from the graph before streamizing.
-3. **`_guards_fn` returns `None`**, so it cannot be registered as pointwise -- that yields
-   `time axis lost in elementwise op`. It needs a handler returning `Kind.CONST`.
-4. **ATen schemas want list-valued arguments.** An exported node is
-   `aten.conv1d.default(x, w, b, [2], [1])` with `dilation` and `groups` omitted, so
-   `bind_args` fills in the Python-API defaults (`1`, an int) and the call fails with
-   `TypeError: 'int' object is not iterable`. The ATen pack needs its own defaults.
-5. **`call_method` disappears and `call_module` nearly does.** Every handler that reads
-   `ctx.module` -- `conv_module`, `pool_module`, `rnn_module`, `layernorm_module` -- is
-   inapplicable; only the functional handlers are reachable.
+| exported graph | handled in |
+|---|---|
+| `node.target` is an `OpOverload` (`aten.conv1d.default`) | `registry/handlers/aten.py`: the Python-API handler is registered again under every overload of the ATen packet with the same name. The function table is keyed by target, so this needs no new dispatch. |
+| arguments are positional in schema order, defaults omitted | the schema order is the Python API's for every op reused as-is; the ones that differ have their own handler (`constant_pad_nd`, `upsample_nearest*.vec`, `batch_norm`, `prelu`) |
+| conv takes list-valued stride / padding and a separate `.padding` overload for `'same'` | `_conv_fn(nd, fn=F.convNd)`: the recipe emits `F.conv*`, which takes both |
+| `getitem` on tensors becomes one `aten.slice.Tensor` per dim, `INT64_MAX` meaning "no end"; `x[..., i]` becomes `aten.select.int` | `_slice` (LAYOUT / CROP_HEAD / CROP_TAIL), `_select` |
+| an empty `dim` list means "reduce over every dim" (`aten.amax(x, [])`) | `_dim_op` reads `[]` as `None`, which rejects a reduction over time |
+| `x.size(t)` becomes `aten.sym_size.int`, and its uses `aten.view` / `aten.reshape` / `aten.expand` | `shape._size` / `shape._view`, and the dynamic-length allowlist in `axis.py` |
+| `nn.LSTM` becomes `aten.lstm.input(x, [h0, c0], params, ...)` with flat outputs `(out, h, c)`; an omitted `hx` becomes `aten.zeros(...)` | `recurrent._rnn_fn` (`flat_outputs`), a functional branch in `builder.emit_rnn`, the state shapes in `analysis` |
+| `_guards_fn` call_module, `aten._assert_*` nodes, dead nodes, pytree codegen | `export.normalize_exported`, run first by `streamize()` on a copy |
+| no `call_module` / `call_method` except observers | nothing: the functional handlers were already there |
 
-## Two more differences below `run_decompositions()`
+Two things `normalize_exported` has to get right:
 
-* **Parameters are lifted to placeholders.** `ep.graph_module` has eight placeholders
-  (`p_c_weight`, `b_b_running_mean`, ... , `x`) while `streamize()` assumes one input.
-  **Use `ep.module()`, not `ep.graph_module`.**
-* **Ops get more general.** `aten.convolution.default` covers conv *and* transposed conv via
-  a `transposed` bool at argument 6, so one handler must branch to WINDOW or CONVT.
-  `aten.slice.Tensor` uses `INT64_MAX` as the "no end" sentinel, which the handler must read
-  as `None` to reach CROP_HEAD. BatchNorm becomes a tuple-returning
-  `_native_batch_norm_legit_no_training` plus a `getitem`, so its handler must set
-  `extra["outputs"]`.
+* **The guard.** `ep.module()` asserts the exported input shapes at runtime -- even with a
+  dynamic dim it asserts the lower bound -- and a streaming chunk is shorter than any of
+  them. It is a `call_module` of type `GuardsFn` marked `_is_impure`, so dead-code
+  elimination keeps it; it is erased explicitly.
+* **The output structure.** The pytree codegen returns `tree_unflatten(outputs)`, so the
+  exported module returns a bare tensor while its graph's output node holds a 1-tuple.
+  The builder writes a plain graph, so the output node is rebuilt from the `out_spec`
+  and both graphs return the same structure.
 
-## The quantization ops themselves
+## Quantization
 
-* `quantize_per_tensor` / `dequantize_per_tensor` are pointwise along time -- the scale and
-  zero point are scalars. These are the easy ones.
-* `quantize_per_channel` / `dequantize_per_channel` are pointwise too as long as `axis` is
-  not the time axis; one dim check, the same shape as `pointwise.dim_op`.
-* **Observers (the `prepare_pt2e` stage) should be rejected.** An observer's forward is the
-  identity, but it accumulates min/max over the whole sequence, so feeding it in chunks
-  changes the statistics it records. Reject by default; opt in explicitly.
+After `convert_pt2e` a static-quantized graph is ATen plus quantize / dequantize pairs
+from `torch.ops.quantized_decomposed` whose scale and zero point are constants, and the
+weights are `get_attr` int8 tensors behind a `dequantize_per_channel` (CONST). So:
 
-Note: torch 2.13 moved `quantize_pt2e` out of `torch.ao` and this repo does not depend on
-`torchao`, so the real `quantized_decomposed` ops were not exercised; the arithmetic above
-is the equivalent fake-quant form.
+| op | rule |
+|---|---|
+| `quantize_per_tensor` / `dequantize_per_tensor` (all overloads) | pointwise |
+| `quantize_per_channel` / `dequantize_per_channel` | pointwise unless `axis` is the time axis |
+| `quantize_per_token` / `dequantize_per_token` / `choose_qparams_per_token*` | statistics over the last dim: pointwise when time is not the last dim |
+| `choose_qparams.tensor` (dynamic per-tensor) | **rejected**: min/max over the whole tensor, time included |
+| torchao `quantize_affine` / `dequantize_affine` / `choose_qparams_affine` | pointwise when `block_size` along time is 1 |
+| `*_per_channel_group` | weights only |
 
-## Why this fits the current design
+The reference for the stream is the **quantized** offline model: a quantized graph is a
+different function from the float one, and streaming must reproduce it, rounding
+included. Because rounding turns a last-bit difference into a whole quantization step, the
+risk is a conv over a chunk rounding differently from the conv over the whole sequence;
+across all 71 quantized zoo models the worst difference seen is 1e-6, most are exactly 0.
 
-An ATen pack is a new module with an `install(reg)` and nothing else: the priority bands
-make it order-independent, `scoped()` makes enabling it reversible, and `install_builtins`
-already takes a target registry, so a registry holding only ATen handlers is a small step.
+## Observers: calibrating on a stream
 
-The recipe registry is what makes it possible at all. An ATen recipe cannot call
-`gm.get_submodule(target)` -- there is no module -- so it must re-emit the ATen call with the
-time-axis padding zeroed. Before recipes were registrable, that meant editing `builder.py`.
+The prepared graph (`prepare_pt2e`) holds observer modules. An observer's forward is the
+identity, so the only question is whether the statistic it records depends on how the
+sequence was cut:
+
+* `MinMaxObserver`, `PerChannelMinMaxObserver` (channel axis not time), placeholder /
+  no-op / fixed-qparams observers: **chunk-invariant**. min and max are associative and an
+  empty chunk is skipped, so feeding a stream through `streamize(prepared)` ends with the
+  offline qparams (to the last bit of the values observed -- a chunked conv can round
+  differently) and `convert_pt2e` gives the same model. The streaming graph shares the
+  observer modules with `prepared`, so calibration lands where `convert_pt2e` looks.
+* `MovingAverage*Observer` (each call weighted equally), `HistogramObserver` (re-bins as
+  the range grows), `RecordingObserver`: **rejected**.
+* `FakeQuantize` (QAT): with its observer enabled it quantizes each chunk with the scale
+  seen so far -- **rejected**; after `disable_observer` it is a fixed fake-quant, pointwise.
+
+`streamize()` runs the graph several times itself (three shape probes and the working-buffer
+measurement), which would calibrate the observers on the probe inputs; it restores every
+buffer afterwards.
+
+torch.ao and torchao each define their own observer classes, and torchao's are copies, not
+subclasses. The handlers match both by base-class name (`QuantObserver` /
+`QuantFakeQuantize` in `quant.py`), so importing streamization never imports torchao.
+
+## Testing
+
+* `tests/test_export.py` (torch only): every non-error zoo model is exported *in float64* and
+  streamed at the usual float64 tolerance; every error model still raises its error; plus
+  the ATen argument forms and hand-built q/dq graphs. Exporting in float64 rather than
+  converting afterwards matters: export bakes dtypes into the graph (an RNN's zero `h0`).
+* `tests/test_pt2e.py` (torchao, `pt2e` extra): every zoo model through
+  export -> prepare -> calibrate -> convert -> streamize, against the quantized offline
+  model; streaming calibration against offline calibration; the observer rejections. The
+  quantizer (`tests/pt2e_quantizer.py`) is the tests' own: torchao's reference quantizer is
+  private (`torchao.testing`) and its GRU annotator assumes an explicit `h0`.
+
+## Limitations
+
+* Only the pre-dispatch graph. After `run_decompositions()` conv and transposed conv
+  merge into `aten.convolution` (a `transposed` flag at argument 6) and BatchNorm becomes a
+  tuple-returning `_native_batch_norm_legit_no_training`; neither is handled.
+* The time axis must be exported dynamic. torch.export sometimes bakes a length in anyway:
+  in `enhancement_encoder_decoder` the reshape after `nn.GRU` gets a literal `40`, and the
+  second shape probe fails on it. Size-1 axes are always specialised, so give an example
+  batch of at least 2 to keep the batch dynamic.
+* States hold dequantized float frames, not int8 (see the README roadmap).
+* Windowed statistics -- an observer or dynamic scale over a bounded window of frames -- are
+  rejected; they would be a WINDOW op of their own (roadmap).

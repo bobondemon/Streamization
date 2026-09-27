@@ -89,8 +89,8 @@
 
 | `torch.fx` 工具 | 本 repo 用在哪裡 | 詳見 |
 |---|---|---|
-| `symbolic_trace` | `streamization/__init__.py:27`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
-| 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:302-303, 335-336`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
+| `symbolic_trace` | `streamization/__init__.py:36`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
+| 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:308-309, 341-342`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
 | 依 `op` / `target` 分派 | `streamization/registry/core.py:129-158`：`call_function` 用 `reg.lookup_function(n.target)`、`call_method` 用 `reg.lookup_method(n.target)` | 第 9 章 |
 | `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:26-54` `_Prop`；`axis.py:127-156` 用它跑三次 | 第 8 章 |
 | `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker`：記錄每個 node 輸出所占用的 storage | 第 14 章 |

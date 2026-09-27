@@ -204,7 +204,7 @@ def _emit(self, n: Node) -> None:
 
 (The `if True:` is an indentation leftover with no effect.) The body is the final `if / elif` chain; the five emitters from `emit_rnn` on are in chapter 13. The two special cases before it:
 
-* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `builder.py:421-425`), put into `root`, and the node is copied.
+* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `builder.py:429-433`), put into `root`, and the node is copied.
 * `getitem` on a tuple: the RNN emitter stores a *tuple of new nodes* in `env`, and a later `y[0]` just picks the corresponding node at build time, emitting nothing. Chapter 13 uses this; it can be ignored here.
 
 ### 1.4 Length arithmetic: integer-valued nodes and constant folding
@@ -550,7 +550,7 @@ padding, wrap it in a `StreamConv` — do not write `m.padding = 0`.
 The `conv_module` recipe does exactly that:
 
 ```python
-# streamization/registry/recipes/builtin.py:27-31
+# streamization/registry/recipes/builtin.py:26-30
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -628,7 +628,7 @@ A SYNC node with `needs_sync == False` (branches already in step) never gets her
 Finally, `build_graphs` puts it all together:
 
 ```python
-# streamization/builder.py:428-439
+# streamization/builder.py:436-447
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -660,7 +660,7 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | the window's FIFO subgraph | `builder.py:246-266` `emit_window`, `builder.py:276-281` `_time_src` | §1.6 |
 | compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:268-271` `emit_window_compute`, `registry/recipes/builtin.py` the recipes, `builder.py:107-114` `new_module` | §1.7 |
 | aligning branches | `builder.py:220-243` `emit_sync` | §1.8 |
-| two graphs, shared root | `builder.py:428-439` `build_graphs` | §1.9 |
+| two graphs, shared root | `builder.py:436-447` `build_graphs` | §1.9 |
 
 ## 3. Worked example
 

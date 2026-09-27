@@ -14,7 +14,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) (the transposed-conv
 
 ### 1.1 What pass 2 produces
 
-ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:334-336`), and each call produces
+ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:340-342`), and each call produces
 
 * `info.counts`: the node's `N(T)`, a NumPy array of length `T_max + 1`;
 * zero to three `StateSpec`s, appended to the global `states` list and also recorded in `info.states`;
@@ -24,7 +24,7 @@ ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T
 
 ### 1.2 The simulation vector
 
-`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:331-332`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
+`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:337-338`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
 
 * `T` contains **every integer**, not only multiples of the hop. As ch06 §1.5 showed, how many frames a node has emitted depends only on how many frames it has seen in total, so whatever the chunking, the state at the end of each call is the state at one of the `T` in this array. Taking `max()` over all `T` gives the largest size a state can reach under any chunking.
 * `T_max` is a multiple of the hop, so `frames[T_steady]` is the size at the end of a call, i.e. the steady size kept between calls after warm-up (ch10 §1.3, exercise E3).
@@ -88,14 +88,14 @@ After `N_in` input frames the accumulator has `s·N_in + tau` positions; the fir
 
 | Concept | Code | Notes |
 |---|---|---|
-| simulation vector | `analysis.py:331-332` | `T_steady = T_max`, `T = arange(T_max + 1)` |
-| pass-2 main loop | `analysis.py:334-336` | topological order, one shared `states` list |
+| simulation vector | `analysis.py:337-338` | `T_steady = T_max`, `T = arange(T_max + 1)` |
+| pass-2 main loop | `analysis.py:340-342` | topological order, one shared `states` list |
 | state shape symbols | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | elements per frame | `analysis.py:173-178` `_frame_numel` | example batch included |
 | frame-count array → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`, `max = frames.max()` |
 | per-Kind rules | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`, SYNC `:207`, WINDOW `:217`, CONVT `:223`, UPSAMPLE `:240`, CROP `:242`, `:246`, RNN `:250` |
 | transposed-conv constants | `analysis.py:101-105` `_convt_consts` | ch05 §2 |
-| constant `h0` | `analysis.py:274-281` `_rnn_h0` | `h0_value` fetched in ch10 §2.3 |
+| constant `h0` | `analysis.py:280-287` `_rnn_h0` | `h0_value` fetched in ch10 §2.3 |
 | state bytes | `temporal.py:76-91` | `bytes_steady`, `bytes_max`, `_fixed_bytes` |
 | keeping-buffer total | `analysis.py:73-79` | sum over `state_specs` |
 
@@ -228,14 +228,20 @@ elif k is Kind.CROP_TAIL:
 ### 2.5 RNN
 
 ```python
-# streamization/analysis.py:250-271
+# streamization/analysis.py:250-277
 elif k is Kind.RNN:
     info.counts = N_in.copy()
     # hidden state(s): shape from the module's second output
     runs = spec.extra["runs"]
-    h_shape = runs.base[1]
-    h_dtype = runs.dtype[1]
-    h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
+    if spec.extra.get("flat_outputs"):       # ATen: (out, h[, c]) instead of (out, h | (h, c))
+        h_shape, h_dtype = runs.base[1:], runs.dtype[1:]
+        h_bdim = runs.batch_dim[1:] if isinstance(runs.batch_dim, tuple) else None
+        if len(h_shape) == 1:
+            h_shape, h_dtype, h_bdim = h_shape[0], h_dtype[0], (h_bdim[0] if h_bdim else None)
+    else:
+        h_shape = runs.base[1]
+        h_dtype = runs.dtype[1]
+        h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
     if spec.recipe_args.get("lstm"):
         for i, role in enumerate(("h", "c")):
             st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,
@@ -255,8 +261,8 @@ info.states = [s for s in states if s.owner == node.name]
 
 * An RNN emits one output frame per input frame, so its `counts` is `N_in`.
 * The hidden state's size does not change with `T`, so `_mk_state` is not used and the `StateSpec` is built directly: `time_dim=None`, `frame_numel=0`, and the frame-count fields stay at their default 0.
-* Where does the shape come from? An RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), and ch08's shape runs recorded shape, dtype and batch dim separately for each tuple element (so `ShapeRuns`'s `base`, `dtype` and `batch_dim` are tuples too). Lines 253-256 take the second element, i.e. the part for `h` or `(h, c)`. The LSTM branch creates one state each for `h` and `c`.
-* `init_tensor`: if the model supplies a constant initial state, `_rnn_h0` (`:274-281`) takes the matching tensor from `extra["h0_value"]` stored in ch10 §2.3 (index 0 and 1 give an LSTM's `h0` and `c0`); otherwise it is `None`, meaning the state starts at zeros.
+* Where does the shape come from? An RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), and ch08's shape runs recorded shape, dtype and batch dim separately for each tuple element (so `ShapeRuns`'s `base`, `dtype` and `batch_dim` are tuples too). Lines 260-262 take the second element, i.e. the part for `h` or `(h, c)`. The ATen form of an RNN (`aten.lstm.input`, from `torch.export`; see `docs/pt2e.md`) returns the flat `(y, h, c)` instead, and says so with `extra["flat_outputs"]`; lines 254-258 then take everything after `y`, which gives the same `h` or `(h, c)`. The LSTM branch creates one state each for `h` and `c`.
+* `init_tensor`: if the model supplies a constant initial state, `_rnn_h0` (`:280-287`) takes the matching tensor from `extra["h0_value"]` stored in ch10 §2.3 (index 0 and 1 give an LSTM's `h0` and `c0`); otherwise it is `None`, meaning the state starts at zeros.
 * The last line records the states this node owns in `info.states`, for the builder and the report.
 
 ### 2.6 Bytes

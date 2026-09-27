@@ -14,7 +14,7 @@
 
 ### 1.1 Pass 2 產生什麼
 
-第 6 章 §1.2 已經列出每種 `Kind` 的 `N(T)` 規則與它要保存的 state：`N(T)` 是網路看過 `T` 個輸入幀之後，某個 node 已經吐出的幀數；state 的大小是幾個 `N` 的差（例如 window 的 FIFO 是 `pl + N_in − s·N`）。Pass 2 就是把這些規則寫成程式：`analyze` 依拓撲順序對每個 node 呼叫一次 `_pass_counts`（`analysis.py:334-336`），每次產生
+第 6 章 §1.2 已經列出每種 `Kind` 的 `N(T)` 規則與它要保存的 state：`N(T)` 是網路看過 `T` 個輸入幀之後，某個 node 已經吐出的幀數；state 的大小是幾個 `N` 的差（例如 window 的 FIFO 是 `pl + N_in − s·N`）。Pass 2 就是把這些規則寫成程式：`analyze` 依拓撲順序對每個 node 呼叫一次 `_pass_counts`（`analysis.py:340-342`），每次產生
 
 * `info.counts`：這個 node 的 `N(T)`，一個長度 `T_max + 1` 的 NumPy 陣列；
 * 零到三個 `StateSpec`，加進全域的 `states` 清單，也記在 `info.states`；
@@ -24,7 +24,7 @@
 
 ### 1.2 模擬向量
 
-`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:331-332`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
+`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:337-338`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
 
 * `T` 含 **每一個整數**，不只是 hop 的倍數。第 6 章 §1.5 說過，一個 node 吐了幾幀只取決於總共看過幾幀，所以不論怎麼切塊，每次呼叫結束時的狀態都是這個陣列裡的某一個 `T`。對所有 `T` 取 `max()`，得到的就是任何切塊方式下 state 可能達到的最大幀數。
 * `T_max` 是 hop 的倍數，所以 `frames[T_steady]` 是某次呼叫結束時的大小，也就是 warm-up 之後呼叫之間保存的 steady 大小（第 10 章 §1.3、練習 E3）。
@@ -88,14 +88,14 @@ accumulator   :  ─────────────── n 個輸入後有
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 模擬向量 | `analysis.py:331-332` | `T_steady = T_max`、`T = arange(T_max + 1)` |
-| pass 2 主迴圈 | `analysis.py:334-336` | 拓撲順序，共用一個 `states` 清單 |
+| 模擬向量 | `analysis.py:337-338` | `T_steady = T_max`、`T = arange(T_max + 1)` |
+| pass 2 主迴圈 | `analysis.py:340-342` | 拓撲順序，共用一個 `states` 清單 |
 | state 的 shape 符號 | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | 一幀的元素數 | `analysis.py:173-178` `_frame_numel` | 含範例 batch |
 | 幀數陣列 → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`、`max = frames.max()` |
 | 各 Kind 規則 | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`、SYNC `:207`、WINDOW `:217`、CONVT `:223`、UPSAMPLE `:240`、CROP `:242`、`:246`、RNN `:250` |
 | transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | 第 5 章 §2 |
-| 常數 `h0` | `analysis.py:274-281` `_rnn_h0` | `h0_value` 在第 10 章 §2.3 取出 |
+| 常數 `h0` | `analysis.py:280-287` `_rnn_h0` | `h0_value` 在第 10 章 §2.3 取出 |
 | state 的 bytes | `temporal.py:76-91` | `bytes_steady`、`bytes_max`、`_fixed_bytes` |
 | keeping buffer 總和 | `analysis.py:73-79` | 對 `state_specs` 加總 |
 
@@ -228,14 +228,20 @@ elif k is Kind.CROP_TAIL:
 ### 2.5 RNN
 
 ```python
-# streamization/analysis.py:250-271
+# streamization/analysis.py:250-277
 elif k is Kind.RNN:
     info.counts = N_in.copy()
     # hidden state(s): shape from the module's second output
     runs = spec.extra["runs"]
-    h_shape = runs.base[1]
-    h_dtype = runs.dtype[1]
-    h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
+    if spec.extra.get("flat_outputs"):       # ATen: (out, h[, c]) instead of (out, h | (h, c))
+        h_shape, h_dtype = runs.base[1:], runs.dtype[1:]
+        h_bdim = runs.batch_dim[1:] if isinstance(runs.batch_dim, tuple) else None
+        if len(h_shape) == 1:
+            h_shape, h_dtype, h_bdim = h_shape[0], h_dtype[0], (h_bdim[0] if h_bdim else None)
+    else:
+        h_shape = runs.base[1]
+        h_dtype = runs.dtype[1]
+        h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
     if spec.recipe_args.get("lstm"):
         for i, role in enumerate(("h", "c")):
             st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,
@@ -255,8 +261,8 @@ info.states = [s for s in states if s.owner == node.name]
 
 * RNN 每個輸入幀吐一個輸出幀，所以 `counts` 就是 `N_in`。
 * hidden state 的大小不隨 `T` 改變，所以不用 `_mk_state`，直接建 `StateSpec`：`time_dim=None`、`frame_numel=0`，幀數欄位都留在預設的 0。
-* shape 從哪來？RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），第 8 章的 shape run 對 tuple 的每個元素分別記錄了 shape、dtype 與 batch 維（`ShapeRuns` 的 `base`、`dtype`、`batch_dim` 也是 tuple）。第 253-256 行取出第二個元素，也就是 `h` 或 `(h, c)` 的那一份。LSTM 分支對 `h`、`c` 各建一個 state。
-* `init_tensor`：若模型給了常數初始 state，`_rnn_h0`（`:274-281`）從第 10 章 §2.3 存的 `extra["h0_value"]` 取出對應的 tensor（LSTM 用索引 0、1 分別取 `h0`、`c0`）；否則是 `None`，表示從全零開始。
+* shape 從哪來？RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），第 8 章的 shape run 對 tuple 的每個元素分別記錄了 shape、dtype 與 batch 維（`ShapeRuns` 的 `base`、`dtype`、`batch_dim` 也是 tuple）。第 260-262 行取出第二個元素，也就是 `h` 或 `(h, c)` 的那一份。RNN 的 ATen 形式（`aten.lstm.input`，來自 `torch.export`；見 `docs/pt2e.md`）改回傳扁平的 `(y, h, c)`，並以 `extra["flat_outputs"]` 標明；這時第 254-258 行取 `y` 之後的全部元素，得到同樣的 `h` 或 `(h, c)`。LSTM 分支對 `h`、`c` 各建一個 state。
+* `init_tensor`：若模型給了常數初始 state，`_rnn_h0`（`:280-287`）從第 10 章 §2.3 存的 `extra["h0_value"]` 取出對應的 tensor（LSTM 用索引 0、1 分別取 `h0`、`c0`）；否則是 `None`，表示從全零開始。
 * 最後一行把這個 node 擁有的 state 記進 `info.states`，給 builder 與報表使用。
 
 ### 2.6 Bytes

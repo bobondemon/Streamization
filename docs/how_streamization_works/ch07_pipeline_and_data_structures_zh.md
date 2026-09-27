@@ -58,9 +58,9 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 | 每個 node 的時間行為 | `temporal.py:27-51` `TemporalSpec` | 由 `registry.py` 的 handler 填入（第 9 章） |
 | `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:218` 與 `builder.py:40` 使用 |
 | 攜帶的 tensor | `temporal.py:54-104` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
-| 每個 node 的紀錄 | `temporal.py:107-149` `NodeInfo` | 在 `axis.py:300-302` 建立 |
+| 每個 node 的紀錄 | `temporal.py:107-149` `NodeInfo` | 在 `axis.py:308-310` 建立 |
 | 結果 | `temporal.py:152-181` `StreamizeResult` | `init_state`、`runner` |
-| 結果的額外屬性 | `__init__.py:37-40` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
+| 結果的額外屬性 | `__init__.py:48-51` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
 | 例外 | `streamization/errors.py:5-33` | 基底 + 3 個子類別，都帶 `(node, reason)` |
 
 ### 2.1 逐行讀 `streamize()`
@@ -75,15 +75,15 @@ an = analyze(gm, infos, hop=hop, time_dim=time_dim)
 fwd, fls = build_graphs(gm, an)
 ```
 
-* 第 27 行，階段 0：傳入的是 `nn.Module` 就先 trace（第 2 章），已經是 `GraphModule` 就直接用。
-* 第 28 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
-* 第 29 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。
-* 第 30 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
+* 第 36 行，階段 0：傳入的是 `nn.Module` 就先 trace（第 2 章），已經是 `GraphModule` 就直接用。
+* 第 39 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
+* 第 40 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。
+* 第 41 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
 
 接著找出 graph 每個「輸出」的時間維。`out_node.args[0]` 可能是一個 tensor、一個 tuple 或更深的巢狀結構，所以用 `tree_map` 走訪它，把每個 `Node` 換成它的 `out_time_dim`，不是 node 的換成 `None`：
 
 ```python
-# streamization/__init__.py:31-34
+# streamization/__init__.py:42-45
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
@@ -141,18 +141,18 @@ extra: dict = field(default_factory=dict)
 
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
-| `placeholder` | `registry/core.py:136` | `axis.py:236`、`analysis.py:113, 194, 292` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:141` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry/handlers/recurrent.py:35`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:277`、`registry/handlers/shape.py:43, 133` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 298` | 這是 graph 的輸入；`S = 1, a = b = 0` |
+| `output` | `registry/handlers/pointwise.py:156` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `outputs` | `registry/handlers/recurrent.py:36`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`、`axis.py:232, 294`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:295` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:285`、`registry/handlers/shape.py:43, 133` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
 | `shape_of`、`rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
 | `rewrite_time_size` | `registry/handlers/shape.py:139`（`view` / `reshape`） | `builder.py:199` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
-| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:403` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
-| `runs` | `axis.py:297` | `registry/handlers/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
-| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:82` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
+| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:411` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
+| `runs` | `axis.py:305` | `registry/handlers/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
+| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:85` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
 | `k`、`d` | `registry/handlers/window.py:18-19`、`registry/handlers/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
-| `h0`、`h0_value` | `registry/handlers/recurrent.py:37`、`analysis.py:300` | `analysis.py:275-281, 298` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
+| `h0`、`h0_value` | `registry/handlers/recurrent.py:37`、`analysis.py:306` | `analysis.py:281-287, 304` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
 
 `k_fwd` 是 `TemporalSpec` 唯一的衍生屬性：
 
@@ -251,7 +251,7 @@ live_bytes_here: int = 0
 * 前八個欄位由階段 1 填入：node 的名稱、`op`、`target`（第 2 章）、時間維、第 8 章量到的 shape 與 dtype、`TemporalSpec`、batch 維。
 * `S, a, b` 是 `Fraction`（第 5 章）；經過 RNN 之後 `a` 是 `-inf`（float）。報表的衍生欄位就是 `NodeInfo` 上的屬性：`rate = 1/S`、`rf = b − a + 1`（或 `inf`）、`lookahead = max(b, 0)`（`:135-149`）。
 * `counts` 是第 6 章的 `N(T)` 陣列；`in_frames_per_call` / `out_frames_per_call` 是 steady state 每次呼叫的輸入 / 輸出幀數（`hop / S`，第 5 章）。
-* `needs_sync` 與 `sync_surplus` 是第 4 章合流點的資訊；`states` 是這個 node 擁有的 `StateSpec` 子清單（`analysis.py:271`）。
+* `needs_sync` 與 `sync_surplus` 是第 4 章合流點的資訊；`states` 是這個 node 擁有的 `StateSpec` 子清單（`analysis.py:277`）。
 * `live_bytes_here` 是唯一在分析「之後」才寫入的欄位：報表量 working buffer 時，把每個原始 node 的峰值寫回來（`report.py:107`）。
 
 ### 2.5 `StreamizeResult`（`temporal.py:152-181`）
@@ -285,8 +285,8 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 175, 281`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51`（大多是防禦性檢查） |
-| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:78`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:292, 296`（動態長度 / 最終 state 的規則）、`analysis.py:153, 276`、`builder.py:170, 175, 281`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51`（大多是防禦性檢查） |
+| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:81`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 
 ## 3. 手算範例：CRNN 的資料結構
@@ -421,14 +421,14 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>參考解答</summary>
 
-`(1, None)`：`__init__.py:34` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:70-75`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
+`(1, None)`：`__init__.py:45` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:70-75`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
 </details>
 
 **E3.** 給一個帶常數初始 state 的模型：`self.g(x, self.h0)`，`h0 = nn.Parameter(torch.randn(1, 2, 4))`，然後呼叫 `result.init_state(5)`。state 的 shape 是什麼？哪個 `StateSpec` 欄位解釋了它？
 
 <details><summary>參考解答</summary>
 
-`(1, 2, 4)` — batch size 5 被忽略。`init_state`（`temporal.py:167-168`）在 `spec.init_tensor` 有值時直接複製它，而 `analysis.py:262, 267` 從 `extra["h0_value"]`（在 `analysis.py:300` 從模型取出的 `get_attr` tensor）設定它。這就是 README roadmap 記載的限制：模型帶常數 `h0` 時，`init_state` 不能換 batch size。
+`(1, 2, 4)` — batch size 5 被忽略。`init_state`（`temporal.py:167-168`）在 `spec.init_tensor` 有值時直接複製它，而 `analysis.py:268, 273` 從 `extra["h0_value"]`（在 `analysis.py:306` 從模型取出的 `get_attr` tensor）設定它。這就是 README roadmap 記載的限制：模型帶常數 `h0` 時，`init_state` 不能換 batch size。
 </details>
 
 **E4.** 對 `(B, C, T)` 輸入做 `x.flatten(1)`，是哪個階段、哪個函式、哪一行拒絕它？為什麼訊息是「time length 20 -> 40 does not match the layout rule」而不是「time axis entangled」？

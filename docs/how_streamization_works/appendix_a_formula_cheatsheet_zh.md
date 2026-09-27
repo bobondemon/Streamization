@@ -92,7 +92,7 @@ $T$ = 目前已餵入的網路輸入幀數（向量 $0, \dots, T_{\max}$），$N
 | `UPSAMPLE` | $f \cdot N_{\mathrm{in}}$ | — | — | — | `analysis.py:240-241` | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md) |
 | `CROP_HEAD` | $\max(0, N_{\mathrm{in}} - c)$ | `drop`（`int8`，`('T',)`） | $\max(0, c - N_{\mathrm{in}})$ | $c$ | `analysis.py:242-245` | [ch05 §1.4](ch05_fractional_rates_and_min_hop_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | `CROP_TAIL` | $\max(0, N_{\mathrm{in}} - c)$ | `hold` | $\min(N_{\mathrm{in}}, c)$ | $0$ | `analysis.py:246-249` | [ch05 §1.4](ch05_fractional_rates_and_min_hop_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
-| `RNN` | $N_{\mathrm{in}}$ | `h`（LSTM 再加 `c`）：固定 shape，`time_dim=None` | — | 全零，或以常數 `h0` 當 `init_tensor` | `analysis.py:250-268`、`:274-281` `_rnn_h0` | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
+| `RNN` | $N_{\mathrm{in}}$ | `h`（LSTM 再加 `c`）：固定 shape，`time_dim=None` | — | 全零，或以常數 `h0` 當 `init_tensor` | `analysis.py:250-274`、`:280-287` `_rnn_h0` | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 
 Transposed conv 的三個常數（`_convt_consts`，`analysis.py:101-105`；[ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md)、[ch11 §1.4](ch11_analysis_counts_and_states_zh.md)）：
 
@@ -110,17 +110,17 @@ window 鏈的封閉式（`tests/test_analysis.py:33-46`；[ch06 §1.2](ch06_exac
 | 第一個輸出幀 | 在 $T = b + 1$（$b \ge 0$ 時） | 前 $b$ 個輸入幀什麼都不吐：這就是 warm-up（暖機） |
 | 每個 state | `init` = padding / 計數器起始值；`steady` = `frames[T_max]`；`max` = 對 **所有** 整數 $T$ 取 `frames.max()` | `max` 涵蓋任意不規則切塊；`steady` 在 hop 的倍數處讀取 |
 
-## A.6 Hop、每次呼叫的幀數與模擬範圍（`analyze`，`streamization/analysis.py:289-352`）
+## A.6 Hop、每次呼叫的幀數與模擬範圍（`analyze`，`streamization/analysis.py:295-358`）
 
 | 量 | 公式 | 程式碼 | 章節 |
 |---|---|---|---|
-| `min_hop`（$H$） | 所有 node 的 $\mathrm{num}(S)$（最簡分數的分子）取 $\operatorname{lcm}$ | `analysis.py:305-310` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
-| `hop` | 使用者給定值，預設 $H$；若 $\mathrm{hop} \bmod H \ne 0$ 只會警告——shape 變成週期性，週期為 $\operatorname{lcm}(\mathrm{hop}, H)/\mathrm{hop}$ 次呼叫 | `analysis.py:311-315` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
-| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$（第一個帶時間軸輸入的 $S$；placeholder 為 $\mathrm{hop}$） | `analysis.py:342` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
-| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:343` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
-| 模擬範圍用的 $\mathrm{span}$ | 對 **每個** node 取 $b - a$ 的 $\max$（注意：不是 $+1$），$a = -\infty$ 時退回用 $b$ | `analysis.py:326-328` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
-| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$，再 **向上** 取到 $\mathrm{hop}$ 的倍數 | `analysis.py:329-330` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
-| $T_{\mathrm{steady}}$、$T$ | $T_{\mathrm{steady}} = T_{\max}$；$T = 0, 1, \dots, T_{\max}$ | `analysis.py:331-332` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
+| `min_hop`（$H$） | 所有 node 的 $\mathrm{num}(S)$（最簡分數的分子）取 $\operatorname{lcm}$ | `analysis.py:311-316` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
+| `hop` | 使用者給定值，預設 $H$；若 $\mathrm{hop} \bmod H \ne 0$ 只會警告——shape 變成週期性，週期為 $\operatorname{lcm}(\mathrm{hop}, H)/\mathrm{hop}$ 次呼叫 | `analysis.py:317-321` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
+| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$（第一個帶時間軸輸入的 $S$；placeholder 為 $\mathrm{hop}$） | `analysis.py:348` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
+| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:349` | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
+| 模擬範圍用的 $\mathrm{span}$ | 對 **每個** node 取 $b - a$ 的 $\max$（注意：不是 $+1$），$a = -\infty$ 時退回用 $b$ | `analysis.py:332-334` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
+| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$，再 **向上** 取到 $\mathrm{hop}$ 的倍數 | `analysis.py:335-336` | [ch10 §1.3](ch10_analysis_rf_pass_zh.md) |
+| $T_{\mathrm{steady}}$、$T$ | $T_{\mathrm{steady}} = T_{\max}$；$T = 0, 1, \dots, T_{\max}$ | `analysis.py:337-338` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady-state（穩態）定理 | 在 $T = m \cdot H$ 處每個 $N_n(T)$ 都是 $m$ 的仿射函數，斜率 $H/S_n$（整數）；state 大小是幀數的差，所以 warm-up 後在 hop 倍數處固定，其他情況為週期性 | `README.md:119-121` | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | 演算法延遲（latency） | $\mathrm{lookahead} + \mathrm{hop}$ 幀（以最小 hop 運作的 exact streamer） | — | [ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 

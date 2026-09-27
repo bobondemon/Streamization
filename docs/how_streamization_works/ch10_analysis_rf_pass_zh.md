@@ -4,7 +4,7 @@
 
 ## 目標
 
-* 看懂 `analyze()`（`analysis.py:289-352`）如何把前面幾章的規則串起來：解析 RNN 的 `h0`、用 pass 1（`_pass_rf`）算出每個 node 的 `S, a, b`、算最小 hop、選定模擬長度 `T_max`、交給 pass 2（第 11 章），最後填入每次呼叫的幀數。
+* 看懂 `analyze()`（`analysis.py:295-358`）如何把前面幾章的規則串起來：解析 RNN 的 `h0`、用 pass 1（`_pass_rf`）算出每個 node 的 `S, a, b`、算最小 hop、選定模擬長度 `T_max`、交給 pass 2（第 11 章），最後填入每次呼叫的幀數。
 * 逐行讀 `_pass_rf`：它怎麼挑輸入、怎麼跳過沒有時間軸的 node、怎麼在 `SYNC` 檢查幀率。各 `Kind` 的公式在第 3、4、5 章已經推導過，這裡只做總整理。
 * 理解 `T_max` 的公式：為什麼取所有 node 的 span、為什麼 RNN 之後改用 `b`、為什麼要向上取到 `hop` 的倍數。
 
@@ -57,7 +57,7 @@ T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64)，再向上取到 hop 的倍數
 
 `2·⌈span⌉ + 2·hop` 是兩倍的 span 再加兩個 hop，用來涵蓋第 1 點；`4·hop` 保證至少模擬四次呼叫；`64` 是下限，讓小模型也模擬足夠長。這是寬鬆的估計，不是精確的 warm-up 長度；多模擬幾幀只是多花一點時間。
 
-**RNN 之後為什麼改用 `b`。** RNN 讓 `a = −inf`，span 變成無限大，不能直接用。若把這些 node 的 span 當成 0，RNN 之後的東西就不會延長模擬；但 RNN 之後仍然可能有需要很長 warm-up 的結構，例如兩條 lookahead 相差很多的分支合流：它的 delay line（第 4 章 §1.3）要一直長到長分支吐出第一幀為止。這種 warm-up 由 `b` 決定，而 `b` 永遠有限，所以用 `b` 代替（`analysis.py:321-325` 的註解）。§3.4 用 `tests/test_rnn.py:71` 的模型示範：若把 span 當成 0，回報的 delay line 會比實際需要的少。
+**RNN 之後為什麼改用 `b`。** RNN 讓 `a = −inf`，span 變成無限大，不能直接用。若把這些 node 的 span 當成 0，RNN 之後的東西就不會延長模擬；但 RNN 之後仍然可能有需要很長 warm-up 的結構，例如兩條 lookahead 相差很多的分支合流：它的 delay line（第 4 章 §1.3）要一直長到長分支吐出第一幀為止。這種 warm-up 由 `b` 決定，而 `b` 永遠有限，所以用 `b` 代替（`analysis.py:327-331` 的註解）。§3.4 用 `tests/test_rnn.py:71` 的模型示範：若把 span 當成 0，回報的 delay line 會比實際需要的少。
 
 ## 2. 程式碼在哪裡
 
@@ -70,8 +70,8 @@ T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64)，再向上取到 hop 的倍數
 | 帶時間軸的輸入 | `analysis.py:87-98` `_time_inputs` | 去重、依引數順序；第一個是參考輸入 |
 | transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | `τ, D, h`，pass 2 使用（第 5、11 章） |
 | pass 1 | `analysis.py:108-153` `_pass_rf` | 每種 `Kind` 一個分支 |
-| 進入點 | `analysis.py:289-352` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
-| 屬性查找 | `analysis.py:355-358` `getattr_recursive` | `"g.h0"` → tensor |
+| 進入點 | `analysis.py:295-358` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
+| 屬性查找 | `analysis.py:361-364` `getattr_recursive` | `"g.h0"` → tensor |
 
 ### 2.1 `_time_inputs`：哪些輸入算數，哪一個是參考
 
@@ -164,7 +164,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 ### 2.3 `analyze`：從 pass 1 到每次呼叫的幀數
 
 ```python
-# streamization/analysis.py:289-303
+# streamization/analysis.py:295-309
 def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> Analysis:
     order = [n.name for n in gm.graph.nodes]
     nodes = {n.name: n for n in gm.graph.nodes}
@@ -183,13 +183,13 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> A
 ```
 
 * `order` 是所有 node 名稱，`gm.graph.nodes` 本來就是拓撲順序（第 2 章）。`input_name` 是帶 `extra["placeholder"]` 的 node（第 9 章 §2.10），`output_node` 是 `output` node。`time_dim` 參數沒有被用到：時間軸在第 8 章就已經記在每個 node 的 spec 裡了。
-* 第 296-300 行：RNN 的初始 state 若是模型的屬性，第 9 章 §2.7 在 `extra["h0"]` 記下了它的 `get_attr` node。這裡用 `getattr_recursive`（`:355-358`，把 `"g.h0"` 依 `.` 拆開，逐層 `getattr`）取出 tensor 的值，存成 `extra["h0_value"]`，pass 2 用它當 hidden state 的初值。`tree_map` 讓 LSTM 的 `(h0, c0)` 也能一次處理。
-* 第 302-303 行：pass 1。
+* 第 302-306 行：RNN 的初始 state 若是模型的屬性，第 9 章 §2.7 在 `extra["h0"]` 記下了它的 `get_attr` node。這裡用 `getattr_recursive`（`:355-358`，把 `"g.h0"` 依 `.` 拆開，逐層 `getattr`）取出 tensor 的值，存成 `extra["h0_value"]`，pass 2 用它當 hidden state 的初值。`tree_map` 讓 LSTM 的 `(h0, c0)` 也能一次處理。
+* 第 308-309 行：pass 1。
 
-接著第 305-315 行算最小 hop 並檢查 `hop`，程式碼在第 5 章 §2 讀過。然後是輸出摘要與 `T_max`：
+接著第 311-321 行算最小 hop 並檢查 `hop`，程式碼在第 5 章 §2 讀過。然後是輸出摘要與 `T_max`：
 
 ```python
-# streamization/analysis.py:317-332
+# streamization/analysis.py:323-338
 # output summary
 out_infos = []
 for info, _ in _time_inputs(nodes[output_node], infos):
@@ -208,14 +208,14 @@ T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
 ```
 
-* 第 318-320 行：`output_infos` 是 graph 回傳的帶時間軸 tensor，用 `_time_inputs` 從 `output` node 的引數挑出來。`Analysis` 的三個摘要屬性 `S_out`、`lookahead`、`receptive_field` 都只讀第一個（`:43-53`，練習 E4）。
-* 第 326-330 行：§1.3 的 span 與 `T_max`。`i.a is not None` 排除沒有 `S` 的 node；`((T_max + hop − 1) // hop) * hop` 是整數的向上取整。
-* 第 331-332 行：`T_steady` 就是 `T_max`；`T` 是 `0 … T_max` 的陣列，pass 2 用它一次算出所有 `T` 的幀數（第 6 章 §2）。
+* 第 324-326 行：`output_infos` 是 graph 回傳的帶時間軸 tensor，用 `_time_inputs` 從 `output` node 的引數挑出來。`Analysis` 的三個摘要屬性 `S_out`、`lookahead`、`receptive_field` 都只讀第一個（`:43-53`，練習 E4）。
+* 第 332-336 行：§1.3 的 span 與 `T_max`。`i.a is not None` 排除沒有 `S` 的 node；`((T_max + hop − 1) // hop) * hop` 是整數的向上取整。
+* 第 337-338 行：`T_steady` 就是 `T_max`；`T` 是 `0 … T_max` 的陣列，pass 2 用它一次算出所有 `T` 的幀數（第 6 章 §2）。
 
-第 334-336 行跑 pass 2（第 11 章）。最後：
+第 340-342 行跑 pass 2（第 11 章）。最後：
 
 ```python
-# streamization/analysis.py:338-352
+# streamization/analysis.py:344-358
 for name in order:
     info = infos[name]
     if info.S is not None:
@@ -233,9 +233,9 @@ an = Analysis(infos=infos, order=order, input_name=input_name, output_node=outpu
 return an
 ```
 
-* 第 338-343 行：每個有 `S` 的 node 填入每次呼叫的幀數。以 `hop` 個網路輸入幀呼叫一次，累積 stride 為 `S` 的 node 吐出 `hop / S` 幀（第 5 章 §1.6）；它吃進的是參考輸入吐出的 `hop / S_in` 幀；placeholder 沒有輸入，吃進的就是 `hop`。這是 steady state 下的每次呼叫幀數；`hop` 不是最小 hop 的倍數時可能不是整數（§3.2）。
+* 第 344-349 行：每個有 `S` 的 node 填入每次呼叫的幀數。以 `hop` 個網路輸入幀呼叫一次，累積 stride 為 `S` 的 node 吐出 `hop / S` 幀（第 5 章 §1.6）；它吃進的是參考輸入吐出的 `hop / S_in` 幀；placeholder 沒有輸入，吃進的就是 `hop`。這是 steady state 下的每次呼叫幀數；`hop` 不是最小 hop 的倍數時可能不是整數（§3.2）。
 * 第 345-348 行：`example_batch` 是範例輸入在 batch 軸上的大小（第 8 章找到的 batch 軸；找不到時是 `None`），抄進每個 `StateSpec`：state 的 shape 裡 batch 那一維記成 `'B'`（第 7 章 §1.3），計算 bytes 時就用這個數字代入（`temporal.py:89-90`）。
-* 第 349-352 行：打包成 `Analysis`（`:29-40`）。`H` 是最小 hop，`hop` 是實際使用的 hop。
+* 第 355-358 行：打包成 `Analysis`（`:29-40`）。`H` 是最小 hop，`hop` 是實際使用的 hop。
 
 ## 3. 手算範例
 
@@ -446,7 +446,7 @@ min_hop 1 hop 1 T_max 64 S_out 1 rf 5.0 look 4.0
 `[j·S + a, j·S + b]` 描述的是輸出幀 `j` 讀取哪些 *網路輸入* 幀。right padding 接在序列最後面，不是網路輸入；它只讓 offline 輸出多出最後幾幀，而串流時這幾幀由 `flush` 在自己的 FIFO 尾端補上 `pr` 幀之後才算出來（第 6 章 §1.4）。所以 `pr` 只影響輸出長度（第 8 章的 `_check`）與 flush，不影響 `a`、`b`。
 </details>
 
-**E3.** 為什麼 `analyze` 要把 `T_max` 向上取到 `hop` 的倍數（`analysis.py:330`）？用 CRNN 的 `pool` FIFO 說明，如果在不是 4 的倍數的 `T` 讀取 steady 大小會發生什麼事。
+**E3.** 為什麼 `analyze` 要把 `T_max` 向上取到 `hop` 的倍數（`analysis.py:336`）？用 CRNN 的 `pool` FIFO 說明，如果在不是 4 的倍數的 `T` 讀取 steady 大小會發生什麼事。
 
 <details><summary>參考解答</summary>
 

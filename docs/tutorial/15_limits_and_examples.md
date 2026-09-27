@@ -33,7 +33,7 @@ time/channel、rank 隨長度改變、自訂 handler 填錯 padding。
 - 主要用途是 inference；training mode 下具有跨時間統計的行為不等價。
 - Right padding 必須由 flush 圖在各層處理。
 - Fractional-rate RF 可能是安全上界。
-- Runtime 使用 eager 的動態長度 graph；固定 shape、compile、量化等需另外評估。
+- Runtime 使用 eager 的動態長度 graph；固定 shape、compile 等需另外評估。PT2E 量化（`torch.export` → `convert_pt2e`）的 graph 可直接串流化，見 [`docs/pt2e.md`](../pt2e.md)。
 
 ## 完整 CRNN 案例
 
