@@ -36,8 +36,11 @@ import re
 import subprocess
 import sys
 
-DOCS = pathlib.Path(__file__).resolve().parent.parent     # how_streamization_works/
-ROOT = DOCS.parent                                        # the repository root
+DOCS = pathlib.Path(__file__).resolve().parent.parent     # the course folder
+# Found by walking up, not as DOCS.parent: moving the course one directory deeper made
+# every source path unresolvable, and unresolvable anchors are skipped -- the run then
+# reported "no stale references" after checking 0 of them.
+ROOT = next((d for d in DOCS.parents if (d / "pyproject.toml").is_file()), DOCS.parent)
 EXTRA_DOCS = ["README.md", "README_zh.md", "PLAN.md"]
 SEARCH_DIRS = ["streamization", "streamization/registry", "streamization/registry/handlers",
                "streamization/registry/recipes", "model_zoo", "tests", ""]

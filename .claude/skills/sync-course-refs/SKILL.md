@@ -1,11 +1,11 @@
 ---
 name: sync-course-refs
-description: Re-anchor how_streamization_works/'s line references after streamization/ or model_zoo/ source has moved. Use when source was refactored, renamed or split and the course still points at the old lines, or when check_doc_refs.py reports errors. Not for writing new course content.
+description: Re-anchor docs/how_streamization_works/'s line references after streamization/ or model_zoo/ source has moved. Use when source was refactored, renamed or split and the course still points at the old lines, or when check_doc_refs.py reports errors. Not for writing new course content.
 ---
 
 # Re-anchoring the course after a source change
 
-`how_streamization_works/` pins its prose to exact source lines — around 1800 anchors. Any
+`docs/how_streamization_works/` pins its prose to exact source lines — around 1800 anchors. Any
 change to `streamization/` or `model_zoo/` that moves a line invalidates them, and nothing
 in the course itself changed, so there is no diff to review. The trigger is **source moving**,
 not the docs being edited.
@@ -15,7 +15,7 @@ not the docs being edited.
 Most of the work is mechanical and belongs to the script, not to you:
 
 ```bash
-.venv/bin/python how_streamization_works/tools/check_doc_refs.py --fix --since <rev> --dry-run
+.venv/bin/python docs/how_streamization_works/tools/check_doc_refs.py --fix --since <rev> --dry-run
 ```
 
 `<rev>` is the last revision where the references were still correct — usually the commit
@@ -29,7 +29,7 @@ still where the reference says, so a run against an unchanged tree changes nothi
 Then verify:
 
 ```bash
-.venv/bin/python how_streamization_works/tools/check_doc_refs.py -v
+.venv/bin/python docs/how_streamization_works/tools/check_doc_refs.py -v
 ```
 
 ## What the tool hands back to you
@@ -54,7 +54,7 @@ file, a quoted block whose first line the author simplified. Scan them; do not c
 ## The parts the script cannot do
 
 - **Symbols quoted in the prose and in code blocks.** A rename leaves the course showing an
-  API that no longer exists. Grep the old names across `how_streamization_works/`,
+  API that no longer exists. Grep the old names across `docs/how_streamization_works/`,
   `README*.md` and `PLAN.md`, including inside quoted code.
 - **Prose whose claim is now false.** A reference can be re-anchored and still mislead — after
   the registry refactor, ch18 told the reader to "add a branch to `emit_window_compute`", a
@@ -75,7 +75,7 @@ that catches an API change no line number can:
 .venv/bin/python - <<'PY'
 import pathlib, re, warnings
 warnings.simplefilter("ignore")
-md = pathlib.Path("how_streamization_works/ch18_limitations_roadmap_and_extending.md").read_text()
+md = pathlib.Path("docs/how_streamization_works/ch18_limitations_roadmap_and_extending.md").read_text()
 blocks = [b for b in re.findall(r"```python\n(.*?)```", md, re.S)
           if not b.lstrip().startswith("# streamization/")]   # skip quoted source
 ns = {}
