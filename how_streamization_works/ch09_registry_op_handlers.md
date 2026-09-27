@@ -18,14 +18,14 @@ The three shape runs of ch08 tell us which dim of every node is time, but that i
 
 "Read the numbers off the op" is the handler's job (`registry/__init__.py:1-4`). A handler is a function: its input is a `NodeCtx` — the node, the already computed `NodeInfo`s of its inputs, and the results of the three shape runs (§2.1) — and its output is a `TemporalSpec`: a `Kind` plus the parameters that Kind needs (`k_eff, s, pl, pr, pad_value` for `WINDOW`, `p, op` for `CONVT`, …; ch07 §2.2). If the op cannot be streamed, the handler raises an `UnsupportedOpError` with a reason. ch08's `_check` then verifies the handler's numbers against the shape runs.
 
-Two design principles run through the whole file:
+Two design principles run through the whole registry:
 
-* **Reject by default.** A module / function / method that is not in a table is an error, even if it looks harmless — a module with no parameters and the same input and output shape might still do a `cumsum` along time inside (the comment at `registry/core.py:141-142`). If you know it is pointwise along time, opt it in with `register_pointwise` (§2.10).
+* **Reject by default.** A module / function / method that is not in a table is an error, even if it looks harmless — a module with no parameters and the same input and output shape might still do a `cumsum` along time inside (the comment at `registry/core.py:145-146`). If you know it is pointwise along time, opt it in with `register_pointwise` (§2.10).
 * **The time axis must stay separable.** Streaming only ever sees a few frames at a time, so every handler checks that the op does not mix frames from different times: reductions, softmax, `cat`, `Linear`, `matmul`, `LayerNorm` and `GLU` are accepted only when the dim they act on is *not* time; a slice may only turn the time axis into `x[..., c:]` (drop the first `c` frames) or `x[..., :-c]` (drop the last `c` frames), i.e. ch05's `CROP_HEAD` / `CROP_TAIL`.
 
 ### 1.2 Three tables
 
-`classify_graph` calls `registry.extract(ctx)` for every node (ch08 §2.5). `extract` (`registry/core.py:125-154`) first looks at `node.op`:
+`classify_graph` calls `registry.extract(ctx)` for every node (ch08 §2.5). `extract` (`registry/core.py:129-158`) first looks at `node.op`:
 
 * `placeholder`, `get_attr` and `output` are handled inside `extract`: a graph input is a time-bearing `POINTWISE` (`CONST` if it has no time axis), a weight is `CONST`, and `output` is a `LAYOUT` marked with `extra["output"]`.
 * `call_module` uses `reg.lookup_module`: a list of `(types, handler)` entries matched in order with `isinstance`, so subclasses hit too (the single `nn.RNNBase` entry covers `RNN`, `GRU` and `LSTM`). An entry may hold a *tuple* of types — the broad activation sweep is one entry covering 27 of them.
@@ -34,7 +34,7 @@ Two design principles run through the whole file:
 
 A miss raises "unknown …; use register_pointwise() if it is pointwise along time".
 
-The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:35-40`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 185 function, 143 method and 49 module entries (75 types), plus 9 recipes (§2.11).
+The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:39-44`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 185 function, 143 method and 49 module entries (75 types), plus 9 recipes (§2.11).
 
 The count of function entries is 185 rather than the 186 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
 
@@ -51,30 +51,48 @@ Most handlers follow the same four steps:
 
 ## 2. Where it lives in the code
 
+`registry/` is a package, cut along the two halves of teaching it an op:
+
+```
+registry/
+├── tables.py       the three handler tables + the recipe table, and the priority bands
+├── core.py         install_builtins, extract, register_* / handler_for / scoped
+├── handlers/       what the op does to time: NodeCtx -> TemporalSpec
+│   ├── context.py    NodeCtx
+│   ├── helpers.py    the spec constructors and the argument readers
+│   ├── names.py      the name / type lists (data only)
+│   └── window.py  resample.py  recurrent.py  pointwise.py  shape.py     one per op family
+└── recipes/        how to compute it on a buffered chunk: prepared input node -> output node
+    ├── emit.py       EmitCtx, and register_recipe / recipe_for / lookup_recipe
+    └── builtin.py    the nine shipped recipes (§2.11)
+```
+
+There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the RNN is the one op family with no recipe (ch13 §1.2 says why). Every row of the table below sits in one of the boxes above.
+
 | Concept | Code | Notes |
 |---|---|---|
-| handler context | `registry/context.py:14-88` `NodeCtx` | `in_time`, `in_shape`, `time_args`, `out_time_dim`, `arg` |
-| helpers | `registry/helpers.py:17-114` `ntuple`, `norm_dim`, `tensor_rank`, `single_time_input`, `const_spec`, `forbidden`, `spatial_index`, `bind_args` | |
-| elementwise | `registry/helpers.py:50-78` `elementwise_spec` | `POINTWISE` or `SYNC`; alignment checks |
-| layout / view | `registry/helpers.py:81-88` `layout_spec`, `registry/shape.py:137-140` `_view` | `rewrite_time_size` |
-| window ops | `registry/window.py:15-20` `window_spec`, `registry/window.py:23-48` `_conv_module`, `registry/window.py:54-83` `_conv_fn`, `registry/window.py:86-139` pool, `registry/window.py:142-174` pad | |
-| transposed conv | `registry/resample.py:13-52` `convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
-| upsample | `registry/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
-| RNN | `registry/recurrent.py:13-38` `_rnn_module` | `extra["outputs"]`, `h0` |
-| indexing / shape ints | `registry/shape.py:17-101` `_getitem`, `registry/shape.py:104-114` `_getattr`, `registry/shape.py:117-126` `_size`, `registry/shape.py:129-134` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
-| ops with a `dim` | `registry/pointwise.py:25-49` `_dim_op`, `registry/pointwise.py:52-59` `_linear`, `registry/pointwise.py:62-83` `_matmul`, `registry/pointwise.py:86-133` norm / softmax / GLU | |
-| tables | `registry/names.py` lists; each op module's `install(reg)` | |
+| handler context | `registry/handlers/context.py:14-88` `NodeCtx` | `in_time`, `in_shape`, `time_args`, `out_time_dim`, `arg` |
+| helpers | `registry/handlers/helpers.py:17-114` `ntuple`, `norm_dim`, `tensor_rank`, `single_time_input`, `const_spec`, `forbidden`, `spatial_index`, `bind_args` | |
+| elementwise | `registry/handlers/helpers.py:50-78` `elementwise_spec` | `POINTWISE` or `SYNC`; alignment checks |
+| layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`, `registry/handlers/shape.py:137-140` `_view` | `rewrite_time_size` |
+| window ops | `registry/handlers/window.py:15-20` `window_spec`, `registry/handlers/window.py:23-48` `_conv_module`, `registry/handlers/window.py:54-83` `_conv_fn`, `registry/handlers/window.py:86-139` pool, `registry/handlers/window.py:142-174` pad | |
+| transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
+| upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
+| RNN | `registry/handlers/recurrent.py:13-38` `_rnn_module` | `extra["outputs"]`, `h0` |
+| indexing / shape ints | `registry/handlers/shape.py:17-101` `_getitem`, `registry/handlers/shape.py:104-114` `_getattr`, `registry/handlers/shape.py:117-126` `_size`, `registry/handlers/shape.py:129-134` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
+| ops with a `dim` | `registry/handlers/pointwise.py:25-49` `_dim_op`, `registry/handlers/pointwise.py:52-59` `_linear`, `registry/handlers/pointwise.py:62-83` `_matmul`, `registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
+| tables | `registry/handlers/names.py` lists; each op module's `install(reg)` | |
 | registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
-| extension API | `registry/core.py:71-113` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
-| dispatch | `registry/core.py:116-154` `_lookup_module`, `extract` | |
-| recipes | `registry/emit.py` `EmitCtx`, `registry/recipes.py` the nine built-ins | §2.11 |
+| extension API | `registry/core.py:75-117` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
+| dispatch | `registry/core.py:120-158` `_lookup_module`, `extract` | |
+| recipes | `registry/recipes/emit.py` `EmitCtx`, `registry/recipes/builtin.py` the nine built-ins | §2.11 |
 
 ### 2.1 `NodeCtx`
 
-`NodeCtx` (`registry/context.py:14-88`) bundles a node with everything a handler might need: `node`, `gm` (to fetch submodules), `infos` (the `NodeInfo`s of the nodes processed so far; `classify_graph` goes in topological order, so the inputs are always there) and `runs` (this node's own `ShapeRuns`). The question a handler asks most is "does this input carry time, and in which dim?":
+`NodeCtx` (`registry/handlers/context.py:14-88`) bundles a node with everything a handler might need: `node`, `gm` (to fetch submodules), `infos` (the `NodeInfo`s of the nodes processed so far; `classify_graph` goes in topological order, so the inputs are always there) and `runs` (this node's own `ShapeRuns`). The question a handler asks most is "does this input carry time, and in which dim?":
 
 ```python
-# streamization/registry/context.py:41-48
+# streamization/registry/handlers/context.py:41-48
 def in_time(self, arg) -> Optional[int]:
     """Time dim of an input node's output (None if it carries no time axis)."""
     info = self.info(arg)
@@ -89,18 +107,18 @@ If the input is not a node (a constant such as `2`), `self.info` returns `None`;
 
 The other members:
 
-* `ctx.in_shape(a, run)` (`registry/context.py:50-54`): the shape of input `a` in one run (`"base"`, `"longer"`, `"batch"`), read from that input's `spec.extra["runs"]` (ch08 §2.5: every node's `ShapeRuns` is stored there once it is processed).
-* `ctx.arg_nodes()` / `ctx.time_args()` (`registry/context.py:56-67`): all input nodes (including ones inside lists or kwargs) / the time-bearing ones among them, as `[(node, time_dim)]`.
-* `ctx.out_shape`, `ctx.out_time_dim`, `ctx.out_rank` (`registry/context.py:70-81`): the node's own output, from the shape runs; `out_rank` is `None` when the output is not a tensor.
-* `ctx.arg(i, name, default)` (`registry/context.py:83-88`): "the `i`-th positional argument, or the keyword argument `name`", so both `x.sum(1)` and `x.sum(dim=1)` are read.
-* `ctx.module` (`registry/context.py:28-30`): the submodule a `call_module` node's target names; `ctx.err(reason)` (`registry/context.py:32-33`): builds an `UnsupportedOpError` naming this node.
+* `ctx.in_shape(a, run)` (`registry/handlers/context.py:50-54`): the shape of input `a` in one run (`"base"`, `"longer"`, `"batch"`), read from that input's `spec.extra["runs"]` (ch08 §2.5: every node's `ShapeRuns` is stored there once it is processed).
+* `ctx.arg_nodes()` / `ctx.time_args()` (`registry/handlers/context.py:56-67`): all input nodes (including ones inside lists or kwargs) / the time-bearing ones among them, as `[(node, time_dim)]`.
+* `ctx.out_shape`, `ctx.out_time_dim`, `ctx.out_rank` (`registry/handlers/context.py:70-81`): the node's own output, from the shape runs; `out_rank` is `None` when the output is not a tensor.
+* `ctx.arg(i, name, default)` (`registry/handlers/context.py:83-88`): "the `i`-th positional argument, or the keyword argument `name`", so both `x.sum(1)` and `x.sum(dim=1)` are read.
+* `ctx.module` (`registry/handlers/context.py:28-30`): the submodule a `call_module` node's target names; `ctx.err(reason)` (`registry/handlers/context.py:32-33`): builds an `UnsupportedOpError` naming this node.
 
 ### 2.2 Helpers
 
 The two functions behind the first two steps of §1.3:
 
 ```python
-# streamization/registry/helpers.py:33-47
+# streamization/registry/handlers/helpers.py:33-47
 def single_time_input(ctx: NodeCtx):
     """Return (node, t) for the unique time-bearing input, or (None, None)."""
     ta = ctx.time_args()
@@ -122,19 +140,19 @@ def const_spec(ctx: NodeCtx, **extra) -> TemporalSpec:
 
 The remaining helpers:
 
-* `ntuple(v, n)` (`registry/helpers.py:17-22`): expands `2` or `(2,)` into `(2, 2)`, so a 2-d op's `stride=2` can also be indexed with `[ki]`.
-* `norm_dim(d, rank)` (`registry/helpers.py:25-26`): turns a negative dim into a positive one, `-1` → `rank − 1`.
-* `tensor_rank(shape)` (`registry/helpers.py:29-30`): the length of a shape; `None` if it is not a tensor shape.
-* `forbidden(reason)` (`registry/helpers.py:91-96`): builds a handler that raises *only* when a time-bearing input exists, so `torch.split` on a weight is fine.
-* `spatial_index(ctx, t, rank, nd)` (`registry/helpers.py:99-103`): conv / pool parameter tuples list only the spatial dims; `Conv2d`'s `kernel_size = (kH, kW)` covers the last 2 dims of an input `(B, C, H, W)`. When time is input dim `t`, its position in the parameter tuple is `t − (rank − nd)`, which is `TemporalSpec.kernel_index`. Time on the batch or channel dim is an error.
-* `bind_args(ctx, names, defaults)` (`registry/helpers.py:106-114`): a functional call may pass arguments by position or by keyword; `bind_args` merges both into one dict following a list of parameter names. For example `F.conv1d(x, w, None, 2)` gives `{"input": x, "weight": w, "bias": None, "stride": 2, "padding": 0, "dilation": 1, "groups": 1}`.
+* `ntuple(v, n)` (`registry/handlers/helpers.py:17-22`): expands `2` or `(2,)` into `(2, 2)`, so a 2-d op's `stride=2` can also be indexed with `[ki]`.
+* `norm_dim(d, rank)` (`registry/handlers/helpers.py:25-26`): turns a negative dim into a positive one, `-1` → `rank − 1`.
+* `tensor_rank(shape)` (`registry/handlers/helpers.py:29-30`): the length of a shape; `None` if it is not a tensor shape.
+* `forbidden(reason)` (`registry/handlers/helpers.py:91-96`): builds a handler that raises *only* when a time-bearing input exists, so `torch.split` on a weight is fine.
+* `spatial_index(ctx, t, rank, nd)` (`registry/handlers/helpers.py:99-103`): conv / pool parameter tuples list only the spatial dims; `Conv2d`'s `kernel_size = (kH, kW)` covers the last 2 dims of an input `(B, C, H, W)`. When time is input dim `t`, its position in the parameter tuple is `t − (rank − nd)`, which is `TemporalSpec.kernel_index`. Time on the batch or channel dim is an error.
+* `bind_args(ctx, names, defaults)` (`registry/handlers/helpers.py:106-114`): a functional call may pass arguments by position or by keyword; `bind_args` merges both into one dict following a list of parameter names. For example `F.conv1d(x, w, None, 2)` gives `{"input": x, "weight": w, "bias": None, "stride": 2, "padding": 0, "dilation": 1, "groups": 1}`.
 
 ### 2.3 `elementwise_spec`: pointwise or sync
 
 Elementwise ops such as `relu`, `+`, `*` and `torch.where` all go through `elementwise_spec`. An elementwise op is naturally pointwise along time (output frame `j` uses only frame `j` of each input); the only thing to check is that the inputs' time axes line up:
 
 ```python
-# streamization/registry/helpers.py:50-78
+# streamization/registry/handlers/helpers.py:50-78
 def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: bool = True) -> TemporalSpec:
     """Pointwise op over any number of (broadcasting) tensor inputs."""
     ta = ctx.time_args() if tensors is None else [(a, ctx.in_time(a)) for a in tensors if ctx.in_time(a) is not None]
@@ -176,16 +194,16 @@ The `tensors` and `check_align` parameters let other handlers reuse the function
 
 ### 2.4 Layout and view
 
-`layout_spec` (`registry/helpers.py:81-88`) handles ops such as `transpose`, `permute`, `unsqueeze` and `flatten` that only move dims around without changing values: it requires a single time-bearing input and takes the output time dim straight from the shape runs — the op may move the time axis anywhere as long as it stays a dim of its own. If the time axis is merged with another dim (`flatten(1)` turns `(B, C, T)` into `(B, C·T)`), the shape runs still see exactly one varying dim and `layout_spec` cannot tell; ch08's `_check` catches it because the output length is not `L` (ch07 exercise E4).
+`layout_spec` (`registry/handlers/helpers.py:81-88`) handles ops such as `transpose`, `permute`, `unsqueeze` and `flatten` that only move dims around without changing values: it requires a single time-bearing input and takes the output time dim straight from the shape runs — the op may move the time axis anywhere as long as it stays a dim of its own. If the time axis is merged with another dim (`flatten(1)` turns `(B, C, T)` into `(B, C·T)`), the shape runs still see exactly one varying dim and `layout_spec` cannot tell; ch08's `_check` catches it because the output length is not `L` (ch07 exercise E4).
 
-`_view` (`registry/shape.py:137-140`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`wrappers.py:80-91`, ch12 §1.5).
+`_view` (`registry/handlers/shape.py:137-140`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`wrappers.py:80-91`, ch12 §1.5).
 
 ### 2.5 Window ops
 
 Conv, pool and pad are all `WINDOW`, and all end in `window_spec`:
 
 ```python
-# streamization/registry/window.py:15-20
+# streamization/registry/handlers/window.py:15-20
 def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
     spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
                         pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)
@@ -197,7 +215,7 @@ def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> Temporal
 `k_eff = d(k−1)+1` is the kernel length after dilation (ch03); the raw `k` and `d` stay in `extra` for debugging. The handler for `nn.Conv1d` / `nn.Conv2d` walks through the full shape of §1.3:
 
 ```python
-# streamization/registry/window.py:23-48
+# streamization/registry/handlers/window.py:23-48
 def _conv_module(nd: int):
     def h(ctx: NodeCtx) -> TemporalSpec:
         a, t = single_time_input(ctx)
@@ -226,31 +244,31 @@ def _conv_module(nd: int):
     return h
 ```
 
-* `_conv_module(nd)` is a factory; `nd = 1` and `2` each produce one handler (`registry/window.py:176-177`).
+* `_conv_module(nd)` is a factory; `nd = 1` and `2` each produce one handler (`registry/handlers/window.py:176-177`).
 * Lines 25-27: steps 1 and 2 of the shape.
 * Lines 29-30: `ki` is the position of time within the `kernel_size`, `stride`, … tuples (§2.2 `spatial_index`). Always 0 for `Conv1d`; for `Conv2d` it is 0 when time is `H` and 1 when it is `W`.
 * Lines 31-32: with `padding_mode` `reflect`, `replicate` or `circular` the padding is taken from other frames of the sequence rather than a fixed constant; ch06's FIFO can only start with the constant `pad_value`, so these are rejected.
-* Lines 36-43: `padding="valid"` means no padding; `padding="same"` is split PyTorch's way: `d(k−1)` in total, `total // 2` on the left and the rest on the right, so an even `k` puts one extra frame on the right. The stride check at `registry/window.py:40-41` is exercise E1.
+* Lines 36-43: `padding="valid"` means no padding; `padding="same"` is split PyTorch's way: `d(k−1)` in total, `total // 2` on the left and the rest on the right, so an even `k` puts one extra frame on the right. The stride check at `registry/handlers/window.py:40-41` is exercise E1.
 * Line 45: integer padding is the same on both sides.
 * Lines 46-47: a conv's `pad_value` is 0; `recipe_args` records how the emit stage will re-emit the op later (ch07 §2.2, §2.11 below).
 
 The other window handlers differ only in where the numbers come from:
 
-* `_conv_fn(nd)` (`registry/window.py:54-83`): `F.conv1d` / `F.conv2d`. The arguments are read with `bind_args`; the kernel size must come from the weight's shape (`wshape[2 + ki]`, the weight being `(C_out, C_in, kH, kW)`), so the weight must be a node of the graph (`get_attr`), otherwise its shape is unknown.
-* `_pool_params` (`registry/window.py:86-95`): a pool's `stride=None` means "equal to the kernel". `ceil_mode=True` is rejected: whether the last, incomplete window produces an output depends on the total length, which streaming does not know yet. `AvgPool(count_include_pad=False)` with time padding is rejected too: the edge windows' divisor would vary with position.
-* `_pool_module` / `_pool_fn` (`registry/window.py:98-139`): max pooling gets `pad_value = -inf` (`registry/window.py:111`, `registry/window.py:111`). ch06's FIFO fills its first `pl` frames with `pad_value`; max must ignore them, so they must hold max's identity element `-inf`, not 0.
-* `_pad_spec` (`registry/window.py:142-156`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (`registry/window.py:144-147`; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
+* `_conv_fn(nd)` (`registry/handlers/window.py:54-83`): `F.conv1d` / `F.conv2d`. The arguments are read with `bind_args`; the kernel size must come from the weight's shape (`wshape[2 + ki]`, the weight being `(C_out, C_in, kH, kW)`), so the weight must be a node of the graph (`get_attr`), otherwise its shape is unknown.
+* `_pool_params` (`registry/handlers/window.py:86-95`): a pool's `stride=None` means "equal to the kernel". `ceil_mode=True` is rejected: whether the last, incomplete window produces an output depends on the total length, which streaming does not know yet. `AvgPool(count_include_pad=False)` with time padding is rejected too: the edge windows' divisor would vary with position.
+* `_pool_module` / `_pool_fn` (`registry/handlers/window.py:98-139`): max pooling gets `pad_value = -inf` (`registry/handlers/window.py:111`, `registry/handlers/window.py:111`). ch06's FIFO fills its first `pl` frames with `pad_value`; max must ignore them, so they must hold max's identity element `-inf`, not 0.
+* `_pad_spec` (`registry/handlers/window.py:142-156`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (`registry/handlers/window.py:144-147`; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
 
 ### 2.6 Transposed conv and upsample
 
-`convt_spec` (`registry/resample.py:13-18`) stores `k_eff, s, p, op`, the four transposed-conv parameters of ch05. `_convt_module` rejects an explicit `output_size` at the call (`registry/resample.py:27-28`): it makes the output length depend on the caller rather than on the input length. `_convt_fn` (`registry/resample.py:39-52`) is the functional version.
+`convt_spec` (`registry/handlers/resample.py:13-18`) stores `k_eff, s, p, op`, the four transposed-conv parameters of ch05. `_convt_module` rejects an explicit `output_size` at the call (`registry/handlers/resample.py:27-28`): it makes the output length depend on the caller rather than on the input length. `_convt_fn` (`registry/handlers/resample.py:39-52`) is the functional version.
 
-`upsample_spec` (`registry/resample.py:55-67`) accepts only: `mode` `"nearest"` or `"nearest-exact"`, a positive-integer `scale_factor` along time, and no `size`. Then output frame `j` is simply a copy of input frame `⌊j/f⌋`, which is ch05's `UPSAMPLE` rule. A linear-interpolation output frame blends two neighbouring input frames; it is on the README's TODO list (`README.md:240`).
+`upsample_spec` (`registry/handlers/resample.py:55-67`) accepts only: `mode` `"nearest"` or `"nearest-exact"`, a positive-integer `scale_factor` along time, and no `size`. Then output frame `j` is simply a copy of input frame `⌊j/f⌋`, which is ch05's `UPSAMPLE` rule. A linear-interpolation output frame blends two neighbouring input frames; it is on the README's TODO list (`README.md:240`).
 
 ### 2.7 RNN
 
 ```python
-# streamization/registry/recurrent.py:13-38
+# streamization/registry/handlers/recurrent.py:13-38
 def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
@@ -284,18 +302,18 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
 * Lines 24-31: the initial state `h0` (the second argument, `hx`) may only be `None` or a constant attribute of the model (a `get_attr` node); the analysis fetches its value as the initial value of the streaming state (ch10).
 * Lines 35-37: an RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), so the spec records each element's time dim in `extra["outputs"]`: `[t, None]` for a GRU (`h` has no time axis), `[t, (None, None)]` for an LSTM. `final_state_outputs` marks the time-less elements of the tuple as "final state".
 
-The tuple itself may not be used by other ops (`in_time`, `registry/context.py:46-47`). `y, h = gru(x)` is traced into two `getitem` nodes, handled by the first branch of `_getitem` (§2.8): `y` becomes a `LAYOUT` and `h` a `CONST` marked `final_state`, which ch08 §1.4's rule lets only the graph `output` use.
+The tuple itself may not be used by other ops (`in_time`, `registry/handlers/context.py:46-47`). `y, h = gru(x)` is traced into two `getitem` nodes, handled by the first branch of `_getitem` (§2.8): `y` becomes a `LAYOUT` and `h` a `CONST` marked `final_state`, which ch08 §1.4's rule lets only the graph `output` use.
 
 ### 2.8 `getitem`, `getattr`, `size` and ints
 
-`operator.getitem` (that is, `a[i]`) has three uses in a graph, and `_getitem` (`registry/shape.py:17-101`) tries them in three branches:
+`operator.getitem` (that is, `a[i]`) has three uses in a graph, and `_getitem` (`registry/handlers/shape.py:17-101`) tries them in three branches:
 
-1. **Taking from a tuple** (`registry/shape.py:24-37`): the input's spec has `extra["outputs"]` (an RNN). The index must be an int; a time-bearing element → `LAYOUT`; `None` (`h`) → a `CONST` marked `final_state`; an LSTM's `(h, c)` → a `CONST` that still carries `outputs`, to be indexed once more.
-2. **Taking from a shape** (`registry/shape.py:39-44`): `B, C, T = x.shape` is traced into one `getattr(x, "shape")` node plus three `getitem`s. `_getattr` (`registry/shape.py:104-114`) marks `x.shape` as a `CONST` and records `shape_of` (which entry is time) and `rank` in `extra`; a `getitem` that takes the time entry is marked `dyn_time=True` (ch08 §1.4's dynamic length).
-3. **Indexing a tensor** (`registry/shape.py:46-101`): first `Ellipsis` (`...`) is expanded into the right number of `:`, then the entry that lands on the time axis is found (`registry/shape.py:65-74`; `None` inserts a new dim that matches no input dim, so it is skipped), and the other entries are kept in `rest_index` (`registry/shape.py:75-78`). The time entry then decides:
+1. **Taking from a tuple** (`registry/handlers/shape.py:24-37`): the input's spec has `extra["outputs"]` (an RNN). The index must be an int; a time-bearing element → `LAYOUT`; `None` (`h`) → a `CONST` marked `final_state`; an LSTM's `(h, c)` → a `CONST` that still carries `outputs`, to be indexed once more.
+2. **Taking from a shape** (`registry/handlers/shape.py:39-44`): `B, C, T = x.shape` is traced into one `getattr(x, "shape")` node plus three `getitem`s. `_getattr` (`registry/handlers/shape.py:104-114`) marks `x.shape` as a `CONST` and records `shape_of` (which entry is time) and `rank` in `extra`; a `getitem` that takes the time entry is marked `dyn_time=True` (ch08 §1.4's dynamic length).
+3. **Indexing a tensor** (`registry/handlers/shape.py:46-101`): first `Ellipsis` (`...`) is expanded into the right number of `:`, then the entry that lands on the time axis is found (`registry/handlers/shape.py:65-74`; `None` inserts a new dim that matches no input dim, so it is skipped), and the other entries are kept in `rest_index` (`registry/handlers/shape.py:75-78`). The time entry then decides:
 
 ```python
-# streamization/registry/shape.py:79-101
+# streamization/registry/handlers/shape.py:79-101
 if isinstance(time_item, int):
     raise ctx.err("integer indexing on the time axis removes it")
 if not isinstance(time_item, slice):
@@ -321,16 +339,16 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:402-406`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/shape.py:51-55`, `registry/shape.py:84-85`).
+When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:402-406`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:51-55`, `registry/handlers/shape.py:84-85`).
 
-`_getattr` (`registry/shape.py:104-114`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/shape.py:117-126`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/shape.py:148-150`) carries `dyn_time` too, since the element count includes the time length.
+`_getattr` (`registry/handlers/shape.py:104-114`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:117-126`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:148-150`) carries `dyn_time` too, since the element count includes the time length.
 
-What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/names.py:19-20`) and mapped to `_int_arith` (`registry/shape.py:129-134`, registered at `registry/shape.py:160-161`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
+What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:129-134`, registered at `registry/handlers/shape.py:160-161`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
 
 ### 2.9 Ops with a `dim`
 
 ```python
-# streamization/registry/pointwise.py:25-49
+# streamization/registry/handlers/pointwise.py:25-49
 def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False):
     def h(ctx: NodeCtx) -> TemporalSpec:
         if is_cat:
@@ -358,7 +376,7 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
     return h
 ```
 
-`_dim_op` is the factory shared by reductions, softmax, `cumsum`, `flip`, `cat` and `stack`. `dim_pos` is the index of `dim` among the positional arguments: the node arguments of both `x.sum(1)` and `torch.sum(x, 1)` are `(x, 1)`, so it is 1; for `torch.roll(x, 3, 1)` it is 2. The lists `_REDUCE_FNS` / `_REDUCE_METHODS` (`registry/names.py:48-59`) record each op's `dim_pos`.
+`_dim_op` is the factory shared by reductions, softmax, `cumsum`, `flip`, `cat` and `stack`. `dim_pos` is the index of `dim` among the positional arguments: the node arguments of both `x.sum(1)` and `torch.sum(x, 1)` are `(x, 1)`, so it is 1; for `torch.roll(x, 3, 1)` it is 2. The lists `_REDUCE_FNS` / `_REDUCE_METHODS` (`registry/handlers/names.py:48-59`) record each op's `dim_pos`.
 
 * No `dim` (`x.mean()`) → for a reduction that means all dims, time included; rejected. (No caller passes `allow_none=True` at present.)
 * Any dim that normalises to the time dim → "operates along the time axis".
@@ -366,16 +384,16 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 The other handlers with dim restrictions:
 
-* `_linear` (`registry/pointwise.py:52-59`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
-* `_matmul` (`registry/pointwise.py:62-83`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
-* `_batchnorm` (`registry/pointwise.py:86-89`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
-* `_layernorm_module` / `_layernorm_fn` (`registry/pointwise.py:92-112`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
-* `_softmax_module`, `_glu_module` (`registry/pointwise.py:115-133`): rejected when `dim` is time.
+* `_linear` (`registry/handlers/pointwise.py:52-59`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
+* `_matmul` (`registry/handlers/pointwise.py:62-83`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
+* `_batchnorm` (`registry/handlers/pointwise.py:86-89`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
+* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:92-112`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
+* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:115-133`): rejected when `dim` is time.
 
 ### 2.10 Tables, dispatch, extension
 
 ```python
-# streamization/registry/core.py:125-154
+# streamization/registry/core.py:129-158
 def extract(ctx: NodeCtx, reg: Registry = None) -> TemporalSpec:
     reg = REGISTRY if reg is None else reg
     n = ctx.node
@@ -424,7 +442,7 @@ The bands matter because the two kinds of table have opposite conventions — th
 Inside a band, a later module registration wins, which is what makes re-registering a corrected handler override the first one. `reg.module` also *replaces* an entry with the same types and band rather than shadowing it, so registering twice no longer leaves two entries behind.
 
 ```python
-# streamization/registry/core.py:71-80
+# streamization/registry/core.py:75-84
 def register_pointwise(target, *, priority: int = P_USER):
     """Declare a function / method name / module type pointwise along time.
 
@@ -437,9 +455,9 @@ def register_pointwise(target, *, priority: int = P_USER):
     return target
 ```
 
-`_register` (`registry/core.py:51-63`) files the target under the table its type calls for: a string → method, an `nn.Module` subclass *or a tuple of them* → module, anything else → function. `register_handler(target, handler)` (`registry/context.py:70-72`) and its decorator form `handler_for(target)` (`registry/context.py:75-84`) register a handler you wrote yourself in the same way; ch18's "adding an op" uses them.
+`_register` (`registry/core.py:55-67`) files the target under the table its type calls for: a string → method, an `nn.Module` subclass *or a tuple of them* → module, anything else → function. `register_handler(target, handler)` (`registry/handlers/context.py:70-72`) and its decorator form `handler_for(target)` (`registry/handlers/context.py:75-84`) register a handler you wrote yourself in the same way; ch18's "adding an op" uses them.
 
-All of these mutate the process-wide registry, so they affect every later `streamize` call. `scoped()` (`registry/core.py:100-113`) undoes every registration made inside it, including on an exception:
+All of these mutate the process-wide registry, so they affect every later `streamize` call. `scoped()` (`registry/core.py:104-117`) undoes every registration made inside it, including on an exception:
 
 ```python
 with scoped():
@@ -468,7 +486,7 @@ says **who should read this note**. The half that reads it is a **recipe**.
 #### The note is a table lookup too
 
 Recipes live in the same `Registry` as the handlers (§2.10), keyed by
-`(Kind, the note's "type")`. There are nine built in, all in `registry/recipes.py`:
+`(Kind, the note's "type")`. There are nine built in, all in `registry/recipes/builtin.py`:
 
 | Kind | `"type"` |
 |---|---|
@@ -686,7 +704,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 x + torch.randn(1, 1, 20)    -> AxisTrackingError: node 'add': fails when the sequence length changes (RuntimeError: The size of tensor a (40) must match the size of tensor b (20) at non-singleton dimension 2)
 ```
 
-`c(x) + x` has two different time-bearing inputs, so it is `SYNC`. The `torch.ones(1, 2, 1)` inside the lambda is computed during tracing and becomes a constant of the graph (`get_attr`); its size at the time position is 1, so the op is `POINTWISE`. The positional table already fails in ch08's `2L` run and never reaches `registry/helpers.py:72-73` of `elementwise_spec`.
+`c(x) + x` has two different time-bearing inputs, so it is `SYNC`. The `torch.ones(1, 2, 1)` inside the lambda is computed during tracing and becomes a constant of the graph (`get_attr`); its size at the time position is 1, so the op is `POINTWISE`. The positional table already fails in ch08's `2L` run and never reaches `registry/handlers/helpers.py:72-73` of `elementwise_spec`.
 
 ### 3.5 RNN, transposed conv, upsample and shape ints
 
@@ -857,7 +875,7 @@ pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
 
 ## 4. Exercises
 
-**E1.** `nn.Conv1d(1, 1, 4, padding="same")` gets `(pl, pr) = (1, 2)`. (a) Which input frames does offline output frame `j` read? (b) `_conv_module` rejects `padding="same"` with stride ≠ 1 at `registry/window.py:40-41`. Can `classify_graph` ever reach that check?
+**E1.** `nn.Conv1d(1, 1, 4, padding="same")` gets `(pl, pr) = (1, 2)`. (a) Which input frames does offline output frame `j` read? (b) `_conv_module` rejects `padding="same"` with stride ≠ 1 at `registry/handlers/window.py:40-41`. Can `classify_graph` ever reach that check?
 
 <details><summary>Answer</summary>
 
@@ -883,14 +901,14 @@ ValueError: padding='same' is not supported for strided convolutions
 AxisTrackingError: node 'body_0': fails when the example input is run (RuntimeError: padding='same' is not supported for strided convolutions)
 ```
 
-So `registry/window.py:40-41` (and `:75-76` in `_conv_fn`) are a defensive check that documents that the `pl, pr` formula only holds for stride 1.
+So `registry/handlers/window.py:40-41` (and `:75-76` in `_conv_fn`) are a defensive check that documents that the `pl, pr` formula only holds for stride 1.
 </details>
 
 **E2.** Apply `F.pad(x, (1, 2, 3, 4))` to a `(B, C, T, F)`-shaped tensor, but this time with `time_dim=1` (time on the channel axis). What does `_pad_spec` return?
 
 <details><summary>Answer</summary>
 
-`e = rank − 1 − t = 4 − 1 − 1 = 2`, and `2e + 1 = 5` is not less than `len(pad) = 4`, so there is no padding along time at all: `pl = pr = 0` (`registry/window.py:145-147`). The pad only touches dim 3 (`(1, 2)`) and dim 2 (`(3, 4)`).
+`e = rank − 1 − t = 4 − 1 − 1 = 2`, and `2e + 1 = 5` is not less than `len(pad) = 4`, so there is no padding along time at all: `pl = pr = 0` (`registry/handlers/window.py:145-147`). The pad only touches dim 3 (`(1, 2)`) and dim 2 (`(3, 4)`).
 
 ```python
 show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1))
@@ -900,14 +918,14 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes.py:74-87`).
+It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes/builtin.py:74-87`).
 </details>
 
 **E3.** On `(B, C, T)`, `x.cumsum(dim=1)` is accepted and `x.cumsum(dim=-1)` is not. Where is that decided, and what `Kind` does the accepted one get?
 
 <details><summary>Answer</summary>
 
-`"cumsum"` is in `_REDUCE_METHODS` with dim position 1 (`registry/names.py:56`), so its handler is `_dim_op(1)`. `norm_dim(1, 3) = 1 ≠ t = 2` → `elementwise_spec` → `POINTWISE` (one time-bearing input). With `dim=-1`, `norm_dim(-1, 3) = 2 == t` → "operates along the time axis (not streamable)" (`registry/pointwise.py:46-47`).
+`"cumsum"` is in `_REDUCE_METHODS` with dim position 1 (`registry/handlers/names.py:56`), so its handler is `_dim_op(1)`. `norm_dim(1, 3) = 1 ≠ t = 2` → `elementwise_spec` → `POINTWISE` (one time-bearing input). With `dim=-1`, `norm_dim(-1, 3) = 2 == t` → "operates along the time axis (not streamable)" (`registry/handlers/pointwise.py:46-47`).
 
 ```python
 show(last(lambda x: x.cumsum(dim=1), x))
@@ -924,7 +942,7 @@ x.cumsum(dim=-1)             -> UnsupportedOpError: node 'cumsum': operates alon
 
 <details><summary>Answer</summary>
 
-`_getitem` skips `None` when counting input dims (`registry/shape.py:69-70`): the entries map to input dims `0, 1, (new dim), 2`, so the time entry is `5:` → `CROP_HEAD`, `crop=5`; `rest_index` is `(:, :, None, :)`, with the time entry replaced by `:`; `time_dim` is 2, and `out_time_dim` comes from the shape runs: the output is `(B, C, 1, T − 5)`, so it is 3.
+`_getitem` skips `None` when counting input dims (`registry/handlers/shape.py:69-70`): the entries map to input dims `0, 1, (new dim), 2`, so the time entry is `5:` → `CROP_HEAD`, `crop=5`; `rest_index` is `(:, :, None, :)`, with the time entry replaced by `:`; `time_dim` is 2, and `out_time_dim` comes from the shape runs: the output is `(B, C, 1, T − 5)`, so it is 3.
 
 ```python
 show(last(lambda x: x[:, :, None, 5:], x))

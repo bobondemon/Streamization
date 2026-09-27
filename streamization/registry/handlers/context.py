@@ -7,8 +7,8 @@ import torch.nn as nn
 from torch.fx import Node
 from torch.utils._pytree import tree_flatten
 
-from ..errors import UnsupportedOpError
-from ..temporal import NodeInfo
+from ...errors import UnsupportedOpError
+from ...temporal import NodeInfo
 
 
 class NodeCtx:

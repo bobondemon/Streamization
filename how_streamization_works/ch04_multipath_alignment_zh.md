@@ -118,9 +118,9 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| `SYNC` 與 `POINTWISE` | `streamization/registry/helpers.py:50-78` `elementwise_spec`（分類在 `:166-167`） | 有 > 1 個不同的帶時間軸輸入才是 `SYNC` |
-| 時間軸靠右對齊 | `registry/helpers.py:59-63` | 每個輸入的時間維度離右端的距離必須相同（練習 E4） |
-| 沒時間軸的輸入 | `registry/helpers.py:64-73` | 在時間的位置上必須是 size 1（可廣播） |
+| `SYNC` 與 `POINTWISE` | `streamization/registry/handlers/helpers.py:50-78` `elementwise_spec`（分類在 `:166-167`） | 有 > 1 個不同的帶時間軸輸入才是 `SYNC` |
+| 時間軸靠右對齊 | `registry/handlers/helpers.py:59-63` | 每個輸入的時間維度離右端的距離必須相同（練習 E4） |
+| 沒時間軸的輸入 | `registry/handlers/helpers.py:64-73` | 在時間的位置上必須是 size 1（可廣播） |
 | Eq.(11)：相同 `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
 | 聯集區間 | `streamization/analysis.py:127-129` | `a = min`、`b = max` |
 | 幀數與 surplus | `streamization/analysis.py:207-216` | `N = min`，每條 surplus > 0 的分支一個 `sync` state |
@@ -135,7 +135,7 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 **分類。** registry 為每個逐元素 op 呼叫 `elementwise_spec`。其中 `ta` 是「帶時間軸的輸入」列表（每項是 `(輸入 node, 它的時間維)`）。函數前半做兩個 layout 檢查（上表第 2、3 列），最後幾行決定 kind：
 
 ```python
-# streamization/registry/helpers.py:74-78
+# streamization/registry/handlers/helpers.py:74-78
 names = {a.name for a, _ in ta}
 kind = Kind.SYNC if len(names) > 1 else Kind.POINTWISE
 spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
@@ -389,7 +389,7 @@ Repo 的形式對合流 node 本身（聯集區間）也適用，而且在分數
 
 (a) `SYNC`：它的兩個輸入 `mul` 與 `getitem`（`y[0]`）都帶時間軸，而且是不同的 node。兩者的 $b$ 相同，所以不需要 delay line。
 
-(b) `registry/helpers.py:59-63`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 $1 - 0 = 1$，`(B, C, T)` 是 $3 - 2 = 1$，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
+(b) `registry/handlers/helpers.py:59-63`：每個帶時間軸的輸入，其時間維度離 *右端* 的距離必須等於輸出的（`r − t == out_rank − out_t`）。`(T,)` 是 $1 - 0 = 1$，`(B, C, T)` 是 $3 - 2 = 1$，相同 — 這和 PyTorch 從右邊對齊的廣播規則一致。
 
 (c) offline 在長度 30 時可以跑，但 streamize 用另一個長度試跑模型時就失敗了：
 

@@ -12,11 +12,11 @@ from __future__ import annotations
 import torch.nn.functional as F
 from torch.fx import Node
 
-from ..errors import UnsupportedOpError
-from ..temporal import Kind
-from ..wrappers import AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time
+from ...errors import UnsupportedOpError
+from ...temporal import Kind
+from ...wrappers import AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time
 from .emit import ConvtOut, EmitCtx
-from .tables import P_BUILTIN
+from ..tables import P_BUILTIN
 
 
 # --------------------------------------------------------------------------------------

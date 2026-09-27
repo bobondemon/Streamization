@@ -226,7 +226,7 @@ def test_forbidden_installed_first_is_not_required():
 
 def test_reshape_wins_over_the_layout_sweep_either_way():
     """torch.reshape is in the layout list (P_FALLBACK) and registered as view (P_BUILTIN)."""
-    from streamization.registry import pointwise, shape
+    from streamization.registry.handlers import pointwise, shape
     from streamization.registry.tables import Registry
 
     for order in ((pointwise, shape), (shape, pointwise)):

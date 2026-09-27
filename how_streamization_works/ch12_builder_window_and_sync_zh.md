@@ -488,7 +488,7 @@ class StreamConv(nn.Module):
 
 `StreamPool`（`wrappers.py:59-76`）是同樣的想法：時間項 padding 設 0，`ceil_mode` 一律用 `False`（`ceil_mode` 的處理在 registry，第 9 章）。max-pool 的 FIFO 用 `-inf` 當 padding 值，padding 幀永遠不會成為最大值；如果用 0，輸入全為負數時就錯了（練習 E4）。
 
-④ 實際產生哪一種計算，由 registry 事先放在 `spec.recipe_args["type"]` 的那張便條決定（第 7 章、第 9 章 §2.11）。負責讀便條的程式叫 **recipe**，五個 WINDOW 的內建 recipe 都在 `registry/recipes.py`：
+④ 實際產生哪一種計算，由 registry 事先放在 `spec.recipe_args["type"]` 的那張便條決定（第 7 章、第 9 章 §2.11）。負責讀便條的程式叫 **recipe**，五個 WINDOW 的內建 recipe 都在 `registry/recipes/builtin.py`：
 
 | `recipe_args["type"]` | 產生的計算 |
 |---|---|
@@ -512,7 +512,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-`EmitCtx`（`registry/emit.py:39-117`）就是第 9 章 §2.11 裡那個 `ec`：**recipe 的工作台**。builder 沒有把自己交給 recipe，而是把「recipe 准許用的那一小部分」包成這個物件 —— 否則第三方每註冊一個 op，都得先讀懂 `_Builder` 的內部狀態。
+`EmitCtx`（`registry/recipes/emit.py:39-117`）就是第 9 章 §2.11 裡那個 `ec`：**recipe 的工作台**。builder 沒有把自己交給 recipe，而是把「recipe 准許用的那一小部分」包成這個物件 —— 否則第三方每註冊一個 op，都得先讀懂 `_Builder` 的內部狀態。
 
 | 成員 | 用途 |
 |---|---|
@@ -537,7 +537,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
 `conv_module` 這個 recipe 正是這樣做的：
 
 ```python
-# streamization/registry/recipes.py:27-31
+# streamization/registry/recipes/builtin.py:27-31
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -645,7 +645,7 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | tensor 小工具 | `builder.py:91-105` `cat / narrow / pad_time` | §1.4 |
 | 複製與三個修正 | `builder.py:172-180` `lookup / _copy_with`、`builder.py:182-188` `_register_module_node`、`builder.py:191-212` `emit_copy` | §1.5 |
 | window 的 FIFO 子圖 | `builder.py:246-266` `emit_window`、`builder.py:276-281` `_time_src` | §1.6 |
-| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:268-271` `emit_window_compute`, `registry/recipes.py` the recipes、`builder.py:107-114` `new_module` | §1.7 |
+| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:268-271` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:107-114` `new_module` | §1.7 |
 | 分支對齊 | `builder.py:220-243` `emit_sync` | §1.8 |
 | 兩張 graph、共用 root | `builder.py:428-439` `build_graphs` | §1.9 |
 

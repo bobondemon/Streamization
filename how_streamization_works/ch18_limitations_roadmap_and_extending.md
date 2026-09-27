@@ -42,7 +42,7 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 * `ceil_mode=True` pooling — the output count is `ceil` instead of `floor`, so the last window may be partial and needs a special flush rule. `AvgPool` with `count_include_pad=False` *and* time padding — the divisor of the first / last window differs from the interior (an exact-rewrite exercise, E2).
 * `linear` / `bilinear` interpolation — a window op with a fractional rate (roadmap). `reflect` / `replicate` / `circular` padding and `padding_mode != 'zeros'` — the pad values are *copies of frames*, so they are a window op with lookahead (roadmap).
-* `ConvTranspose` with explicit `output_size`, `*Cell` modules (use `nn.LSTM/GRU/RNN`), `split/chunk/unbind`, `einsum`, `bmm`, `gather/scatter`, `repeat/tile`, `PixelShuffle`, `Embedding`, and any *unknown* op: unknown leaf modules are **not** assumed pointwise even when the shapes match (`registry/core.py:141-142`), and the error message tells you to call `register_pointwise` if they are.
+* `ConvTranspose` with explicit `output_size`, `*Cell` modules (use `nn.LSTM/GRU/RNN`), `split/chunk/unbind`, `einsum`, `bmm`, `gather/scatter`, `repeat/tile`, `PixelShuffle`, `Embedding`, and any *unknown* op: unknown leaf modules are **not** assumed pointwise even when the shapes match (`registry/core.py:145-146`), and the error message tells you to call `register_pointwise` if they are.
 
 `GroupNorm` / `InstanceNorm` sit in the forbidden tables next to (c) items but belong to (a): they normalise over `(C, T)` / `T`.
 
@@ -56,10 +56,10 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 ### 1.3 Roadmap: what each item would take in this code base (`README.md:235-243`)
 
 * **Static-shape steady-state graph.** After warm-up at a multiple of `min_hop`, every `size` / `sub` / `floordiv` / `max` node the builder emits (`wrappers.py:36-76`) evaluates to the same integer on every call. A third `GraphModule` could be produced by running the forward graph once in steady state with an `fx.Interpreter`, recording the value of every int node, and replacing it by a constant (`narrow` with fixed `start/length`, `pad` with fixed amounts). `StateSpec.steady_frames` already gives the fixed buffer sizes. Warm-up would still use the dynamic graph.
-* **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b` unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame). `upsample_spec` (`registry/resample.py:58-59`) is where the mode check would be relaxed.
-* **Reflect / replicate / circular padding.** The left pad of `reflect` copies frames `1..pl` — so the first outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec` (`registry/window.py:150-151`) rejects it today. `circular` needs the *whole* sequence and stays in group (a).
+* **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b` unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame). `upsample_spec` (`registry/handlers/resample.py:58-59`) is where the mode check would be relaxed.
+* **Reflect / replicate / circular padding.** The left pad of `reflect` copies frames `1..pl` — so the first outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec` (`registry/handlers/window.py:150-151`) rejects it today. `circular` needs the *whole* sequence and stays in group (a).
 * **Causal / block-wise attention with a KV cache.** A new `Kind` (say `ATTN`) whose state is a growing key/value tensor: `S' = S`, `a = −inf` (like RNN, `analysis.py:151`), `b` unchanged for causal masks, `b + B−1` for block size `B`. The registry must inspect the mask; the builder emits the cache concat and the sliced attention. Follow the §3.4 checklist.
-* **Multiple time-bearing inputs.** `_time_inputs` (`analysis.py:87-98`) already collects several inputs per node, but the placeholder handling assumes one (`registry/core.py:128-132`, `analysis.py:292`, `wrappers.py:110-112`) and `StreamRunner.feed` takes one chunk. Each extra input needs its own `S = 1` anchor plus a SYNC at the first merge.
+* **Multiple time-bearing inputs.** `_time_inputs` (`analysis.py:87-98`) already collects several inputs per node, but the placeholder handling assumes one (`registry/core.py:132-136`, `analysis.py:292`, `wrappers.py:110-112`) and `StreamRunner.feed` takes one chunk. Each extra input needs its own `S = 1` anchor plus a SYNC at the first merge.
 * **Exact receptive-field sets on fractional paths.** Replace the interval `[a, b]` by a per-output-phase set (`s` intervals for a stride-`s` CONVT); `Report.receptive_field` would report the union and the phases.
 
 ## 2. Where it lives in the code
@@ -73,18 +73,18 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | dynamic ints | `axis.py:258-259`, `:274-284` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
 | final RNN state | `axis.py:285-288` | any consumer of `h_n` / `c_n` except `output` |
 | length check | `axis.py:210-222` `_expected_out_len`, `:225-255` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
-| forbidden tables | `registry/names.py:60-74` `_FORBIDDEN_FNS`, `registry/names.py:75-80` `_FORBIDDEN_METHODS`, `registry/names.py:81-96` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad, Embedding … |
-| ops with `dim` | `registry/names.py:48-59` tables → `_dim_op` `registry/pointwise.py:25-49` | reductions / softmax / flip / roll / cumsum / cat / stack along time; `dim=None` reductions |
-| conv | `registry/window.py:31-32`, `:40-41`, `:61`, `:66`, `:75-76` | `padding_mode != 'zeros'`, `'same'` with stride, weight on the time axis |
-| pooling | `registry/window.py:86-95` `_pool_params`, `:108-109`, `:130-131` | `ceil_mode`, `count_include_pad=False` + padding, `return_indices` |
-| pad | `registry/window.py:148-153` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
-| convT / upsample | `registry/resample.py:27-28`, `registry/resample.py:55-65` `upsample_spec` | explicit `output_size`, explicit `size`, non-nearest mode, non-integer factor |
-| RNN | `registry/recurrent.py:18-30` `_rnn_module` | bidirectional, time axis not where the module expects, non-constant `h0` |
-| getitem | `registry/shape.py:26-27`, `:52-55`, `:79-101` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
-| linear / matmul / norms | `registry/pointwise.py:57-58` `_linear`, `registry/pointwise.py:70-78` `_matmul`, `registry/pointwise.py:87-88` `_batchnorm`, `registry/pointwise.py:98-99`, `registry/pointwise.py:110-111` `_layernorm_*`, `registry/pointwise.py:121-122` `_softmax_module`, `registry/pointwise.py:131-132` `_glu_module` | contraction over time; training BN; normalised / split dims containing time |
-| elementwise | `registry/helpers.py:58`, `registry/helpers.py:63`, `registry/helpers.py:73` `elementwise_spec`; `registry/helpers.py:40` `single_time_input`; `registry/context.py:47` `in_time` | AT: time lost / misaligned; constant input varying along time; tuple consumed directly |
-| unknown ops | `registry/core.py:137-154` `extract` | unknown module / function / method → "use `register_pointwise()`" |
-| rates / builder | `analysis.py:123-126`; `builder.py:170`, `builder.py:175`, `registry/recipes.py:51`, `registry/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
+| forbidden tables | `registry/handlers/names.py:60-74` `_FORBIDDEN_FNS`, `registry/handlers/names.py:75-80` `_FORBIDDEN_METHODS`, `registry/handlers/names.py:81-96` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad, Embedding … |
+| ops with `dim` | `registry/handlers/names.py:48-59` tables → `_dim_op` `registry/handlers/pointwise.py:25-49` | reductions / softmax / flip / roll / cumsum / cat / stack along time; `dim=None` reductions |
+| conv | `registry/handlers/window.py:31-32`, `:40-41`, `:61`, `:66`, `:75-76` | `padding_mode != 'zeros'`, `'same'` with stride, weight on the time axis |
+| pooling | `registry/handlers/window.py:86-95` `_pool_params`, `:108-109`, `:130-131` | `ceil_mode`, `count_include_pad=False` + padding, `return_indices` |
+| pad | `registry/handlers/window.py:148-153` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
+| convT / upsample | `registry/handlers/resample.py:27-28`, `registry/handlers/resample.py:55-65` `upsample_spec` | explicit `output_size`, explicit `size`, non-nearest mode, non-integer factor |
+| RNN | `registry/handlers/recurrent.py:18-30` `_rnn_module` | bidirectional, time axis not where the module expects, non-constant `h0` |
+| getitem | `registry/handlers/shape.py:26-27`, `:52-55`, `:79-101` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
+| linear / matmul / norms | `registry/handlers/pointwise.py:57-58` `_linear`, `registry/handlers/pointwise.py:70-78` `_matmul`, `registry/handlers/pointwise.py:87-88` `_batchnorm`, `registry/handlers/pointwise.py:98-99`, `registry/handlers/pointwise.py:110-111` `_layernorm_*`, `registry/handlers/pointwise.py:121-122` `_softmax_module`, `registry/handlers/pointwise.py:131-132` `_glu_module` | contraction over time; training BN; normalised / split dims containing time |
+| elementwise | `registry/handlers/helpers.py:58`, `registry/handlers/helpers.py:63`, `registry/handlers/helpers.py:73` `elementwise_spec`; `registry/handlers/helpers.py:40` `single_time_input`; `registry/handlers/context.py:47` `in_time` | AT: time lost / misaligned; constant input varying along time; tuple consumed directly |
+| unknown ops | `registry/core.py:141-158` `extract` | unknown module / function / method → "use `register_pointwise()`" |
+| rates / builder | `analysis.py:123-126`; `builder.py:170`, `builder.py:175`, `registry/recipes/builtin.py:51`, `registry/handlers/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
 
 The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
 
@@ -93,28 +93,28 @@ The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_
 | `bad_softmax_over_time` | `builder.py:15` | `UnsupportedOpError` | `softmax`: `_dim_op`, `dim=-1` is time (a) |
 | `bad_mean_over_time` | `:23` | `UnsupportedOpError` | `mean`: `_dim_op`, `dim=2` is time (a) |
 | `bad_global_reduction` | `:28` | `UnsupportedOpError` | `max_1`: reduction over all dims (a) |
-| `bad_bidirectional_gru` | `registry/context.py:20` | `UnsupportedOpError` | `g`: `_rnn_module` bidirectional (a) |
+| `bad_bidirectional_gru` | `registry/handlers/context.py:20` | `UnsupportedOpError` | `g`: `_rnn_module` bidirectional (a) |
 | `bad_maxpool_ceil_mode` | `wrappers.py:34` | `UnsupportedOpError` | `body_0`: `_pool_params` ceil_mode (c) |
 | `bad_avgpool_count_include_pad` | `:50` | `UnsupportedOpError` | `body_0`: `_pool_params` (c, see E2) |
 | `bad_linear_interpolation` | `:55` | `UnsupportedOpError` | `body_0`: `upsample_spec` mode (c) |
-| `bad_attention` | `registry/context.py:47` | `UnsupportedOpError` | `att`: `_FORBIDDEN_MODULES` (a) |
+| `bad_attention` | `registry/handlers/context.py:47` | `UnsupportedOpError` | `att`: `_FORBIDDEN_MODULES` (a) |
 | `bad_flatten_time` | `wrappers.py:61` | `AxisTrackingError` | `body_1`: the `Linear(40, 3)` crashes at `2L` (b) |
 | `bad_positional_arange` | `:77` | `UnsupportedOpError` | `arange`: dynamic length consumer rule (a) |
 | `bad_linear_over_time` | `:82` | `AxisTrackingError` | `body_0`: `Linear(20, 20)` crashes at `2L` (b) |
 | `bad_groupnorm` | `wrappers.py:76` | `UnsupportedOpError` | `body_1`: `_FORBIDDEN_MODULES` (a) |
-| `bad_adaptive_pool` | `registry/context.py:79` | `UnsupportedOpError` | `body_0`: `_FORBIDDEN_MODULES` (a) |
+| `bad_adaptive_pool` | `registry/handlers/context.py:79` | `UnsupportedOpError` | `body_0`: `_FORBIDDEN_MODULES` (a) |
 | `bad_strided_time_slice` | `:97` | `UnsupportedOpError` | `getitem`: step ≠ 1 (b) |
 | `bad_time_prefix_slice` | `wrappers.py:91` | `UnsupportedOpError` | `getitem`: `[..., :5]` (b) |
 | `bad_batchnorm_training` | `:107` | `UnsupportedOpError` | `bn`: `_batchnorm` training (a) |
 | `bad_cat_along_time` | `:122` | `UnsupportedOpError` | `cat`: `_dim_op(is_cat)` (b) |
 | `bad_unknown_op` | `:127` | `UnsupportedOpError` | `cummax`: unknown function (c) |
-| `bad_final_hidden_reuse` | `registry/helpers.py:40` | `UnsupportedOpError` | `transpose`: consumes the final RNN state (a) |
+| `bad_final_hidden_reuse` | `registry/handlers/helpers.py:40` | `UnsupportedOpError` | `transpose`: consumes the final RNN state (a) |
 | `bad_lstm_cell` | `:145` | `UnsupportedOpError` | `getitem`: `x[:, 0]` removes time — the `GRUCell` is never reached (b/c) |
 
 The generic forbidden handler is tiny — it only fires when a time-bearing input is present, so the same op on a constant is still allowed:
 
 ```python
-# streamization/registry/helpers.py:91-96
+# streamization/registry/handlers/helpers.py:91-96
 def forbidden(reason: str) -> Callable:
     def h(ctx: NodeCtx) -> TemporalSpec:
         if not ctx.time_args():
@@ -126,7 +126,7 @@ def forbidden(reason: str) -> Callable:
 The two (c) rejections of pooling live in one helper shared by module and functional forms:
 
 ```python
-# streamization/registry/window.py:86-95
+# streamization/registry/handlers/window.py:86-95
 def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
     k = ntuple(kernel, nd)[ki]
     s = ntuple(kernel if stride is None else stride, nd)[ki]
@@ -139,12 +139,12 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/shape.py:31`, `:35`) may only be consumed by `output` (`axis.py:285-288`).
+The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/handlers/shape.py:31`, `:35`) may only be consumed by `output` (`axis.py:285-288`).
 
 The two extension points. Both register at `P_USER`, the top band, so a registered type beats the built-in (or forbidden) entry for itself or for a parent class (chapter 9 §2.10):
 
 ```python
-# streamization/registry/core.py:51-85
+# streamization/registry/core.py:55-89
 def _register(reg: Registry, target, handler: Callable, priority: int) -> None:
     """File `target` under the table its type calls for.
 
@@ -223,7 +223,7 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-Three different detectors fired: a registry handler (`_dim_op`, `registry/pointwise.py:47`), the `2L` shape probe (`axis.py:40` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:288`). Without the `Linear`, the `Flatten` alone is caught by the length check instead — the first line below checks that; then every one of the zoo's 20 rejected models is streamized and its exception type and failing node printed (the table of §2):
+Three different detectors fired: a registry handler (`_dim_op`, `registry/handlers/pointwise.py:47`), the `2L` shape probe (`axis.py:40` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:288`). Without the `Linear`, the `Flatten` alone is caught by the length check instead — the first line below checks that; then every one of the zoo's 20 rejected models is streamized and its exception type and failing node printed (the table of §2):
 
 ```python
 from model_zoo import Seq, ZOO
@@ -383,14 +383,14 @@ max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 * The FIFO of `avg` is initialised with `pl = 3` zero frames (ch06) and holds 3 in steady state — exactly the `F.pad(x, (3, 0))` of the offline module, now spread across calls.
 * The error is `5.96e-08`, not 0: `avg_pool1d` on chunk lengths 1/3/8/32 picks different kernels (§1.2, note 1).
 
-`res.forward_gm.code` shows the standard `emit_window` block twice (`cat` with the FIFO, `size`, `pad`, `narrow`, ch12) around the recipe's `avg_pool1d` call. If your op needs nothing beyond the buffering, the built-in `"pad"` recipe (`registry/recipes.py:74-92`) is a pure FIFO you can reuse by name.
+`res.forward_gm.code` shows the standard `emit_window` block twice (`cat` with the FIFO, `size`, `pad`, `narrow`, ch12) around the recipe's `avg_pool1d` call. If your op needs nothing beyond the buffering, the built-in `"pad"` recipe (`registry/recipes/builtin.py:74-92`) is a pure FIFO you can reuse by name.
 
 ### 3.4 Adding a new `Kind` — the checklist
 
 A handler can only express the existing kinds. A new temporal behaviour (e.g. `ATTN` with a KV cache, or `LINEAR_UPSAMPLE`) touches, in pipeline order:
 
 1. `temporal.py:14-24` — add the `Kind` member; add any new fields to `TemporalSpec` (`:27-46`).
-2. `registry/` — a handler returning the spec, in the op module of its family, registered from that module's `install(reg)` or via `register_handler` / `handler_for`.
+2. `registry/handlers/` — a handler returning the spec, in the op module of its family, registered from that module's `install(reg)` or via `register_handler` / `handler_for`. If the new kind's emit varies per op, its recipes go in `registry/recipes/` (see step 6 below).
 3. `axis.py:210-222` `_expected_out_len` — the `L → L'` rule, so `_check` validates your handler.
 4. `analysis.py:108-153` `_pass_rf` — the `S, a, b` update (`a = −inf` for recurrent kinds).
 5. `analysis.py:189-271` `_pass_counts` — `N(T)` and every carried state as a `StateSpec` (role name, initial frames, `frames` array for steady / max sizes).
@@ -427,10 +427,10 @@ x[..., :-3]  OK   kind=crop_tail crop=3 S=1 a=0 b=0 states=[('hold', 0)]
 x[..., 3:]   OK   kind=crop_head crop=3 S=1 a=3 b=3 states=[('drop', 3)]
 ```
 
-`x[..., :-c]` means "every frame except the last `c`": output `j` is input `j`, only the *decision to emit* is delayed until `c` more frames have arrived — a local rule (CROP_TAIL keeps a `hold` buffer of up to `c` frames, 0 initially, released never; the flush discards them). `x[..., c:]` drops the first `c` frames — a `drop` counter initialised to `c`, and `a = b = c` because output 0 is input `c`. `x[..., -c:]` means "the last `c` frames of the whole sequence": which frames those are is only known at `flush()`, and every earlier frame must be thrown away retroactively — there is no per-frame rule, so `registry/shape.py:94-95` rejects it.
+`x[..., :-c]` means "every frame except the last `c`": output `j` is input `j`, only the *decision to emit* is delayed until `c` more frames have arrived — a local rule (CROP_TAIL keeps a `hold` buffer of up to `c` frames, 0 initially, released never; the flush discards them). `x[..., c:]` drops the first `c` frames — a `drop` counter initialised to `c`, and `a = b = c` because output 0 is input `c`. `x[..., -c:]` means "the last `c` frames of the whole sequence": which frames those are is only known at `flush()`, and every earlier frame must be thrown away retroactively — there is no per-frame rule, so `registry/handlers/shape.py:94-95` rejects it.
 </details>
 
-**E2.** `bad_avgpool_count_include_pad` (`AvgPool1d(3, stride=1, padding=1, count_include_pad=False)`) is rejected at `registry/window.py:93-94`. Rewrite it with supported ops so that it is exactly equal offline *and* streams.
+**E2.** `bad_avgpool_count_include_pad` (`AvgPool1d(3, stride=1, padding=1, count_include_pad=False)`) is rejected at `registry/handlers/window.py:93-94`. Rewrite it with supported ops so that it is exactly equal offline *and* streams.
 
 <details><summary>Answer</summary>
 
@@ -475,7 +475,7 @@ The `ones` path is pointwise, so the two branches have identical `S, a, b` and t
 
 <details><summary>Answer</summary>
 
-`torch.cumsum` is in `_REDUCE_FNS` with dim position 1 (`registry/names.py:50`), so `_dim_op(1)` normalises the `dim` and compares it with the time axis (`registry/pointwise.py:46-47`):
+`torch.cumsum` is in `_REDUCE_FNS` with dim position 1 (`registry/handlers/names.py:50`), so `_dim_op(1)` normalises the `dim` and compares it with the time axis (`registry/handlers/pointwise.py:46-47`):
 
 ```python
 for label, f in [("torch.cumsum(x, dim=-1)", lambda x: torch.cumsum(x, dim=-1)), ("torch.cumsum(x, dim=1)", lambda x: torch.cumsum(x, dim=1))]:

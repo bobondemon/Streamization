@@ -164,7 +164,7 @@ def test_builtin_recipes_are_all_registered():
 
 def test_custom_convt_recipe_returns_convtout(streams_equal):
     """A CONVT recipe hands back the bias separately: it is added after the overlap-add."""
-    from streamization.registry.recipes import convt_module
+    from streamization.registry.recipes.builtin import convt_module
 
     calls = []
 

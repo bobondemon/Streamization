@@ -490,7 +490,7 @@ class StreamConv(nn.Module):
 
 Which computation ④ actually emits is decided by the note the registry left in
 `spec.recipe_args["type"]` (chapter 7, chapter 9 §2.11). The code that reads that note is a
-**recipe**, and the five built-in WINDOW recipes are in `registry/recipes.py`:
+**recipe**, and the five built-in WINDOW recipes are in `registry/recipes/builtin.py`:
 
 | `recipe_args["type"]` | emitted compute step |
 |---|---|
@@ -516,7 +516,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
     return EmitCtx(self, n, spec, x, src)
 ```
 
-`EmitCtx` (`registry/emit.py:39-117`) is the `ec` of chapter 9 §2.11: **a recipe's workbench**.
+`EmitCtx` (`registry/recipes/emit.py:39-117`) is the `ec` of chapter 9 §2.11: **a recipe's workbench**.
 The builder does not hand itself to the recipe; it wraps the small part a recipe is allowed to
 use in this object — otherwise registering an op would mean first understanding `_Builder`'s
 internal state.
@@ -550,7 +550,7 @@ padding, wrap it in a `StreamConv` — do not write `m.padding = 0`.
 The `conv_module` recipe does exactly that:
 
 ```python
-# streamization/registry/recipes.py:27-31
+# streamization/registry/recipes/builtin.py:27-31
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -658,7 +658,7 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | tensor helpers | `builder.py:91-105` `cat / narrow / pad_time` | §1.4 |
 | copying and the three fixes | `builder.py:172-180` `lookup / _copy_with`, `builder.py:182-188` `_register_module_node`, `builder.py:191-212` `emit_copy` | §1.5 |
 | the window's FIFO subgraph | `builder.py:246-266` `emit_window`, `builder.py:276-281` `_time_src` | §1.6 |
-| compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:268-271` `emit_window_compute`, `registry/recipes.py` the recipes, `builder.py:107-114` `new_module` | §1.7 |
+| compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:268-271` `emit_window_compute`, `registry/recipes/builtin.py` the recipes, `builder.py:107-114` `new_module` | §1.7 |
 | aligning branches | `builder.py:220-243` `emit_sync` | §1.8 |
 | two graphs, shared root | `builder.py:428-439` `build_graphs` | §1.9 |
 

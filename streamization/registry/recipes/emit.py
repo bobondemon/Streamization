@@ -23,9 +23,9 @@ from typing import Any, Callable, NamedTuple, Optional
 import torch.nn as nn
 from torch.fx import Graph, Node
 
-from ..errors import UnsupportedOpError
-from ..temporal import Kind, TemporalSpec
-from .tables import P_USER, REGISTRY, Registry
+from ...errors import UnsupportedOpError
+from ...temporal import Kind, TemporalSpec
+from ..tables import P_USER, REGISTRY, Registry
 
 
 class ConvtOut(NamedTuple):

@@ -5,7 +5,7 @@ import torch.nn as nn
 from torch.fx import Node
 from torch.utils._pytree import tree_flatten
 
-from ..temporal import Kind, TemporalSpec
+from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import const_spec, single_time_input, tensor_rank
 

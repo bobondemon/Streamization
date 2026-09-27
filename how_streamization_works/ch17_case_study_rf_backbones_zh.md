@@ -320,7 +320,7 @@ add_2             sync      - - -  -  8  1/8  -15  19  35  19  ...      # residu
 
 <details><summary>參考解答</summary>
 
-`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry/shape.py:86-87`，第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的 `MaxPool2d(1, stride)` 的原因。不必改 `Bottleneck`，單獨一個 strided slice 就能看到這個錯誤：
+`UnsupportedOpError("getitem", "strided slicing on the time axis is not supported")`（`registry/handlers/shape.py:86-87`，第 18 章）。數字不會變：strided slice 就是同一個視窗（`k = 1`、stride `s`、無 padding），這正是移植版改用等價的 `MaxPool2d(1, stride)` 的原因。不必改 `Bottleneck`，單獨一個 strided slice 就能看到這個錯誤：
 
 ```python
 from streamization.errors import UnsupportedOpError

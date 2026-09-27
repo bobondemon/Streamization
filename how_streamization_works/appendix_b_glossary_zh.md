@@ -59,7 +59,7 @@
 | 名詞 | 定義 | 參見 |
 |---|---|---|
 | delay line（延遲線）/ sync surplus | `SYNC` node 上逐分支的 FIFO，存放較快的分支已吐出、但最慢的分支還沒吐出的幀：`surplus_i(T) = N_i(T) − min_j N_j(T)`，以分支 `i` 自己的幀為單位。只有 surplus 曾經為正時才會建立 `sync` state。`analysis.py:207-216`、`builder.py:220-243` `emit_sync`。 | [ch04 §1.3](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
-| dilation（擴張）/ `k_eff` | 大小 `k`、dilation `d` 的 kernel 等同於大小 `k_eff = d·(k − 1) + 1` 的稠密 kernel；所有公式都用 `k_eff`。`temporal.py:33`、`registry/window.py:15-16`。 | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
+| dilation（擴張）/ `k_eff` | 大小 `k`、dilation `d` 的 kernel 等同於大小 `k_eff = d·(k − 1) + 1` 的稠密 kernel；所有公式都用 `k_eff`。`temporal.py:33`、`registry/handlers/window.py:15-16`。 | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | drop state | 一個 shape `('T',)` 的 `int8` 張量，用它的 *長度* 記錄串流開頭還要丟掉幾幀：transposed conv 為 `max(0, p − s·N_in)`，`CROP_HEAD` 為 `max(0, c − N_in)`；steady state 時 0 bytes。`analysis.py:234-236, 242-245`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.3](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 
 ### E
@@ -97,7 +97,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry/window.py:36-43`（`_conv_module`）。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
+| left / right padding（左 / 右填補，`pl`、`pr`） | `WINDOW` op 在時間軸上的 padding。`pl` 成為 FIFO 的初始內容並把 `a` 移動 `−pl·S`；`pr` 只會由 `flush` 注入。`padding="same"` 依 PyTorch 的方式拆分。`temporal.py:35-36`、`registry/handlers/window.py:36-43`（`_conv_module`）。 | [ch06 §1.1](ch06_exact_fifo_semantics_zh.md)、[ch09 §2.5](ch09_registry_op_handlers_zh.md) |
 | `length_step` | 軸追蹤用的第二個序列長度是 `L + length_step`（預設 `2L`）。只在 `L0 + k·P` 才合法的模型必須傳 `length_step=P`；否則 `axis.py:134-146` 會搜尋 smooth number 並警告。 | [ch08 §1.2](ch08_axis_tracking_zh.md)、[ch16 §1.3](ch16_case_study_demucs_dns48_zh.md) |
 | lookahead（前瞻） | `max(b, 0)`：一個輸出幀需要錨點 *之後* 多少個網路輸入幀。串流的前 `b` 個輸入幀什麼都不吐；exact streamer 的延遲是 `lookahead + hop`。`temporal.py:147-149`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md)、[ch16 §1.4](ch16_case_study_demucs_dns48_zh.md) |
 
@@ -130,7 +130,7 @@
 |---|---|---|
 | rate（幀率） | `1/S`：node 每個網路輸入幀吐出的幀數（`1, 1/2, 3/2, …`）；報表的 `rate` 欄。`temporal.py:135-137`。 | [ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
 | receptive field（感受野，`rf`） | 一個輸出幀可能依賴的網路輸入幀數：`rf = b − a + 1`（Distill 的 `r_0`，式 2）；RNN 之後為 `inf`。這是 *理論* 感受野，串流緩衝必須完整涵蓋它。`temporal.py:139-145`。 | [ch03 §1.1](ch03_receptive_field_single_path_zh.md) |
-| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry/core.py:71-85`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
+| `register_pointwise` | 擴充用的掛鉤：把某個函式、method 名稱或 module 型別宣告為沿時間 pointwise，registry 就不再拒絕它（`register_handler` 則安裝自訂 handler）。`registry/core.py:75-89`。 | [ch09 §2.10](ch09_registry_op_handlers_zh.md) |
 
 ### S
 
@@ -141,7 +141,7 @@
 | `StateSpec` | 一個攜帶的 state：`name`、`owner`、`role`（`fifo`、`sync`、`tail`、`drop`、`hold`、`h`、`c`）、含 `'B'` / `'T'` 的符號 `shape`、`dtype`、`init_frames` / `init_value` / `init_tensor`、`steady_frames`、`max_frames`、`frame_numel`，以及 `bytes_steady` / `bytes_max`。`temporal.py:54-104`。 | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | steady state（穩態） | warm-up 之後的狀態：在 `min_hop` 的倍數處，每個 `N_n(T)` 都是呼叫次數的仿射函數、斜率 `hop / S_n`，因此每個 state 大小與每次呼叫的 shape 都固定。在 `T_steady = T_max` 處讀取。`README.md:119-121`。 | [ch06 §1.6](ch06_exact_fifo_semantics_zh.md)、[ch11 §3.2](ch11_analysis_counts_and_states_zh.md) |
 | `StreamizeResult` | `streamize()` 的回傳值：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、`analysis`（即 `Report`）、`example_batch`、`time_dim`，加上 `init_state()` 與 `runner()`。`temporal.py:152-181`。 | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
-| `SYNC` node（同步節點） | 有兩個以上 *相異* 帶時間軸輸入的 node（residual `add`、channel 方向的 `cat`）。分析要求 `S` 相等，取聯集區間 `[min a_i, max b_i]`，吐出 `min_i N_i` 幀，並在幀數不同處插入 delay line。`registry/helpers.py:50-78` `elementwise_spec`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
+| `SYNC` node（同步節點） | 有兩個以上 *相異* 帶時間軸輸入的 node（residual `add`、channel 方向的 `cat`）。分析要求 `S` 相等，取聯集區間 `[min a_i, max b_i]`，吐出 `min_i N_i` 幀，並在幀數不同處插入 delay line。`registry/handlers/helpers.py:50-78` `elementwise_spec`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
 
 ### T
 

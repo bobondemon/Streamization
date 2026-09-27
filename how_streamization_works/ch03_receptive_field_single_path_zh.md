@@ -156,8 +156,8 @@ $$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S
 |---|---|---|
 | `S, a, b` 欄位 | `streamization/temporal.py:119-121` `NodeInfo.S/a/b` | `Fraction`（第 5 章會出現分數 `S`）；RNN 的 `a = −inf` |
 | `rf`、`lookahead` | `streamization/temporal.py:139-149` | `b − a + 1`（`a = −inf` 時為 `inf`）；`max(b, 0)` |
-| `k_eff`（dilation） | `streamization/registry/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
-| 從 conv 讀出 `k, s, d, pl` | `streamization/registry/window.py:33-45`（`_conv_module` 內） | 取時間軸那一項；`"same"` 的拆法 |
+| `k_eff`（dilation） | `streamization/registry/handlers/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
+| 從 conv 讀出 `k, s, d, pl` | `streamization/registry/handlers/window.py:33-45`（`_conv_module` 內） | 取時間軸那一項；`"same"` 的拆法 |
 | 輸入 node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
 | pointwise / layout | `streamization/analysis.py:130-131` | 沿用 `(S, a, b)` |
 | **window 規則** | `streamization/analysis.py:132-135` | §1.6 的正向規則 |
@@ -170,7 +170,7 @@ $$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S
 **一個 conv 的 `k, s, pl` 從哪來。** 分析開始前，registry 為每個 node 讀出它沿時間軸的參數（第 9 章）。對 `nn.Conv1d` / `Conv2d`：
 
 ```python
-# streamization/registry/window.py:33-45
+# streamization/registry/handlers/window.py:33-45
 k = m.kernel_size[ki]
 s = m.stride[ki]
 d = m.dilation[ki]
@@ -189,7 +189,7 @@ else:
 `m` 是 conv module；`ki` 是時間軸在 kernel 參數裡的位置（1-D 永遠是 0，2-D 則挑出 H 或 W 那一項）。數字 padding 兩端相同（`pl = pr`）；`"same"` 把總量 `d·(k − 1)` 拆成左 `total // 2`、右其餘。這些值再和 dilation 一起放進 node 的 `TemporalSpec`（第 7 章），`k_eff` 就在這裡算出來：
 
 ```python
-# streamization/registry/window.py:15-20
+# streamization/registry/handlers/window.py:15-20
 def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
     spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
                         pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)

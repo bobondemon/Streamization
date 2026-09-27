@@ -39,7 +39,8 @@ import sys
 DOCS = pathlib.Path(__file__).resolve().parent.parent     # how_streamization_works/
 ROOT = DOCS.parent                                        # the repository root
 EXTRA_DOCS = ["README.md", "README_zh.md", "PLAN.md"]
-SEARCH_DIRS = ["streamization", "streamization/registry", "model_zoo", "tests", ""]
+SEARCH_DIRS = ["streamization", "streamization/registry", "streamization/registry/handlers",
+               "streamization/registry/recipes", "model_zoo", "tests", ""]
 
 errors: list[str] = []
 notes: list[str] = []

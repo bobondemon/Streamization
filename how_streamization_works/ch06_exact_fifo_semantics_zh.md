@@ -136,7 +136,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | placeholder / pointwise | `analysis.py:194-196, 205-206` | `T`、`N_in` |
 | window 計數與 FIFO 大小 | `analysis.py:217-222` | `k_fwd`、`pl + N_in − s·N` |
 | `k_fwd` | `streamization/temporal.py:48-51` | `max(k_eff, s)` |
-| padding 值 | `streamization/temporal.py:37`、`registry/window.py:111, 136` | `NEG_INF if kind == "max" else 0.0` |
+| padding 值 | `streamization/temporal.py:37`、`registry/handlers/window.py:111, 136` | `NEG_INF if kind == "max" else 0.0` |
 | convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`、`drop`、`hold`、`h`/`c` |
 | init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:64-67` | `frames[T_steady]`、`frames.max()` |
 | bytes | `temporal.py:77-91` | 幀數 × 每幀元素數 × dtype 大小 |

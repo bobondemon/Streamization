@@ -38,9 +38,12 @@ Streamization/
     errors.py       StreamizationError, UnsupportedOpError(node, reason), AxisTrackingError, AlignmentError
     temporal.py     Kind, TemporalSpec, StateSpec, NodeInfo, StreamizeResult(init_state / runner)
     axis.py         ShapeProp 三次（L、2L、B+1）推論時間/batch 軸；classify_graph；一致性檢查
-    registry/       (op, target / module type) -> handler；pointwise / reduction / 禁止 op 表；
-                    priority band 表格、register_pointwise() / register_handler() / scoped()、
-                    以及 emit 端的 register_recipe()
+    registry/       tables.py 三張 handler 表 + recipe 表、priority band；core.py install_builtins /
+                    extract / register_pointwise() / register_handler() / scoped()
+      handlers/     (op, target / module type) -> TemporalSpec：context / helpers / names 加上
+                    window / resample / recurrent / pointwise / shape 逐 op family；禁止 op 表
+      recipes/      備妥的輸入 node -> 輸出 node：emit.py 的 EmitCtx 與 register_recipe()、
+                    builtin.py 九個內建 recipe（RNN 沒有 recipe，留在 builder）
     analysis.py     S/a/b、最小 hop H、frame 數模擬 N_n(T)、sync 判定與 surplus、StateSpec 大小、sync_details()
     builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（StreamConv/StreamPool/StreamConvT/FnConvT/AddBias）
     runner.py       StreamRunner(feed / flush / run / reset)、concat_outputs、verify_equivalence

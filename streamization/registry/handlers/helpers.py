@@ -1,7 +1,7 @@
 """Spec constructors and argument helpers shared by every handler family.
 
-This module is a strict leaf: it imports nothing from its siblings, so the handler modules
-can all depend on it without creating an import cycle.
+This module imports nothing from the op modules (only `context`), so all of them may depend
+on it without creating an import cycle.
 """
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from typing import Callable, Optional
 
 from torch.fx import Node
 
-from ..errors import AxisTrackingError, UnsupportedOpError
-from ..temporal import Kind, TemporalSpec
+from ...errors import AxisTrackingError, UnsupportedOpError
+from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 
 

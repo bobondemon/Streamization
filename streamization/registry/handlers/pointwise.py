@@ -10,15 +10,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..errors import AxisTrackingError
-from ..temporal import Kind, TemporalSpec
+from ...errors import AxisTrackingError
+from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import (const_spec, elementwise_spec, forbidden, layout_spec, norm_dim,
                       single_time_input, tensor_rank)
 from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
                     _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
                     _UNARY_MODULES)
-from .tables import P_FALLBACK
+from ..tables import P_FALLBACK
 from torch.fx import Node
 
 

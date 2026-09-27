@@ -78,7 +78,7 @@ module's arguments. The next point is why they are separated.
 
 * `emit_crop_head` (`builder.py:389-400`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
 * `emit_crop_tail` (`builder.py:408-418`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
-* `_rest_index` (`builder.py:402-406`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/shape.py:78`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
+* `_rest_index` (`builder.py:402-406`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/handlers/shape.py:78`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
 
 ## 2. Where it lives in the code
 

@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..temporal import Kind, TemporalSpec
+from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import bind_args, const_spec, ntuple, single_time_input, spatial_index, tensor_rank
 

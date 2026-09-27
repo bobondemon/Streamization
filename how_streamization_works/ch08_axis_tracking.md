@@ -74,7 +74,7 @@ def run_node(self, n):
         raise AxisTrackingError(n.name, f"fails when the {self.what} ({type(e).__name__}: {msg})") from e
 ```
 
-Chapter 2's exercise E4 explains why `run_node` is rewritten: the stock `ShapeProp` prints the whole traceback on an exception and re-raises it as a `RuntimeError`, while `_Prop` turns it into a one-line `AxisTrackingError` that names the node. `what` is one of `"example input is run"`, `"sequence length changes"`, `"batch size changes"`, so the message says *which* run broke (§3.2). Lines 41–53 then, like the stock version, use `map_aggregate` to store a `TensorMetadata` per tensor (a GRU returning `(y, h)` therefore gets a tuple), plus an extra `meta["type"]`. `run_shape_props` re-raises the error `from None` at `registry/helpers.py:87-88`, removing the Interpreter's "While executing …" noise.
+Chapter 2's exercise E4 explains why `run_node` is rewritten: the stock `ShapeProp` prints the whole traceback on an exception and re-raises it as a `RuntimeError`, while `_Prop` turns it into a one-line `AxisTrackingError` that names the node. `what` is one of `"example input is run"`, `"sequence length changes"`, `"batch size changes"`, so the message says *which* run broke (§3.2). Lines 41–53 then, like the stock version, use `map_aggregate` to store a `TensorMetadata` per tensor (a GRU returning `(y, h)` therefore gets a tuple), plus an extra `meta["type"]`. `run_shape_props` re-raises the error `from None` at `registry/handlers/helpers.py:87-88`, removing the Interpreter's "While executing …" noise.
 
 ### 2.2 The rule itself
 
@@ -121,7 +121,7 @@ if length_step is None and d != L:
 * `_extend(x, t, d)` appends `d` copies of frame 0 along the time axis `t`, so the first candidate `d = L` is exactly `2L`; the smooth numbers come after it. If the user passed `length_step`, only that one is tried.
 * If every candidate fails (the `for … else`), the first failure is raised — usually the most meaningful one.
 
-The batch run (`registry/helpers.py:56-63`) is optional: if it fails, a warning says "batch axis tracking disabled: node '…' …; pass batch_dim=None to silence" and every `batch_dim` becomes `None` (§3.5). Line 156 finally runs the original input once more, so that `node.meta` is left at the base shapes for the later stages.
+The batch run (`registry/handlers/helpers.py:56-63`) is optional: if it fails, a warning says "batch axis tracking disabled: node '…' …; pass batch_dim=None to silence" and every `batch_dim` becomes `None` (§3.5). Line 156 finally runs the original input once more, so that `node.meta` is left at the base shapes for the later stages.
 
 ### 2.4 The consistency check
 
@@ -142,7 +142,7 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     return None
 ```
 
-These are the offline output-length formulas of chapter 3 (conv) and chapter 5 (transposed conv, upsample, crop). `_check` first handles a few special cases: a `CONST` whose output nevertheless varies with the length (`registry/window.py:28-29`, e.g. an `arange` over a dynamic length), a non-`CONST` whose time axis became `None` (`registry/window.py:35-36`, "time axis lost"), and placeholders, `output` nodes and tuple outputs (skipped). It then picks a reference input (`registry/window.py:40-48`: the first input node whose time dim equals `spec.time_dim`) and compares once for each of the base and longer runs:
+These are the offline output-length formulas of chapter 3 (conv) and chapter 5 (transposed conv, upsample, crop). `_check` first handles a few special cases: a `CONST` whose output nevertheless varies with the length (`registry/handlers/window.py:28-29`, e.g. an `arange` over a dynamic length), a non-`CONST` whose time axis became `None` (`registry/handlers/window.py:35-36`, "time axis lost"), and placeholders, `output` nodes and tuple outputs (skipped). It then picks a reference input (`registry/handlers/window.py:40-48`: the first input node whose time dim equals `spec.time_dim`) and compares once for each of the base and longer runs:
 
 ```python
 # streamization/axis.py:250-255
@@ -158,7 +158,7 @@ for run in ("base", "longer"):
 
 ### 2.5 The main loop and deferred errors
 
-`classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`registry/window.py:76-89`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
+`classify_graph` handles the nodes in topological order. For each node it first checks two argument rules (`registry/handlers/window.py:76-89`, §1.4): an input tagged `dyn_time` may only flow into `_DYN_OK_METHODS = {view, reshape, expand, new_zeros, new_ones, new_full, new_empty, size}`, `torch.reshape`, integer-producing arithmetic, or `output`; an input tagged `final_state` only into `output` or a tuple `getitem`. Then it calls the handler:
 
 ```python
 # streamization/axis.py:289-298
@@ -255,7 +255,7 @@ node 'mha': more than one dim ([1, 2]) varies with the sequence length: time axi
 UnsupportedOpError node 'mha': attention over the time axis is not streamable
 ```
 
-`run_shape_props` finds two varying dims in `mha`'s result (`(y, attention weights)`, the latter `(B, T, T)`) and *stores* the error. But `classify_graph` runs the handler first (`_FORBIDDEN_MODULES`, `registry/names.py:84`), so the user sees its `UnsupportedOpError`.
+`run_shape_props` finds two varying dims in `mha`'s result (`(y, attention weights)`, the latter `(B, T, T)`) and *stores* the error. But `classify_graph` runs the handler first (`_FORBIDDEN_MODULES`, `registry/handlers/names.py:84`), so the user sees its `UnsupportedOpError`.
 
 ### 3.4 The `length_step` search and its warning
 
@@ -345,7 +345,7 @@ UnsupportedOpError node 'mul': uses the dynamic time length from 'size' (only vi
 
 `x.size(0)` is a harmless integer (`dyn_time = False`), `x.size(-1)` is the dynamic one; `view` is allowed to use it — the builder later replaces that entry with the chunk's actual size (`rewrite_time_size`, chapter 12 §1.5).
 
-The test file `tests/test_axis.py` covers every rule of this chapter: layout chains (`:10-27`), merged axes (`registry/context.py:17-23`), crops (`registry/context.py:26-50`), constants varying along time (`registry/context.py:63-72`), dynamic lengths (`registry/context.py:76-88`), RNN tuple outputs and the final-state rule (`:104-123`), batch tracking (`registry/helpers.py:34-40`), names of failing nodes (`registry/helpers.py:44-54`).
+The test file `tests/test_axis.py` covers every rule of this chapter: layout chains (`:10-27`), merged axes (`registry/handlers/context.py:17-23`), crops (`registry/handlers/context.py:26-50`), constants varying along time (`registry/handlers/context.py:63-72`), dynamic lengths (`registry/handlers/context.py:76-88`), RNN tuple outputs and the final-state rule (`:104-123`), batch tracking (`registry/handlers/helpers.py:34-40`), names of failing nodes (`registry/handlers/helpers.py:44-54`).
 
 ## 4. Exercises
 
@@ -381,7 +381,7 @@ Deep output lengths are about `L/32`; 7 more input frames may leave them unchang
 
 <details><summary>Answer</summary>
 
-`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/names.py:66`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
+`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/handlers/names.py:66`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/handlers/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
 </details>
 
 ## Next

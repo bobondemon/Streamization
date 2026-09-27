@@ -15,7 +15,7 @@ from torch.fx import Graph, GraphModule, Node
 from torch.fx.node import map_arg
 
 from .analysis import Analysis, _convt_consts
-from .registry.emit import EmitCtx, lookup_recipe
+from .registry.recipes.emit import EmitCtx, lookup_recipe
 from .errors import UnsupportedOpError
 from .temporal import Kind, NodeInfo, TemporalSpec
 

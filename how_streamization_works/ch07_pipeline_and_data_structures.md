@@ -125,7 +125,7 @@ crop: int = 0                    # CROP_HEAD / CROP_TAIL amount
 kernel_index: Optional[int] = None   # which entry of (kH, kW) is the time entry (2d ops)
 batch_first: Optional[bool] = None   # RNN family
 out_time_dim: Optional[int] = None   # time dim of the output (LAYOUT may move it)
-recipe_args: Optional[dict] = None   # {"type": <which recipe>, **its args}; see registry/emit.py
+recipe_args: Optional[dict] = None   # {"type": <which recipe>, **its args}; see registry/recipes/emit.py
 extra: dict = field(default_factory=dict)
 ```
 
@@ -134,25 +134,25 @@ Field by field:
 * `time_dim` is the time dim of the *input* tensor, `out_time_dim` that of the *output*. They differ only for `LAYOUT` nodes (the CRNN's `transpose`: 2 → 1); both are `None` for `CONST`.
 * `k_eff, s, pl, pr, pad_value` are the window parameters of chapters 3 and 6, used only by `WINDOW`. `k_eff = d·(k − 1) + 1` already folds the dilation in; the raw `k` and `d` are also kept in `extra["k"]`, `extra["d"]`.
 * `f` (`UPSAMPLE`), `p`, `op` (`CONVT`), `crop` (`CROP_*`) are the other kinds' own parameters (chapter 5).
-* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of a padding tuple (`registry/emit.py:70` `EmitCtx.ki`; chapter 12 §1.7).
+* `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of a padding tuple (`registry/recipes/emit.py:70` `EmitCtx.ki`; chapter 12 §1.7).
 * `batch_first` is used only by RNNs: is the input `(B, T, C)` or `(T, B, C)`.
 * `recipe_args` is the note the handler leaves for the emit stage (e.g. `{"type": "conv_module", "nd": 1, "target": "c1"}`): `"type"` says which recipe takes over, and the remaining keys are that recipe's arguments. The registry decides "what this op is", the recipe reads `recipe_args` to decide "how to re-emit it" (ch09 §2.11).
 * `extra` is a bag of flags passed between stages; the table below lists every key the code base uses. Many of them are only needed in later chapters; for now it is enough to know they exist:
 
 | key | set at | read at | meaning |
 |---|---|---|---|
-| `placeholder` | `registry/core.py:132` | `axis.py:236`, `analysis.py:113, 194, 292` | this is the graph input; `S = 1, a = b = 0` |
-| `output` | `registry/pointwise.py:141` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
-| `outputs` | `registry/recurrent.py:35` (RNN) | `registry/context.py:46`, `registry/shape.py:24`, `axis.py:232, 286`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
-| `final_state_outputs`, `final_state` | `registry/recurrent.py:36`, `registry/shape.py:31, 35` | `axis.py:287` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
-| `dyn_time` | `registry/shape.py:42, 44, 126, 134, 150` | `axis.py:277`, `registry/shape.py:43, 133` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
-| `shape_of`, `rank` | `registry/shape.py:111, 125` | `registry/shape.py:39-41` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
-| `rewrite_time_size` | `registry/shape.py:139` (`view` / `reshape`) | `builder.py:199` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
-| `rest_index` | `registry/shape.py:96, 100` | `builder.py:403` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
-| `runs` | `axis.py:297` | `registry/context.py:54`, `analysis.py:253` | the shapes this node had in chapter 8's three `ShapeProp` runs |
-| `time_inputs` | `registry/helpers.py:77`, `registry/pointwise.py:82` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
-| `k`, `d` | `registry/window.py:18-19`, `registry/resample.py:16-17` | (report / debugging) | the raw kernel size and dilation |
-| `h0`, `h0_value` | `registry/recurrent.py:37`, `analysis.py:300` | `analysis.py:275-281, 298` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
+| `placeholder` | `registry/core.py:136` | `axis.py:236`, `analysis.py:113, 194, 292` | this is the graph input; `S = 1, a = b = 0` |
+| `output` | `registry/handlers/pointwise.py:141` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
+| `outputs` | `registry/handlers/recurrent.py:35` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`, `axis.py:232, 286`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
+| `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:287` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:277`, `registry/handlers/shape.py:43, 133` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
+| `shape_of`, `rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:39-41` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
+| `rewrite_time_size` | `registry/handlers/shape.py:139` (`view` / `reshape`) | `builder.py:199` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
+| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:403` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
+| `runs` | `axis.py:297` | `registry/handlers/context.py:54`, `analysis.py:253` | the shapes this node had in chapter 8's three `ShapeProp` runs |
+| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:82` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
+| `k`, `d` | `registry/handlers/window.py:18-19`, `registry/handlers/resample.py:16-17` | (report / debugging) | the raw kernel size and dilation |
+| `h0`, `h0_value` | `registry/handlers/recurrent.py:37`, `analysis.py:300` | `analysis.py:275-281, 298` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
 
 `k_fwd` is the only derived property of `TemporalSpec`:
 
@@ -285,8 +285,8 @@ The three subclasses of `StreamizationError` all carry `(node, reason)`, formatt
 
 | exception | meaning | raised at |
 |---|---|---|
-| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:170, 175, 281`, `registry/emit.py:144`, `registry/recipes.py:51` (mostly defensive) |
-| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:40` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/helpers.py:58, 63, 87`, `registry/shape.py:91`, `registry/pointwise.py:78` (time axis lost); `axis.py:180` re-raises it |
+| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:170, 175, 281`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51` (mostly defensive) |
+| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:40` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:78` (time axis lost); `axis.py:180` re-raises it |
 | `AlignmentError` | the inputs of a multi-input node have different `S` (chapter 4) | only `analysis.py:126` |
 
 ## 3. Worked example: the CRNN's data structures

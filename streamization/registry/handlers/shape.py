@@ -6,12 +6,12 @@ import operator
 import torch
 from torch.fx import Node
 
-from ..errors import AxisTrackingError
-from ..temporal import Kind, TemporalSpec
+from ...errors import AxisTrackingError
+from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import const_spec, elementwise_spec, layout_spec, norm_dim, tensor_rank
 from .names import _INT_ARITH_FNS, _VIEW_METHODS
-from .tables import P_FALLBACK
+from ..tables import P_FALLBACK
 
 
 def _getitem(ctx: NodeCtx) -> TemporalSpec:

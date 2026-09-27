@@ -118,9 +118,9 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 
 | concept | code | note |
 |---|---|---|
-| `SYNC` vs `POINTWISE` | `streamization/registry/helpers.py:50-78` `elementwise_spec` (the decision at `:166-167`) | `SYNC` iff > 1 distinct time-bearing input |
-| time axes right-aligned | `registry/helpers.py:59-63` | every input's time dim must be the same distance from the right (exercise E4) |
-| inputs without a time axis | `registry/helpers.py:64-73` | must have size 1 at the time position (broadcastable) |
+| `SYNC` vs `POINTWISE` | `streamization/registry/handlers/helpers.py:50-78` `elementwise_spec` (the decision at `:166-167`) | `SYNC` iff > 1 distinct time-bearing input |
+| time axes right-aligned | `registry/handlers/helpers.py:59-63` | every input's time dim must be the same distance from the right (exercise E4) |
+| inputs without a time axis | `registry/handlers/helpers.py:64-73` | must have size 1 at the time position (broadcastable) |
 | Eq.(11): equal `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
 | union interval | `streamization/analysis.py:127-129` | `a = min`, `b = max` |
 | counts and surplus | `streamization/analysis.py:207-216` | `N = min`, one `sync` state per branch with surplus > 0 |
@@ -135,7 +135,7 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 **Classification.** The registry calls `elementwise_spec` for every element-wise op. In it, `ta` is the list of time-bearing inputs (each entry is `(input node, its time dim)`). The first half of the function does two layout checks (rows 2 and 3 of the table above); the last lines decide the kind:
 
 ```python
-# streamization/registry/helpers.py:74-78
+# streamization/registry/handlers/helpers.py:74-78
 names = {a.name for a, _ in ta}
 kind = Kind.SYNC if len(names) > 1 else Kind.POINTWISE
 spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
@@ -389,7 +389,7 @@ Delays depend only on differences in lookahead, not on operand order: the first 
 
 (a) `SYNC`: its two inputs `mul` and `getitem` (`y[0]`) both carry the time axis and are different nodes. Their $b$s are equal, so no delay line is needed.
 
-(b) `registry/helpers.py:59-63`: every time-bearing input's time dim must be the same distance from the *right* as the output's (`r − t == out_rank − out_t`). For `(T,)` that is $1 - 0 = 1$, for `(B, C, T)` $3 - 2 = 1$: equal — which matches PyTorch's right-aligned broadcasting rule.
+(b) `registry/handlers/helpers.py:59-63`: every time-bearing input's time dim must be the same distance from the *right* as the output's (`r − t == out_rank − out_t`). For `(T,)` that is $1 - 0 = 1$, for `(B, C, T)` $3 - 2 = 1$: equal — which matches PyTorch's right-aligned broadcasting rule.
 
 (c) Offline it runs at length 30, but when streamize test-runs the model at another length it fails:
 

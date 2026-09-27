@@ -3,10 +3,18 @@
 Each handler receives a NodeCtx (node + already classified inputs + shapes from the
 multi-run ShapeProp) and returns a TemporalSpec, or raises UnsupportedOpError.
 
-The handlers live in sibling modules by op family -- `window` (conv / pool / pad),
-`resample` (transposed conv / upsample), `recurrent`, `shape` (indexing and shape
-arithmetic) and `pointwise` -- over the shared `context` and `helpers`. `tables` holds the
-Registry and its priority bands; `core` assembles the builtins and holds `extract`.
+The package is split into the two halves of teaching the library an op:
+
+    handlers/   NodeCtx -> TemporalSpec: what an op does to the time axis. One module per
+                op family (`window`, `resample`, `recurrent`, `pointwise`, `shape`) over
+                the shared `context`, `helpers` and `names`.
+    recipes/    prepared input node -> output node: how to recompute the op on a buffered
+                chunk. `emit` holds EmitCtx and the registration API, `builtin` the nine
+                shipped recipes.
+
+`tables` holds the Registry and its priority bands; `core` assembles both halves into it
+and holds `extract`. This module is the public façade -- import from here, not from the
+submodules.
 
 To teach the library an op of your own, bind a handler to it and let the spec constructors
 do the bookkeeping:
@@ -27,15 +35,16 @@ so a cached or shared spec object would be mutated across nodes. Raise `ctx.err(
 """
 from __future__ import annotations
 
-from .context import NodeCtx
-from .emit import ConvtOut, EmitCtx, lookup_recipe, recipe_for, register_recipe
 from .core import (extract, handler_for, install_builtins, register_handler,
                    register_pointwise, scoped)
-from .helpers import (bind_args, const_spec, elementwise_spec, forbidden, layout_spec,
-                      norm_dim, ntuple, single_time_input, spatial_index, tensor_rank)
-from .resample import convt_spec, upsample_spec
+from .handlers.context import NodeCtx
+from .handlers.helpers import (bind_args, const_spec, elementwise_spec, forbidden,
+                               layout_spec, norm_dim, ntuple, single_time_input,
+                               spatial_index, tensor_rank)
+from .handlers.resample import convt_spec, upsample_spec
+from .handlers.window import window_spec
+from .recipes.emit import ConvtOut, EmitCtx, lookup_recipe, recipe_for, register_recipe
 from .tables import P_BUILTIN, P_FALLBACK, P_FORBIDDEN, P_USER, REGISTRY, Registry
-from .window import window_spec
 
 __all__ = [
     # dispatch

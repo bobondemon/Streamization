@@ -72,7 +72,7 @@ out  = AddBias(y)                                 # bias 在這裡加、只加�
 
 * `emit_crop_head`（`builder.py:389-400`）：和 convT 一模一樣的 `drop` 計數器 — `d = min(len(drop), len(x))`，吐出 `x[d:]`，計數器縮短。
 * `emit_crop_tail`（`builder.py:408-418`）：`hold` 緩衝 — `buf = cat(hold, x)`，吐出 `buf[: max(0, len − crop)]`，留最後 `crop` 幀。forward graph 永遠不釋放；flush graph 完全相同，所以最後 `crop` 幀留在殘餘 state 裡 — 它們正是 `x[..., :-c]` 丟掉的幀。
-* `_rest_index`（`builder.py:402-406`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
+* `_rest_index`（`builder.py:402-406`）：registry 把 `getitem` 的非時間部分（例如 `y[:, :1, 1:]`）存進 `spec.extra["rest_index"]`（`registry/handlers/shape.py:78`）；時間軸 narrow 之後 builder 用一個 `operator.getitem` node 補回去。
 
 ## 2. 程式碼在哪裡
 
