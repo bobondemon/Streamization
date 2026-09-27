@@ -14,7 +14,7 @@
 
 ### 1.1 Pass 2 產生什麼
 
-第 6 章 §1.2 已經列出每種 `Kind` 的 `N(T)` 規則與它要保存的 state：`N(T)` 是網路看過 `T` 個輸入幀之後，某個 node 已經吐出的幀數；state 的大小是幾個 `N` 的差（例如 window 的 FIFO 是 `pl + N_in − s·N`）。Pass 2 就是把這些規則寫成程式：`analyze` 依拓撲順序對每個 node 呼叫一次 `_pass_counts`（`analysis.py:340-342`），每次產生
+第 6 章 §1.2 已經列出每種 `Kind` 的 `N(T)` 規則與它要保存的 state：`N(T)` 是網路看過 `T` 個輸入幀之後，某個 node 已經吐出的幀數；state 的大小是幾個 `N` 的差（例如 window 的 FIFO 是 `pl + N_in − s·N`）。Pass 2 就是把這些規則寫成程式：`analyze` 依拓撲順序對每個 node 呼叫一次 `_pass_counts`（`analysis.py:379-381`），每次產生
 
 * `info.counts`：這個 node 的 `N(T)`，一個長度 `T_max + 1` 的 NumPy 陣列；
 * 零到三個 `StateSpec`，加進全域的 `states` 清單，也記在 `info.states`；
@@ -24,7 +24,7 @@
 
 ### 1.2 模擬向量
 
-`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:337-338`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
+`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:376-377`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
 
 * `T` 含 **每一個整數**，不只是 hop 的倍數。第 6 章 §1.5 說過，一個 node 吐了幾幀只取決於總共看過幾幀，所以不論怎麼切塊，每次呼叫結束時的狀態都是這個陣列裡的某一個 `T`。對所有 `T` 取 `max()`，得到的就是任何切塊方式下 state 可能達到的最大幀數。
 * `T_max` 是 hop 的倍數，所以 `frames[T_steady]` 是某次呼叫結束時的大小，也就是 warm-up 之後呼叫之間保存的 steady 大小（第 10 章 §1.3、練習 E3）。
@@ -83,13 +83,14 @@ accumulator   :  ─────────────── n 個輸入後有
 * **shape**：`_state_shape` 把範例 shape 的時間維換成 `'T'`、batch 維換成 `'B'`，例如 `('B', 8, 'T')`（第 7 章 §1.3）。
 * **`frame_numel`**：一幀的元素個數，也就是範例 shape 裡時間維以外所有維的乘積 — **包含範例的 batch 大小**（練習 E3）。RNN 的 state 沒有時間維，`frame_numel = 0`。
 * **bytes**（`temporal.py:76-91`）：有時間維的 state 是 `幀數 × frame_numel × itemsize`；RNN 的 state 是 shape 裡整數維的乘積，`'B'` 以 `example_batch`（第 10 章 §2.3）代入，再乘 `itemsize`。所有 state 加總就是 keeping buffer（`analysis.py:73-79`，第 6 章 §1.7）。
+* **整數幀**（`analysis.py:295-331` `_assign_int_states`，在主迴圈之後的 `analysis.py:383` 執行）：量化 graph 裡，輸入是 `dequantize` 的 FIFO、delay line 或 crop hold，會改用該 dequantize 的整數 dtype，`init_value` 變成整數域裡的 padding 值 — 0 對應 zero point，max-pool 的 `-inf` 對應 `quant_min`（`Decoder.encode`，`registry/handlers/quant.py`；對照表見 `docs/pt2e.md`）。幀數不變 — dequantize 不增減任何幀 — 所以只有 `dtype`、`init_value` 以及因此而來的 bytes 改變：int8 時是四分之一。spec 把 decoder 記在 `extra["int_state"]` 給 builder 用（第 12 章 §1.6）。padding 值沒有精確的整數表示時，state 維持 float。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 模擬向量 | `analysis.py:337-338` | `T_steady = T_max`、`T = arange(T_max + 1)` |
-| pass 2 主迴圈 | `analysis.py:340-342` | 拓撲順序，共用一個 `states` 清單 |
+| 模擬向量 | `analysis.py:376-377` | `T_steady = T_max`、`T = arange(T_max + 1)` |
+| pass 2 主迴圈 | `analysis.py:379-381` | 拓撲順序，共用一個 `states` 清單 |
 | state 的 shape 符號 | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | 一幀的元素數 | `analysis.py:173-178` `_frame_numel` | 含範例 batch |
 | 幀數陣列 → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`、`max = frames.max()` |

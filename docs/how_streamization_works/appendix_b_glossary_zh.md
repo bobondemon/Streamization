@@ -81,9 +81,9 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:284-318` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
+| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:314-348` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hold state | 已經算出、但仍可能被 offline 的右側裁切移除的幀，forward 路徑先扣住：transposed conv 為 `min(N2, h)` 幀，`CROP_TAIL` 為 `min(N_in, c)`。由 `flush` 釋放。`analysis.py:237-239, 246-249`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
-| hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:317-321`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
+| hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:397-399`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
 
 ### K
 
@@ -105,7 +105,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| min hop（minimal hop，最小 hop） | 所有 node 的 `S` 分子取 `lcm`：能讓每個 node 每次呼叫都吐出整數幀（`hop / S`）的最小 hop。`analysis.py:311-316`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
+| min hop（minimal hop，最小 hop） | 所有 node 的 `S` 分子取 `lcm`：能讓每個 node 每次呼叫都吐出整數幀（`hop / S`）的最小 hop。`analysis.py:392-396`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md) |
 | model zoo（模型庫） | `model_zoo/`：93 個註冊模型（conv、pool、layout、residual、RNN、up-sampling、語音網路、影像 backbone、pre-trained Demucs、20 個預期失敗的模型），測試套件用多組 hop 與隨機切塊串流它們。 | [ch15 §1.1](ch15_model_zoo_and_tests_zh.md) |
 
 ### N
@@ -114,7 +114,7 @@
 |---|---|---|
 | `N(T)` | 網路看過 `T` 個網路輸入幀後，某個 node 已吐出的幀數；由 `_pass_counts` 以 NumPy 向量在 `T = 0 .. T_max` 上模擬。window 鏈的封閉式為 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`。`analysis.py:189-271`。 | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.1](ch11_analysis_counts_and_states_zh.md) |
 | net-input frames（網路輸入幀） | 網路輸入（placeholder）的幀。`S`、`a`、`b`、`hop`、`T`、`rf`、`lookahead` 全都以這個單位計量。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:179, 212`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:185, 218`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
 | `NodeInfo` | 逐 node 的分析紀錄：`time_dim`、`shape`、`dtype`、`spec`、`batch_dim`、`S`、`a`、`b`、`counts`（`N(T)`）、每次呼叫的幀數、`needs_sync`、`sync_surplus`、`states`，以及屬性 `rate`、`rf`、`lookahead`。`temporal.py:107-149`。 | [ch07 §2.4](ch07_pipeline_and_data_structures_zh.md) |
 
 ### P
@@ -151,7 +151,7 @@
 | `tau` / `D` / `h`（transposed conv） | `tau = max(k_eff − s, 0)` 重疊尾巴；`D = p + max(0, s − k_eff)` 串流結尾被移除的幀數；`h = max(0, D − tau − op)` forward 路徑必須扣住的幀數。`analysis.py:101-105` `_convt_consts`。 | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md)、[ch11 §1.4](ch11_analysis_counts_and_states_zh.md) |
 | `TemporalSpec` | handler 對一個 node 沿時間行為的描述：`kind`、`time_dim` / `out_time_dim`、`k_eff`、`s`、`pl`、`pr`、`pad_value`、`f`、`p`、`op`、`crop`、`kernel_index`、`batch_first`、`recipe_args`、`extra`，以及 `k_fwd` 屬性。`temporal.py:27-51`。 | [ch07 §2.2](ch07_pipeline_and_data_structures_zh.md)、[ch09 §1.1](ch09_registry_op_handlers_zh.md) |
 | time axis（時間軸，`time_dim`） | 序列被切塊的那個維度。輸入由使用者指定（預設 `time_dim=-1`），其他 node 則以「唯一隨 `L` 改變大小的維度」找出；`LAYOUT` op 可能移動它（`out_time_dim`）。`axis.py:88-98`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §2.2](ch07_pipeline_and_data_structures_zh.md) |
-| `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:335-336`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
+| `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:374-375`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 
 ### U
 

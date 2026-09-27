@@ -110,10 +110,41 @@ is a streaming *calibration* graph, not a deployable one.
 Either way the streaming graph keeps the q/dq nodes: it copies every op of the offline graph and
 only adds the buffering around the temporal ones. `convert_pt2e` output is the reference
 quantized form -- float compute between q/dq pairs -- and so is its streaming graph. Getting an
-integer kernel is the backend's job (lowering pattern-matches `dequantize -> conv -> quantize`),
-and the streaming graph breaks that pattern: a conv's FIFO sits between the `dequantize` and the
-conv (`cat([fifo, dq(x)]) -> conv`), and holds float frames. Moving the state in front of the
-`dequantize` would restore the pattern and store int8 -- that is the "integer state" roadmap item.
+integer kernel is the backend's job; lowering pattern-matches `dequantize -> conv -> quantize`,
+which integer state (below) keeps intact.
+
+## Integer state
+
+A FIFO, a SYNC delay line or a crop hold only stores input frames and hands them back. When
+those frames come straight out of a `dequantize` with constant qparams, the state holds the
+dequantize's *integer* input instead and the builder re-emits the dequantize on the buffer:
+
+```
+cat([fifo_f32, dequantize(q)]) -> pad -> conv          # int_state=False
+dequantize(pad(cat([fifo_int8, q]))) -> conv           # int_state=True (default)
+```
+
+A dequantize is elementwise, so `dq(cat(a, b)) == cat(dq(a), dq(b))` bit for bit: the conv sees
+the same values, and all 71 quantized zoo models stream identically with and without it. The
+state is a quarter of the bytes for int8, and the dequantize now feeds the conv directly; the
+chunk's own dequantize is dropped when nothing else reads it.
+
+The padding the FIFO starts with (and the flush appends) has to exist in the integer domain
+(`Decoder.encode` in `registry/handlers/quant.py`):
+
+| float padding | integer padding |
+|---|---|
+| `0.0` (conv, avg pool, `F.pad` default) | the zero point: `(zp - zp) * s == 0` exactly |
+| `-inf` (MaxPool) | `quant_min`: it decodes to a value no larger than any real frame, and `pad <= k/2` keeps a real frame in every window, so the max is unchanged |
+| another constant `v` (`F.pad(value=v)`) | `zp + round(v / s)` if the dequantize maps it back to `v` exactly in float32; otherwise the state stays float |
+
+It applies to `quantized_decomposed.dequantize_per_tensor` (all overloads) and to
+`dequantize_per_channel` when every channel has the same zero point (one padding integer
+must decode to the padding value in every channel). It does not apply when the buffered
+input is anything else -- a `relu` the quantizer left float, the graph input, a CONVT tail
+(an output accumulation) or an RNN state. With a backend quantizer that annotates relu and
+pooling (XNNPACK) that is almost nothing: 153 000 of 153 410 steady state bytes across the zoo
+come straight out of a dequantize. `streamize(..., int_state=False)` turns it off.
 
 ## Testing
 
@@ -136,6 +167,7 @@ conv (`cat([fifo, dq(x)]) -> conv`), and holds float frames. Moving the state in
   in `enhancement_encoder_decoder` the reshape after `nn.GRU` gets a literal `40`, and the
   second shape probe fails on it. Size-1 axes are always specialised, so give an example
   batch of at least 2 to keep the batch dynamic.
-* States hold dequantized float frames, not int8 (see the README roadmap).
+* Integer state needs the dequantize to feed the buffered op directly; it is not pushed through
+  an unquantized `relu`, a layout op or a pad in between (README roadmap).
 * Windowed statistics -- an observer or dynamic scale over a bounded window of frames -- are
   rejected; they would be a WINDOW op of their own (roadmap).

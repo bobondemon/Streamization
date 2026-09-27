@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>Answer</summary>
 
-`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:319-321`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
+`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:399-399`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
 </details>
 
 **E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why does the max during warm-up (595 frames) exceed the steady value?

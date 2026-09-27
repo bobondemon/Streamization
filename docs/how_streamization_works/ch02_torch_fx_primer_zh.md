@@ -89,12 +89,12 @@
 
 | `torch.fx` 工具 | 本 repo 用在哪裡 | 詳見 |
 |---|---|---|
-| `symbolic_trace` | `streamization/__init__.py:36`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
-| 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:308-309, 341-342`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
+| `symbolic_trace` | `streamization/__init__.py:40`：傳入 `nn.Module` 才 trace，已經是 `GraphModule` 就直接用 | 第 7 章 |
+| 依拓撲順序走訪 `graph.nodes` | `streamization/analysis.py:347-348, 380-381`：兩個分析 pass 各一個 `for` 迴圈 | 第 10–11 章 |
 | 依 `op` / `target` 分派 | `streamization/registry/core.py:129-158`：`call_function` 用 `reg.lookup_function(n.target)`、`call_method` 用 `reg.lookup_method(n.target)` | 第 9 章 |
 | `ShapeProp` 子類別、`map_aggregate`、`meta` | `streamization/axis.py:26-54` `_Prop`；`axis.py:127-156` 用它跑三次 | 第 8 章 |
 | `Interpreter` 子類別 | `streamization/report.py:18-34` `_LiveTracker`：記錄每個 node 輸出所占用的 storage | 第 14 章 |
-| 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/builder.py:179, 212`（`node_copy`）、`:195, 208`（`create_node`）、`:215`（`map_arg`）、`:428-439`（`lint`、`GraphModule`） | 第 12–13 章 |
+| 建新圖：`Graph`、`node_copy`、`create_node`、`map_arg`、`output`、`lint`、以 dict 當 `root` 的 `GraphModule` | `streamization/builder.py:185, 218`（`node_copy`）、`:195, 208`（`create_node`）、`:215`（`map_arg`）、`:428-439`（`lint`、`GraphModule`） | 第 12–13 章 |
 | 值為 `int` 的 node | `streamization/registry/handlers/shape.py:117-134` `_size`、`_int_arith`：分類成 `CONST`，依賴序列長度時標上 `dyn_time` | 第 8–9 章 |
 
 ## 3. 手算範例

@@ -339,7 +339,7 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:410-414`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:51-55`、`registry/handlers/shape.py:84-85`）。
+時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:425-429`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:51-55`、`registry/handlers/shape.py:84-85`）。
 
 `_getattr`（`registry/handlers/shape.py:104-114`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:117-126`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:148-150`）也帶 `dyn_time`，因為元素個數含有時間長度。
 

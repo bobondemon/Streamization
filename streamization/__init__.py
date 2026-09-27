@@ -15,7 +15,7 @@ from .temporal import Kind, NodeInfo, StateSpec, StreamizeResult, TemporalSpec
 
 
 def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = None, batch_dim: Optional[int] = 0,
-              length_step: Optional[int] = None) -> StreamizeResult:
+              length_step: Optional[int] = None, int_state: bool = True) -> StreamizeResult:
     """Analyse `model` and build its streaming / flush GraphModules.
 
     `model` is an nn.Module (symbolically traced), an fx.GraphModule, or a torch.export
@@ -24,6 +24,10 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
 
     `length_step`: the time-axis analysis runs the model at a second sequence length (default 2L, then a search);
     models that only accept lengths L0 + k*P (valid convs + skip connections) should pass their period P.
+
+    `int_state`: in a quantized graph, a FIFO / delay line whose input is a `dequantize` holds the
+    dequantize's integer input and decodes after the concat -- the same values bit for bit, a
+    quarter of the bytes for int8, and the dequantize stays adjacent to the op it feeds.
     """
     from .analysis import analyze
     from .axis import classify_graph
@@ -37,7 +41,7 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     gm = normalize_exported(gm)
     with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
         infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
-        an = analyze(gm, infos, hop=hop, time_dim=time_dim)
+        an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)
         fwd, fls = build_graphs(gm, an)
     x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
     t = time_dim + x.dim() if time_dim < 0 else time_dim

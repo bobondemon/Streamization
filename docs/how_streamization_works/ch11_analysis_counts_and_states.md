@@ -14,7 +14,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) (the transposed-conv
 
 ### 1.1 What pass 2 produces
 
-ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:340-342`), and each call produces
+ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:379-381`), and each call produces
 
 * `info.counts`: the node's `N(T)`, a NumPy array of length `T_max + 1`;
 * zero to three `StateSpec`s, appended to the global `states` list and also recorded in `info.states`;
@@ -24,7 +24,7 @@ ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T
 
 ### 1.2 The simulation vector
 
-`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:337-338`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
+`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:376-377`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
 
 * `T` contains **every integer**, not only multiples of the hop. As ch06 §1.5 showed, how many frames a node has emitted depends only on how many frames it has seen in total, so whatever the chunking, the state at the end of each call is the state at one of the `T` in this array. Taking `max()` over all `T` gives the largest size a state can reach under any chunking.
 * `T_max` is a multiple of the hop, so `frames[T_steady]` is the size at the end of a call, i.e. the steady size kept between calls after warm-up (ch10 §1.3, exercise E3).
@@ -83,13 +83,14 @@ After `N_in` input frames the accumulator has `s·N_in + tau` positions; the fir
 * **Shape**: `_state_shape` replaces the time dim of an example shape with `'T'` and the batch dim with `'B'`, e.g. `('B', 8, 'T')` (ch07 §1.3).
 * **`frame_numel`**: the number of elements in one frame, i.e. the product of every dim of the example shape except time — **including the example batch size** (exercise E3). An RNN state has no time dim and `frame_numel = 0`.
 * **Bytes** (`temporal.py:76-91`): for a state with a time dim, `frames × frame_numel × itemsize`; for an RNN state, the product of the integer dims of its shape, with `'B'` replaced by `example_batch` (ch10 §2.3), times `itemsize`. The sum over all states is the keeping buffer (`analysis.py:73-79`, ch06 §1.7).
+* **Integer frames** (`analysis.py:295-331` `_assign_int_states`, run right after the main loop at `analysis.py:383`): in a quantized graph a FIFO, a delay line or a crop hold whose input is a `dequantize` gets that dequantize's integer dtype, and its `init_value` becomes the padding value in the integer domain — the zero point for 0, `quant_min` for max-pool's `-inf` (`Decoder.encode`, `registry/handlers/quant.py`; `docs/pt2e.md` has the table). The frame counts are untouched — a dequantize keeps every frame — so only `dtype`, `init_value` and therefore the bytes change: a quarter for int8. The spec records the decoder in `extra["int_state"]` for the builder (ch12 §1.6). When the padding value has no exact integer form the state stays float.
 
 ## 2. Where it lives in the code
 
 | Concept | Code | Notes |
 |---|---|---|
-| simulation vector | `analysis.py:337-338` | `T_steady = T_max`, `T = arange(T_max + 1)` |
-| pass-2 main loop | `analysis.py:340-342` | topological order, one shared `states` list |
+| simulation vector | `analysis.py:376-377` | `T_steady = T_max`, `T = arange(T_max + 1)` |
+| pass-2 main loop | `analysis.py:379-381` | topological order, one shared `states` list |
 | state shape symbols | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
 | elements per frame | `analysis.py:173-178` `_frame_numel` | example batch included |
 | frame-count array → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`, `max = frames.max()` |

@@ -144,7 +144,8 @@ result = streamize(quantized, x)                          # q/dq op 是 pointwis
 * export 的鷹架 — 執行期的 shape guard、`aten._assert_*`、pytree codegen、dead node — 會被移除；不會修改 export 出來的模組本身。
 * 靜態量化沿時間是 pointwise：`convert_pt2e` 之後每個 scale / zero point 都是常數。per-channel 只要 channel 軸不是時間軸就沒問題。動態 per-tensor 量化（`choose_qparams`）會被拒絕 — 它的 scale 來自整條序列；per-token 動態量化在時間軸不是最後一維時可以串流。
 * *prepared* graph 也能串流化，所以可以 **用串流做校正**：min/max observer 與切塊方式無關，最後得到的 qparams 與 offline 相同。moving-average 與 histogram observer，以及 observer 仍啟用的 FakeQuantize，都與切塊方式有關，會被拒絕。`streamize()` 在自己的 shape probe 之後會還原所有 buffer，所以它自己不會去校正 observer。
-* QAT（`prepare_qat_pt2e`）：訓練完後以 `move_exported_model_to_eval` 與 `apply(disable_observer)` 讓每個 FakeQuantize 固定下來，graph 即可串流；它的 `convert_pt2e` graph（有無 `use_reference_representation=True` 皆可）也可以。串流 graph 仍保留 q/dq node，且 conv 的 FIFO 位在 `dequantize` 與 conv 之間 — 要 lower 到整數 backend 前請先看 `docs/pt2e.md`。
+* **整數 state**（預設，`int_state=True`）：輸入是 `dequantize` 的 FIFO / delay line 改存 int8 幀、concat 之後才 decode — keeping buffer 降為四分之一，輸出逐 bit 相同，每個 conv 又直接讀 `dequantize` 的輸出。
+* QAT（`prepare_qat_pt2e`）：訓練完後以 `move_exported_model_to_eval` 與 `apply(disable_observer)` 讓每個 FakeQuantize 固定下來，graph 即可串流；它的 `convert_pt2e` graph（有無 `use_reference_representation=True` 皆可）也可以。串流 graph 仍保留 q/dq node — 要 lower 到整數 backend 前請先看 `docs/pt2e.md`。
 * torch.export 會把大小為 1 的軸 specialize：要讓 batch 軸保持動態，範例的 batch 至少給 2。
 
 `examples/pt2e_crnn.py` 以 `examples/crnn.py` 的 CRNN 跑完整個流程（需要 `pt2e` extra：`uv pip install --python .venv/bin/python -e ".[pt2e]"`）。ATen / 量化的 handler 在 `streamization/registry/handlers/aten.py` 與 `quant.py`；細節見 `docs/pt2e.md`。
@@ -225,7 +226,7 @@ result = streamize(quantized, x)                          # q/dq op 是 pointwis
 * 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
 * 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
 * ~~**PT2E 量化**~~（已完成，見上）。相關的待辦：
-  * **整數 state**：FIFO 與 delay line 存的是 dequantize 之後的 float 幀。改成緩衝 `dequantize` 之前的 int8 tensor，keeping buffer 可以降到四分之一。
+  * ~~**整數 state**~~（已完成：由 `dequantize` 餵入的 FIFO / delay line 改存 int8 幀，bytes 為四分之一，輸出逐 bit 相同）。尚待處理：把 `dequantize` 往下推過與它精確可交換的 op（`relu`、layout op、常數 `pad`、max pooling），讓沒有標註這些 op 的 quantizer 也能用上。
   * **window 統計量**：在 `W` 幀的有限 window 上計算的 observer 或動態量化 scale，本身就是一個 window op — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以 receptive field、lookahead 與 state 都能由現有公式得出。running 統計量（moving-average observer）則是因果的遞迴 state，和 RNN 一樣（`a = -inf`）。兩者目前都會被拒絕。
   * **eager 的 torchao 量化**：經 `quantize_()` 轉換、帶 `AffineQuantizedTensor` 權重的模組（不是 PT2E graph）— 串流 wrapper（`StreamConv` 等）得改成重用量化後的權重。
   * `run_decompositions()` 之後的 graph（core ATen：`aten.convolution`、`_native_batch_norm_legit_no_training`）。

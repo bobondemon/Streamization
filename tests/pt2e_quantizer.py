@@ -8,6 +8,8 @@ pattern `convert_pt2e` produces for the model zoo.
 
 `observer` picks the activation observer, so the same quantizer builds prepared graphs
 whose observers are chunk-invariant (MinMax) or not (moving average, histogram).
+`backend_like=True` also quantizes the output of relu and pooling, as a backend quantizer
+does -- then every buffered input is a dequantize, which is what integer state needs.
 """
 from __future__ import annotations
 
@@ -20,6 +22,9 @@ aten = torch.ops.aten
 _WEIGHTED = {aten.conv1d.default: 0, aten.conv2d.default: 0, aten.conv1d.padding: 0, aten.conv2d.padding: 0,
              aten.linear.default: 0, aten.conv_transpose1d.default: None, aten.conv_transpose2d.input: None}
 _OUTPUT_ONLY = {aten.add.Tensor, aten.mul.Tensor, aten.cat.default}
+# what a backend quantizer (XNNPACK) also gives an int8 output: then every conv / pool input is a dequantize
+_BACKEND_OUTPUTS = {aten.relu.default, aten.max_pool1d.default, aten.max_pool2d.default, aten.avg_pool1d.default,
+                    aten.avg_pool2d.default}
 
 
 def act_spec(observer=MinMaxObserver) -> QuantizationSpec:
@@ -49,10 +54,11 @@ def qat_specs():
 class StaticInt8Quantizer(Quantizer):
     """`qat=True` annotates with FakeQuantize (per-channel weights) for prepare_qat_pt2e."""
 
-    def __init__(self, observer=MinMaxObserver, qat: bool = False):
+    def __init__(self, observer=MinMaxObserver, qat: bool = False, backend_like: bool = False):
         super().__init__()
         self.observer = observer
         self.qat = qat
+        self.output_only = _OUTPUT_ONLY | (_BACKEND_OUTPUTS if backend_like else set())
 
     def annotate(self, model: torch.fx.GraphModule) -> torch.fx.GraphModule:
         act = act_spec(self.observer)
@@ -66,7 +72,7 @@ class StaticInt8Quantizer(Quantizer):
                 wspec = qat_w if self.qat and _WEIGHTED[n.target] == 0 else weight_spec(_WEIGHTED[n.target])
                 n.meta["quantization_annotation"] = QuantizationAnnotation(
                     input_qspec_map={x: act, w: wspec}, output_qspec=act, _annotated=True)
-            elif n.target in _OUTPUT_ONLY and all(isinstance(a, torch.fx.Node) for a in n.args[:1]):
+            elif n.target in self.output_only and all(isinstance(a, torch.fx.Node) for a in n.args[:1]):
                 n.meta["quantization_annotation"] = QuantizationAnnotation(output_qspec=act, _annotated=True)
         return model
 

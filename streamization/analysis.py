@@ -292,7 +292,46 @@ def _rnn_h0(spec: TemporalSpec, which: Optional[int]):
 # --------------------------------------------------------------------------------------
 
 
-def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> Analysis:
+def _assign_int_states(gm, nodes: dict, infos: dict, states: list) -> None:
+    """Hold integer frames in the states whose input comes straight out of a dequantize.
+
+    A FIFO (WINDOW), a delay line (SYNC) or a crop hold (CROP_TAIL) only stores and
+    re-emits input frames, and a dequantize with constant qparams is elementwise, so the
+    state can hold the dequantize's integer input and the builder decodes after the concat
+    -- the op downstream sees the same values bit for bit, from a buffer a quarter the
+    size. The padding value must have an exact integer form (`Decoder.encode`); when it has
+    not, the state stays float. CONVT tails / holds accumulate outputs and RNN states are
+    hidden values, so neither is an input frame.
+    """
+    from .registry.handlers.quant import decoder_of
+
+    for st in states:
+        node = nodes[st.owner]
+        spec = infos[st.owner].spec
+        if st.role == "fifo" and spec.kind is Kind.WINDOW:
+            src = nodes[_time_inputs(node, infos)[0][0].name]
+            pad = spec.pad_value
+        elif st.role == "hold" and spec.kind is Kind.CROP_TAIL:
+            src = nodes[_time_inputs(node, infos)[0][0].name]
+            pad = 0.0
+        elif st.role == "sync":
+            src = nodes[st.name.split(f"_{st.owner}_sync_", 1)[1]]
+            pad = 0.0
+        else:
+            continue
+        dec = decoder_of(src, infos, gm)
+        init = dec.encode(pad) if dec is not None else None
+        if init is None:
+            continue
+        st.dtype = dec.dtype
+        st.init_value = init
+        if st.role == "sync":
+            spec.extra.setdefault("int_state", {})[src.name] = dec
+        else:
+            spec.extra["int_state"] = dec
+
+
+def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_state: bool = True) -> Analysis:
     order = [n.name for n in gm.graph.nodes]
     nodes = {n.name: n for n in gm.graph.nodes}
     input_name = next(n for n in order if infos[n].spec.extra.get("placeholder"))
@@ -340,6 +379,8 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> A
     states: list = []
     for name in order:
         _pass_counts(nodes[name], infos[name], infos, T, T_steady, states)
+    if int_state:
+        _assign_int_states(gm, nodes, infos, states)
 
     for name in order:
         info = infos[name]

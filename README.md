@@ -198,10 +198,13 @@ result = streamize(quantized, x)                          # q/dq ops are pointwi
   chunk-invariant and ends with the offline qparams. Moving-average and histogram observers, and a FakeQuantize
   whose observer is still enabled, depend on the chunking and are rejected. `streamize()` restores every buffer
   after its own shape probes, so it never calibrates the observers itself.
+* **Integer state** (default, `int_state=True`): a FIFO / delay line whose input is a `dequantize` holds the int8
+  frames and decodes after the concat -- a quarter of the keeping buffer, the same output bit for bit, and each
+  conv reads straight from a `dequantize` again.
 * QAT (`prepare_qat_pt2e`): after training, `move_exported_model_to_eval` and `apply(disable_observer)` make every
   FakeQuantize fixed, and the graph streams; so does its `convert_pt2e` graph, with or without
-  `use_reference_representation=True`. The streaming graph keeps the q/dq nodes, and a conv's FIFO sits between
-  the `dequantize` and the conv -- see `docs/pt2e.md` before lowering it to an integer backend.
+  `use_reference_representation=True`. The streaming graph keeps the q/dq nodes -- see `docs/pt2e.md` before
+  lowering it to an integer backend.
 * torch.export specialises size-1 axes: give an example batch of at least 2 to keep the batch axis dynamic.
 
 `examples/pt2e_crnn.py` runs the whole chain on the CRNN of `examples/crnn.py` (needs the `pt2e` extra:
@@ -315,8 +318,9 @@ ported yet.
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
 * Exact (non-interval) receptive-field sets across fractional-rate paths.
 * ~~**PT2E quantization**~~ (done, see above). Still open around it:
-  * **integer state**: FIFOs and delay lines hold the dequantized float frames. Buffering the int8 tensor in
-    front of a `dequantize` instead would cut the keeping buffer to a quarter.
+  * ~~**integer state**~~ (done: a FIFO / delay line fed by a `dequantize` holds the int8 frames, a quarter of the
+    bytes, bit-identical output). Still open: pushing the `dequantize` down through ops that commute with it
+    exactly (`relu`, layout ops, constant `pad`, max pooling) so a quantizer that leaves those float gets it too.
   * **windowed statistics**: an observer or a dynamic-quantization scale computed over a bounded window of `W`
     frames is a window op in its own right -- sliding: `WINDOW(k=W, s=1)`, block-wise: `WINDOW(k=W, s=W)` -- so its
     receptive field, lookahead and state follow from the existing formulas. A running statistic (moving-average

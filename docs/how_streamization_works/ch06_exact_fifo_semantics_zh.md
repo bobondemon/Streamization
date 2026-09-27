@@ -121,7 +121,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 
 幀，與 $m$ 無關；state 大小也不變，所以 `cat(state, x)` 之類的中間 tensor 長度也固定。這個 $H/S_n$ 就是報表的 `in/call` / `out/call` 欄（第 5 章練習 E3）。§3.3 用 CRNN 驗證：$H = 4$，$T = 4m$ 時 `c1`、`c2`、`pool` 的 $N$ 是 $2m - 1$、$2m - 2$、$m - 1$，斜率 $2, 2, 1 = 4/S$（$S = 2, 2, 4$），各 state 大小都是常數。
 
-**hop 不是 $H$ 的倍數。** 每次餵 hop 幀，第 $m$ 次呼叫結束在 $T = m \cdot \mathrm{hop}$。令 $L = \operatorname{lcm}(\mathrm{hop}, H)$。每過 $L/\mathrm{hop}$ 次呼叫，$T$ 前進 $L$；$L$ 是 $H$ 的倍數，所以每個 $N_n$ 恰好增加整數 $L/S_n$，state 回到同樣的大小。因此大小以 $L/\mathrm{hop}$ 次呼叫為週期 **週期性變化**（實際週期可能更短）。但週期內每次呼叫吐出的幀數不可能固定：平均每次 $\mathrm{hop}/S_n$ 幀，不是整數時只能忽多忽少。例如 CRNN 用 $\mathrm{hop} = 3$：`pool` 的 $S = 4$，平均每次 $3/4$ 幀，只能在 0 與 1 之間輪流（§3.3）。結果仍然 exact，只是 shape 會變，所以 `analysis.py:319-321` 只發出警告。`tests/test_window.py:85-97` 斷言 hop 是 $H$ 的倍數時，warm-up 後 shape 固定。
+**hop 不是 $H$ 的倍數。** 每次餵 hop 幀，第 $m$ 次呼叫結束在 $T = m \cdot \mathrm{hop}$。令 $L = \operatorname{lcm}(\mathrm{hop}, H)$。每過 $L/\mathrm{hop}$ 次呼叫，$T$ 前進 $L$；$L$ 是 $H$ 的倍數，所以每個 $N_n$ 恰好增加整數 $L/S_n$，state 回到同樣的大小。因此大小以 $L/\mathrm{hop}$ 次呼叫為週期 **週期性變化**（實際週期可能更短）。但週期內每次呼叫吐出的幀數不可能固定：平均每次 $\mathrm{hop}/S_n$ 幀，不是整數時只能忽多忽少。例如 CRNN 用 $\mathrm{hop} = 3$：`pool` 的 $S = 4$，平均每次 $3/4$ 幀，只能在 0 與 1 之間輪流（§3.3）。結果仍然 exact，只是 shape 會變，所以 `analysis.py:399-399` 只發出警告。`tests/test_window.py:85-97` 斷言 hop 是 $H$ 的倍數時，warm-up 後 shape 固定。
 
 ### 1.7 Keeping 與 working buffer
 
@@ -141,8 +141,8 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:64-67` | `frames[T_steady]`、`frames.max()` |
 | bytes | `temporal.py:77-91` | 幀數 × 每幀元素數 × dtype 大小 |
 | 初始 state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`、`T_steady` | `analysis.py:335-338` | 第 11 章 |
-| hop 警告 | `analysis.py:319-321` | 非倍數 → 週期性 |
+| `T_max`、`T_steady` | `analysis.py:374-377` | 第 11 章 |
+| hop 警告 | `analysis.py:399-399` | 非倍數 → 週期性 |
 | forward 與 flush 的 window | `streamization/builder.py:246-266` `emit_window` | 第 12 章 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | 先 warm-up，再量一次呼叫 |
@@ -200,9 +200,9 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
 
 只有 `init_frames` 是呼叫者直接指定的（window 是 `pl` 幀 padding）；另外兩個都從同一個 `frames` 陣列讀出，一個取 `T_steady` 那一格，一個取最大值。以 §1.2 的 `_0 = Conv1d(k=3, s=1, pl=1)` 為例：傳進 `init_frames = 1`、`frames = [1, 2, 2, 2, …]`，得到 init 1、steady 2、max 2。
 
-`T_steady` 就是 `T_max`（`analysis.py:337`）。
+`T_steady` 就是 `T_max`（`analysis.py:376`）。
 
-**`T_max` 不保證已進入 steady state。** `T_max` 是一個經驗公式：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再往上取到 hop 的倍數，其中 `span` 是所有 node 中最大的 `b − a`（`analysis.py:332-336`）。它假設 warm-up 不會比這個長度久。大多數模型成立：`a ≤ 0` 時 `span ≥ b`，而 warm-up 通常由 lookahead `b` 決定。但有兩種 op 會讓 `a`、`b` 一起往右移，`span` 很小、warm-up 卻很長：
+**`T_max` 不保證已進入 steady state。** `T_max` 是一個經驗公式：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再往上取到 hop 的倍數，其中 `span` 是所有 node 中最大的 `b − a`（`analysis.py:371-375`）。它假設 warm-up 不會比這個長度久。大多數模型成立：`a ≤ 0` 時 `span ≥ b`，而 warm-up 通常由 lookahead `b` 決定。但有兩種 op 會讓 `a`、`b` 一起往右移，`span` 很小、warm-up 卻很長：
 
 * **開頭裁切** `x[..., c:]`：`conv(x)[..., 100:]` 的 `span = 2`、`T_max = 64`，但 `drop` 要到 `T = 101` 才丟完。報表因此說 steady 是 37 幀（實際 0），steady keeping buffer 53 bytes（實際 16）。
 * **padding 大於 `k − 1` 的 transposed conv**（PyTorch 接受）：`ConvTranspose1d(k=3, s=1, p=100)` 的 `T_max = 64`，但 `hold` 要到 `T = 100` 之後才開始裝，`T = 199` 才裝滿 98 幀。報表卻說 `hold` steady 0、max 0（`max_frames` 只看 `T ≤ T_max`），steady keeping buffer 52 bytes，實際是 800，**低估** 了常駐記憶體。

@@ -121,7 +121,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 
 frames, independent of $m$; the state sizes do not change either, so intermediate tensors such as `cat(state, x)` have fixed lengths too. This $H/S_n$ is the report's `in/call` / `out/call` column (chapter 5 exercise E3). §3.3 checks it on the CRNN: $H = 4$, and at $T = 4m$ the $N$ of `c1`, `c2`, `pool` are $2m - 1$, $2m - 2$, $m - 1$, slopes $2, 2, 1 = 4/S$ ($S = 2, 2, 4$), with every state size constant.
 
-**A hop that is not a multiple of $H$.** Feeding hop frames per call, the $m$-th call ends at $T = m \cdot \mathrm{hop}$. Let $L = \operatorname{lcm}(\mathrm{hop}, H)$. Every $L/\mathrm{hop}$ calls, $T$ advances by $L$; $L$ is a multiple of $H$, so every $N_n$ grows by exactly the integer $L/S_n$ and the states return to the same sizes. So the sizes vary **periodically** with a period of $L/\mathrm{hop}$ calls (the actual period may be shorter). But within a period the number of frames emitted per call cannot be constant: the average is $\mathrm{hop}/S_n$ frames per call, and when that is not an integer it has to alternate. For example, the CRNN with $\mathrm{hop} = 3$: `pool` has $S = 4$, averaging $3/4$ frame per call, so it can only alternate between 0 and 1 (§3.3). The result is still exact, only the shapes change, which is why `analysis.py:319-321` merely warns. `tests/test_window.py:85-97` asserts that with a hop that is a multiple of $H$, shapes are constant after warm-up.
+**A hop that is not a multiple of $H$.** Feeding hop frames per call, the $m$-th call ends at $T = m \cdot \mathrm{hop}$. Let $L = \operatorname{lcm}(\mathrm{hop}, H)$. Every $L/\mathrm{hop}$ calls, $T$ advances by $L$; $L$ is a multiple of $H$, so every $N_n$ grows by exactly the integer $L/S_n$ and the states return to the same sizes. So the sizes vary **periodically** with a period of $L/\mathrm{hop}$ calls (the actual period may be shorter). But within a period the number of frames emitted per call cannot be constant: the average is $\mathrm{hop}/S_n$ frames per call, and when that is not an integer it has to alternate. For example, the CRNN with $\mathrm{hop} = 3$: `pool` has $S = 4$, averaging $3/4$ frame per call, so it can only alternate between 0 and 1 (§3.3). The result is still exact, only the shapes change, which is why `analysis.py:399-399` merely warns. `tests/test_window.py:85-97` asserts that with a hop that is a multiple of $H$, shapes are constant after warm-up.
 
 ### 1.7 Keeping vs working buffer
 
@@ -141,8 +141,8 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 | init / steady / max | `analysis.py:181-186` `_mk_state`, `temporal.py:64-67` | `frames[T_steady]`, `frames.max()` |
 | bytes | `temporal.py:77-91` | frames × elements per frame × dtype size |
 | initial state | `streamization/temporal.py:163-177` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`, `T_steady` | `analysis.py:335-338` | chapter 11 |
-| hop warning | `analysis.py:319-321` | non-multiple → periodic |
+| `T_max`, `T_steady` | `analysis.py:374-377` | chapter 11 |
+| hop warning | `analysis.py:399-399` | non-multiple → periodic |
 | forward vs flush window | `streamization/builder.py:246-266` `emit_window` | chapter 12 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | warm up first, then measure one call |
@@ -200,9 +200,9 @@ The three sizes are three arguments of the `return`. For the window call above (
 
 Only `init_frames` is given directly by the caller (`pl` padding frames for a window); the other two are both read off the same `frames` array, one at `T_steady` and one as its maximum. For §1.2's `_0 = Conv1d(k=3, s=1, pl=1)`: passing `init_frames = 1` and `frames = [1, 2, 2, 2, …]` gives init 1, steady 2, max 2.
 
-`T_steady` is simply `T_max` (`analysis.py:337`).
+`T_steady` is simply `T_max` (`analysis.py:376`).
 
-**`T_max` is not guaranteed to be in steady state.** `T_max` is a heuristic: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, rounded up to a multiple of hop, where `span` is the largest `b − a` over all nodes (`analysis.py:332-336`). It assumes warm-up does not last longer than that. This holds for most models: with `a ≤ 0`, `span ≥ b`, and warm-up is usually governed by the lookahead `b`. But two ops shift `a` and `b` right together, so `span` stays small while warm-up is long:
+**`T_max` is not guaranteed to be in steady state.** `T_max` is a heuristic: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, rounded up to a multiple of hop, where `span` is the largest `b − a` over all nodes (`analysis.py:371-375`). It assumes warm-up does not last longer than that. This holds for most models: with `a ≤ 0`, `span ≥ b`, and warm-up is usually governed by the lookahead `b`. But two ops shift `a` and `b` right together, so `span` stays small while warm-up is long:
 
 * **A head crop** `x[..., c:]`: `conv(x)[..., 100:]` has `span = 2` and `T_max = 64`, but its `drop` state finishes dropping only at `T = 101`. The report therefore says steady is 37 frames (really 0) and the steady keeping buffer is 53 bytes (really 16).
 * **A transposed conv with padding larger than `k − 1`** (PyTorch accepts it): `ConvTranspose1d(k=3, s=1, p=100)` has `T_max = 64`, but its `hold` state starts filling only after `T = 100` and is full with 98 frames at `T = 199`. The report says `hold` steady 0 and max 0 (`max_frames` only looks at `T ≤ T_max`) and a steady keeping buffer of 52 bytes, while the real value is 800: it **under-reports** the resident memory.

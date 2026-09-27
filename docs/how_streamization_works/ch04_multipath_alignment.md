@@ -112,7 +112,7 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # the rest → new del
 add_2 = narrow_4 + narrow_5                               # the original add
 ```
 
-Note that `relu_1` has no "the remaining frames become the new delay line" step: its surplus is always 0, so `size_2 - min_1` is always 0, and the builder emits code like `narrow_6`, which takes out the remaining frames, only for branches with a delay line (`builder.py:132-133`). The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
+Note that `relu_1` has no "the remaining frames become the new delay line" step: its surplus is always 0, so `size_2 - min_1` is always 0, and the builder emits code like `narrow_6`, which takes out the remaining frames, only for branches with a delay line (`builder.py:134-135`). The builder's `emit_sync` generates this code; chapter 12 §1.8 walks through it line by line.
 
 ## 2. Where it lives in the code
 
@@ -127,7 +127,7 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 | centres and the flag | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`, `misaligned`, `centre_spread` |
 | report line | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
-| copied as usual when no delay is needed | `streamization/builder.py:44` | `needs_sync == False` → an ordinary op (chapter 12) |
+| copied as usual when no delay is needed | `streamization/builder.py:45` | `needs_sync == False` → an ordinary op (chapter 12) |
 | streaming code of the delay line | `streamization/builder.py:220-243` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |
 | tests | `tests/test_sync.py:9-19, 22-32, 61-70`, `tests/test_analysis.py:49-65, 77-112`, `tests/test_report.py:54-77` | |
 | zoo models | `model_zoo/residual.py:9-18` `ResBlock`, `:26-28` mixed causal / non-causal, `:75-87` strided branches | |
@@ -178,7 +178,7 @@ elif k is Kind.SYNC:
 
 * `N` is the element-wise min of the branches' `counts`; `surplus` is each branch's extra frames (also an array), kept in `sync_surplus` for the report.
 * Only a branch whose surplus is ever above 0 needs a delay line: `needs_sync = True`, and `_mk_state` registers a state with role `sync`. Its size is the `surplus` array (steady and maximum are derived from it); it starts with 0 frames, value 0.0.
-* If no branch needs a delay line, `needs_sync` stays `False` and the builder copies the node as an ordinary op (`builder.py:44`).
+* If no branch needs a delay line, `needs_sync` stays `False` and the builder copies the node as an ordinary op (`builder.py:45`).
 
 **Centres and the flag (Eq. 12).** The report's "branch alignment" section comes from `sync_details`, for every branch of every merge point:
 

@@ -22,7 +22,11 @@ their own right; that is on the roadmap.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Optional
+
 import torch
+from torch.fx import Node
 
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
@@ -115,6 +119,105 @@ def _affine(block_pos: int):
             return spec
         return elementwise_spec(ctx, _time_tensors(ctx, x))
     return h
+
+
+# --------------------------------------------------------------------------------------
+# integer state: a dequantize is a frame-local decoder
+# --------------------------------------------------------------------------------------
+
+
+@dataclass
+class Decoder:
+    """A `dequantize` whose input can be buffered instead of its output.
+
+    dequantize with constant qparams is elementwise, so dq(cat(a, b)) == cat(dq(a), dq(b))
+    bit for bit: a FIFO / delay line may hold the integer frames and decode them after the
+    concat. The analysis asks `decoder_of` for the source of every buffered input; the
+    builder then buffers `q` and re-emits the dequantize (`node`) on the buffer.
+    """
+    node: Node                 # the dequantize
+    q: Node                    # its integer input, which the state holds instead
+    dtype: torch.dtype         # of q
+    zero_point: int
+    quant_min: int
+    quant_max: int
+    _args: tuple               # the dequantize's arguments after the input, constants resolved
+    _kwargs: dict
+    _probe_shape: tuple        # 1 element, or one per channel for per-channel
+
+    def decode(self, q: int) -> torch.Tensor:
+        x = torch.full(self._probe_shape, q, dtype=self.dtype)
+        return self.node.target(x, *self._args, **self._kwargs)
+
+    def encode(self, v: float) -> Optional[int]:
+        """The integer whose decoding is exactly `v` (a padding value), or None.
+
+        -inf (MaxPool's padding) has no integer form, but quant_min decodes to a value no
+        larger than any real frame, and PyTorch keeps pad <= k/2, so every window still
+        holds a real frame and the max is unchanged.
+        """
+        if v == float("-inf"):
+            return self.quant_min
+        cands = [self.zero_point] if v == 0 else sorted({self.zero_point + round(v / float(s)) for s in
+                                                         self._scales() if float(s) != 0.0})
+        for q in cands:
+            if self.quant_min <= q <= self.quant_max and bool((self.decode(q) == v).all()):
+                return q
+        return None
+
+    def _scales(self) -> list:
+        s = self._args[0]
+        return s.flatten().tolist() if isinstance(s, torch.Tensor) else [s]
+
+
+_DQ_PER_TENSOR = _ops(_QD, "dequantize_per_tensor")
+_DQ_PER_CHANNEL = _ops(_QD, "dequantize_per_channel")
+
+
+def decoder_of(src: Node, infos: dict, gm) -> Optional[Decoder]:
+    """A Decoder if `src` is a dequantize whose integer input carries the same frames."""
+    if src.op != "call_function" or src.target not in (*_DQ_PER_TENSOR, *_DQ_PER_CHANNEL):
+        return None
+    q = src.args[0]
+    if not isinstance(q, Node):
+        return None
+    iq, isrc = infos[q.name], infos[src.name]
+    if iq.spec is None or iq.S is None or iq.spec.out_time_dim != isrc.spec.out_time_dim or iq.shape != isrc.shape:
+        return None
+    if not isinstance(iq.dtype, torch.dtype) or iq.dtype.is_floating_point:
+        return None
+
+    def const(a):
+        if not isinstance(a, Node):
+            return a
+        if a.op != "get_attr":
+            raise LookupError
+        obj = gm
+        for part in a.target.split("."):
+            obj = getattr(obj, part)
+        return obj.detach()
+
+    try:
+        args = tuple(const(a) for a in src.args[1:])
+        kwargs = {k: const(v) for k, v in src.kwargs.items()}
+    except LookupError:                     # a computed qparam: not a constant we can reason about
+        return None
+    names = [a.name for a in src.target._schema.arguments[1:]]
+    bound = dict(zip(names, args), **kwargs)
+    zp = bound.get("zero_point", bound.get("zero_points"))
+    rank = len(isrc.shape)
+    if src.target in _DQ_PER_CHANNEL:
+        if zp is None or not isinstance(zp, torch.Tensor) or zp.numel() == 0 or not bool((zp == zp.flatten()[0]).all()):
+            return None                     # one padding integer must decode to the same value in every channel
+        zp = zp.flatten()[0]
+        shape = [1] * rank
+        shape[bound["axis"] % rank] = bound["scales"].numel()
+        probe = tuple(shape)
+    else:
+        probe = (1,)
+    as_int = lambda v: int(v.item()) if isinstance(v, torch.Tensor) else int(v)
+    return Decoder(node=src, q=q, dtype=iq.dtype, zero_point=as_int(zp), quant_min=as_int(bound["quant_min"]),
+                   quant_max=as_int(bound["quant_max"]), _args=args, _kwargs=kwargs, _probe_shape=probe)
 
 
 # --------------------------------------------------------------------------------------

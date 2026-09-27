@@ -80,6 +80,11 @@ def main():
     print()
     print(result.analysis)
     print()
+    # a state whose input is a dequantize holds the integer frames (int_state=True, the default)
+    print("state tensors:")
+    for st in result.state_specs:
+        print(f"  {st.name:44s} {st.role:5s} {str(st.dtype):14s} steady {st.bytes_steady:4d} B  init={st.init_value}")
+    print()
 
     # 4. stream it and compare with the quantized offline model (the reference) and the float one
     hop = result.hop

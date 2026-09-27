@@ -331,3 +331,73 @@ def test_per_token_dynamic_quantization_over_time_is_rejected():
     x = torch.randn(2, 6, 20)
     with pytest.raises(UnsupportedOpError, match="per-token"):
         streamize(export_for_streaming(_PerToken(-1).eval(), x), x)
+
+
+# --------------------------------------------------------------------------------------
+# integer state: FIFOs hold the dequantize's input
+# --------------------------------------------------------------------------------------
+
+
+class _QThen(nn.Module):
+    """quantize -> dequantize -> `op`, with the dequantize's qparams chosen per test."""
+
+    def __init__(self, op, zp=3, scale=0.02, per_channel_zps=None):
+        super().__init__()
+        self.op, self.zp, self.scale = op, zp, scale
+        if per_channel_zps is not None:
+            self.register_buffer("s", torch.full((len(per_channel_zps),), scale))
+            self.register_buffer("z", torch.tensor(per_channel_zps, dtype=torch.int64))
+        self.per_channel = per_channel_zps is not None
+
+    def forward(self, x):
+        if self.per_channel:
+            q = qd.quantize_per_channel(x, self.s, self.z, 1, -128, 127, torch.int8)
+            return self.op(qd.dequantize_per_channel(q, self.s, self.z, 1, -128, 127, torch.int8))
+        q = qd.quantize_per_tensor(x, self.scale, self.zp, -128, 127, torch.int8)
+        return self.op(qd.dequantize_per_tensor(q, self.scale, self.zp, -128, 127, torch.int8))
+
+
+def _fifo(res):
+    return next(s for s in res.state_specs if s.role == "fifo")
+
+
+@pytest.mark.parametrize("case, m, init", [
+    ("conv_zero_pad", _QThen(nn.Conv1d(3, 3, 3, padding=2)), 3),                     # 0.0 -> zero point
+    ("maxpool", _QThen(nn.MaxPool1d(3, stride=1, padding=1)), -128),                 # -inf -> quant_min
+    ("pad_exact", _QThen(lambda x: F.pad(x, (2, 1), value=0.5), scale=0.25), 5),     # 0.5 = (5 - 3) * 0.25
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_integer_state_padding_values(case, m, init):
+    x = torch.randn(2, 3, 30)
+    gm = export_for_streaming(m.eval(), x)
+    res, err = assert_streams_equal(gm, x, gm=gm, dtype=None)       # includes the flush's right padding
+    assert err < 1e-6
+    st = _fifo(res)
+    assert st.dtype == torch.int8 and st.init_value == init
+    assert all(t.dtype == torch.int8 for t, s in zip(res.init_state(), res.state_specs) if s is st)
+
+
+@pytest.mark.parametrize("case, m", [
+    ("pad_not_representable", _QThen(lambda x: F.pad(x, (2, 0), value=0.3))),   # 15 * 0.02f != 0.3f
+    ("per_channel_uneven_zero_points", _QThen(nn.Conv1d(3, 3, 3, padding=1), per_channel_zps=[0, 1, 2])),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_integer_state_falls_back_to_float(case, m):
+    x = torch.randn(2, 3, 30)
+    gm = export_for_streaming(m.eval(), x)
+    res, err = assert_streams_equal(gm, x, gm=gm, dtype=None)
+    assert err < 1e-6 and _fifo(res).dtype == torch.float32
+
+
+def test_integer_state_per_channel_with_even_zero_points():
+    m, x = _QThen(nn.Conv1d(3, 3, 3, padding=1), per_channel_zps=[2, 2, 2]).eval(), torch.randn(2, 3, 30)
+    gm = export_for_streaming(m, x)
+    res, err = assert_streams_equal(gm, x, gm=gm, dtype=None)
+    assert err < 1e-6 and _fifo(res).dtype == torch.int8 and _fifo(res).init_value == 2
+
+
+def test_integer_state_can_be_turned_off():
+    m, x = _QThen(nn.Conv1d(3, 3, 3, padding=2)).eval(), torch.randn(2, 3, 30)
+    gm = export_for_streaming(m, x)
+    on, off = streamize(gm, x), streamize(gm, x, int_state=False)
+    assert _fifo(on).dtype == torch.int8 and _fifo(off).dtype == torch.float32
+    assert _fifo(on).bytes_max * 4 == _fifo(off).bytes_max
+    assert torch.equal(on.runner().run(x, hop=4), off.runner().run(x, hop=4))

@@ -35,15 +35,63 @@ def _calibration(x, n=3):
     return [torch.randn(x.shape, generator=g) for _ in range(n)]
 
 
+def _same_stream(a, b, x, hop) -> bool:
+    from torch.utils._pytree import tree_flatten
+    ya, yb = tree_flatten(a.runner().run(x, hop=hop))[0], tree_flatten(b.runner().run(x, hop=hop))[0]
+    return len(ya) == len(yb) and all(torch.equal(u, v) for u, v in zip(ya, yb))
+
+
 @pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e.name)
 def test_quantized_zoo_model_streams_exactly(entry):
-    p, x = _prepared(entry)
+    p, x = _prepared(entry, StaticInt8Quantizer(backend_like=True))
     for xi in _calibration(x):
         p(xi)
     q = convert_pt2e(p)
-    _, err = assert_streams_equal(q, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
-                                  length_step=entry.length_step, n_random=1, gm=q, dtype=None)
+    res, err = assert_streams_equal(q, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
+                                    length_step=entry.length_step, n_random=1, gm=q, dtype=None)
     assert err < 1e-5, err
+    # integer state changes where frames are stored, never what the ops see
+    flt = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim, length_step=entry.length_step, int_state=False)
+    for hop in (entry.hops or [1, res.min_hop])[:2]:
+        assert _same_stream(res, flt, x, hop)
+
+
+@pytest.mark.parametrize("name", ["residual_causal_and_noncausal", "conv_pool_downsample", "layout_crop_head_and_tail_chain"])
+def test_integer_state_holds_the_dequantize_input(name):
+    """With a backend-like quantizer every FIFO / delay line / crop hold is int8, a quarter of the float bytes,
+    and each conv / pool in the streaming graph reads straight from a dequantize."""
+    entry = by_name(name)
+    p, x = _prepared(entry, StaticInt8Quantizer(backend_like=True))
+    p(x)
+    q = convert_pt2e(p)
+    res = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim)
+    flt = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim, int_state=False)
+    nodes = {n.name: n for n in q.graph.nodes}
+    infos = res.analysis.analysis.infos
+
+    def source(st):                         # the node whose frames the state buffers
+        if st.role == "sync":
+            return nodes[st.name.split(f"_{st.owner}_sync_", 1)[1]]
+        return next(a for a in nodes[st.owner].all_input_nodes if infos[a.name].S is not None)
+
+    by_name_f = {s.name: s for s in flt.state_specs}
+    frame_states = [s for s in res.state_specs if s.role in ("fifo", "sync", "hold") and infos[s.owner].spec.kind.value != "convt"]
+    n_int = 0
+    for s in frame_states:
+        from_dq = "dequantize" in str(source(s).target)
+        assert (s.dtype == torch.int8) == from_dq, (s.name, s.dtype, source(s).target)
+        if from_dq:
+            n_int += 1
+            assert s.bytes_max * 4 == by_name_f[s.name].bytes_max
+    assert n_int >= 2
+    # every conv / pool that buffers integer frames reads straight from a dequantize
+    fwd = res.forward_gm
+    int_owners = {s.owner for s in frame_states if s.dtype == torch.int8 and s.role == "fifo"}
+    temporal = [n for n in fwd.graph.nodes if n.meta.get("orig") in int_owners and
+                ((n.op == "call_function" and "conv" in str(n.target)) or
+                 (n.op == "call_module" and type(fwd.get_submodule(n.target)).__name__ == "StreamPool"))]
+    assert temporal and all("dequantize" in str(n.all_input_nodes[0].target) for n in temporal)
+    assert not any("dequantize" in str(n.target) and not n.users for n in res.forward_gm.graph.nodes)
 
 
 def test_convert_pt2e_graph_holds_quantize_ops():
@@ -178,5 +226,7 @@ def test_qat_graph_streams_after_training():
     # exported in train mode, so the graph keeps BatchNorm's num_batches_tracked.add_(1)
     assert any(str(n.target) == "aten.add_.Tensor" for n in p.graph.nodes)
     for gm in (p, convert_pt2e(copy.deepcopy(p)), convert_pt2e(copy.deepcopy(p), use_reference_representation=True)):
-        _, err = assert_streams_equal(gm, x, gm=gm, dtype=None, n_random=1)
+        res, err = assert_streams_equal(gm, x, gm=gm, dtype=None, n_random=1)
         assert err < 1e-5, err
+        if any("dequantize_per_tensor" in str(n.target) for n in gm.graph.nodes):   # the convert_pt2e graph
+            assert any(s.dtype == torch.int8 for s in res.state_specs)

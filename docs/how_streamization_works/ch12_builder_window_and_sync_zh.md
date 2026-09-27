@@ -127,7 +127,7 @@ class _Builder:
 ### 1.3 `build()`：四個步驟
 
 ```python
-# streamization/builder.py:117-138
+# streamization/builder.py:118-144
 def build(self) -> Graph:
     g = self.g
     order = list(self.gm.graph.nodes)
@@ -149,16 +149,22 @@ def build(self) -> Graph:
         for new in g.nodes:
             if new not in before:
                 new.meta["orig"] = n.name
+    # a dequantize of the chunk whose only readers now decode the integer state instead
+    for dq in self.decoded:
+        copy_ = self.env.get(dq)
+        if isinstance(copy_, Node) and not copy_.users:
+            g.erase_node(copy_)
     return g
 ```
 
 1. **原本的輸入**：每個原 placeholder 複製一份（連同 `meta`），記進 `env`。
 2. **state 輸入**：依 `state_specs` 的順序，每個 state 一個 placeholder，記進 `state_in`。步驟 1、2 決定了簽名 `forward(input_1, s0__0_fifo)`。
 3. **逐 node 發出**：其他 node 交給 `_emit`（下面）。發出原 node `n` 的過程中新建的每個 node 都標上 `meta["orig"] = n.name` — 一個原 node 可能變成十幾個新 node（§1.1 的 conv 變成 12 個），這個標記讓 report 能把記憶體用量歸回原 node（第 14 章），也方便除錯。
+   之後（`builder.py:139-143`），若某個 chunk 的 `dequantize` 副本的讀者全都改用整數 state（§1.6），它已沒有 user，會被刪掉，所以 graph 對每個消費者只保留一個 dequantize。
 4. **輸出**：`emit_output` 把回傳值改成 `(原本的輸出, *新 state)`，順序同樣是 `state_specs`：
 
 ```python
-# streamization/builder.py:214-217
+# streamization/builder.py:220-223
 def emit_output(self, n: Node):
     out = map_arg(n.args[0], self.lookup)
     states = [self.state_out[st.name] for st in self.an.state_specs]
@@ -168,7 +174,7 @@ def emit_output(self, n: Node):
 `_emit` 就是 §1.2 那張表的程式碼版：
 
 ```python
-# streamization/builder.py:140-170
+# streamization/builder.py:146-176
 def _emit(self, n: Node) -> None:
     g = self.g
     if True:
@@ -204,7 +210,7 @@ def _emit(self, n: Node) -> None:
 
 （`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面兩個特例：
 
-* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:429-433`）放進 `root`，再複製 node。
+* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:445-449`）放進 `root`，再複製 node。
 * 對 tuple 做 `getitem`：RNN 的 emitter 會在 `env` 裡存一個 *新 node 的 tuple*，之後的 `y[0]` 在建圖時直接取出對應的 node，不產生新 node。第 13 章會用到，本章可以忽略。
 
 ### 1.4 長度算術：值為整數的 node 與常數摺疊
@@ -212,7 +218,7 @@ def _emit(self, n: Node) -> None:
 §1.1 裡 `size - 3`、`max(0, add)` 這些整數必須在 *執行期* 計算：warm-up 期間 FIFO 還在長大、使用者可以用任意長度切塊、flush 時 chunk 是空的，所以同一行在不同呼叫裡得到不同的值。但其中很多運算元在建圖時就已知（`k_eff = 3`、`s = 1`），沒必要變成 node。builder 用一組小工具處理這件事 — 兩個運算元都是 Python `int` 就直接算出 `int`，否則才發出 node：
 
 ```python
-# streamization/builder.py:50-53, 69-79
+# streamization/builder.py:51-54, 70-80
 def sub(self, a, b):
     if isinstance(a, int) and isinstance(b, int):
         return a - b
@@ -231,7 +237,7 @@ def max_(self, a, b):
     return self.g.call_function(max, (a, b))
 ```
 
-`add / mul / min_` 同樣的寫法（`builder.py:55-84`），另外 `add(a, 0)`、`mul(a, 1)`、`floordiv(a, 1)` 直接回傳 `a`。效果：stride 1 的 conv（§1.1）完全沒有 `floordiv` 與 `mul` node；stride 2 的 CRNN `c1` 才有：
+`add / mul / min_` 同樣的寫法（`builder.py:56-85`），另外 `add(a, 0)`、`mul(a, 1)`、`floordiv(a, 1)` 直接回傳 `a`。效果：stride 1 的 conv（§1.1）完全沒有 `floordiv` 與 `mul` node；stride 2 的 CRNN `c1` 才有：
 
 ```python
 sub = size - 5                 # L − k_fwd
@@ -246,7 +252,7 @@ sub_2 = size - mul
 三個 tensor 小工具也順手省掉多餘的 node：
 
 ```python
-# streamization/builder.py:91-105
+# streamization/builder.py:92-106
 def cat(self, xs: list, dim: int) -> Node:
     xs = [x for x in xs if x is not None]
     if len(xs) == 1:
@@ -275,7 +281,7 @@ def pad_time(self, x: Node, dim: int, rank: int, left, right, value: float = 0.0
 **預設：原樣複製。** 最後一行：
 
 ```python
-# streamization/builder.py:212
+# streamization/builder.py:218
 self.env[n] = self._copy_with(n, {})
 ```
 
@@ -284,7 +290,7 @@ self.env[n] = self._copy_with(n, {})
 `_copy_with` 用 `node_copy` 複製 node，參數先查 `local`（`emit_sync` 用它換成對齊後的分支，§1.8），查不到才交給 `lookup`；一般複製傳空 dict：
 
 ```python
-# streamization/builder.py:178-180
+# streamization/builder.py:184-186
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
@@ -293,7 +299,7 @@ def _copy_with(self, n: Node, local: dict) -> Node:
 `lookup` 就是查 `env`：原圖的 node → 串流圖裡對應的 node（若查到的是 tuple 就報錯，那是 RNN 的輸出，第 13 章）：
 
 ```python
-# streamization/builder.py:172-176
+# streamization/builder.py:178-182
 def lookup(self, n: Node):
     v = self.env[n]
     if isinstance(v, (tuple, list)):
@@ -311,7 +317,7 @@ self._register_module_node(n)
 `_register_module_node`：
 
 ```python
-# streamization/builder.py:182-188
+# streamization/builder.py:188-194
 def _register_module_node(self, n: Node):
     if n.op == "call_module":
         m = self.gm.get_submodule(n.target)
@@ -328,7 +334,7 @@ def _register_module_node(self, n: Node):
 **修正 (b)：in-place method。**
 
 ```python
-# streamization/builder.py:194-198
+# streamization/builder.py:200-204
 if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
     new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
     new.meta = dict(n.meta)
@@ -345,7 +351,7 @@ PyTorch 慣例：`mul_`、`relu_` 是 in-place，對應的 `mul`、`relu` 不是
 所以這段把 shape 的時間項，換成「這個 node 自己輸入目前有多長」：
 
 ```python
-# streamization/builder.py:199-211
+# streamization/builder.py:205-217
 if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
     x = n.args[0]
     t_in = spec.time_dim
@@ -395,22 +401,23 @@ state'   = narrow(buf, t, consumed, L − consumed)      ⑤
 ```
 
 ```python
-# streamization/builder.py:246-266
+# streamization/builder.py:253-274
 def emit_window(self, n: Node, info: NodeInfo):
     spec: TemporalSpec = info.spec
     t = spec.time_dim
     src = self._time_src(n, t)
-    x = self.lookup(src)
+    dec = spec.extra.get("int_state")         # buffer the dequantize's integer input instead
+    x = self.lookup(dec.q if dec is not None else src)
     rank = len(self.infos[src.name].shape)
     st = info.states[0]
-    v = spec.pad_value
+    v = spec.pad_value if dec is None else st.init_value
     buf = self.cat([self.state_in[st.name], x], t)
     if self.final and spec.pr > 0:
         buf = self.pad_time(buf, t, rank, 0, spec.pr, v)
     L = self.size(buf, t)
     k_cnt = spec.k_eff if self.final else spec.k_fwd
     n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
-    pb = self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v)
+    pb = self._decode(dec, self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v))
     y_full = self.emit_window_compute(n, spec, pb)
     self.env[n] = self.narrow(y_full, t, 0, n_out)
     consumed = self.mul(n_out, spec.s)
@@ -421,13 +428,15 @@ def emit_window(self, n: Node, info: NodeInfo):
 
 | 步驟 | 行 | 做什麼 |
 |---|---|---|
-| 準備 | `builder.py:247-253` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:276-281`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0） |
-| ① | `builder.py:254` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
-| ①' | `builder.py:255-256` | 只在 flush：補上 `pr` 個 right padding 幀 |
-| ② | `builder.py:257-259` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
-| ③ | `builder.py:260` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉 |
-| ④ | `builder.py:261-262` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
-| ⑤ | `builder.py:263-266` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
+| 準備 | `builder.py:254-261` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:291-296`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0）— 整數 state（見下）時 `x` 是 dequantize 的整數輸入，`v` 是整數的 padding 值 |
+| ① | `builder.py:262` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
+| ①' | `builder.py:263-264` | 只在 flush：補上 `pr` 個 right padding 幀 |
+| ② | `builder.py:265-267` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
+| ③ | `builder.py:268` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉。整數 state 時接著由 `_decode` 在補好的 buffer 上重新發出 dequantize |
+| ④ | `builder.py:269-270` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
+| ⑤ | `builder.py:271-274` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
+
+**整數 state。** 量化 graph（`docs/pt2e.md`）裡 conv 的輸入常是 `dequantize(q)`。這時第 11 章 §1.5 讓 FIFO 用 `q` 的整數 dtype 與整數 padding 值（`spec.extra["int_state"]`），這裡唯一的差別是 decode 的位置：`x` 是 `q`（第 258 行）、`v` 是整數 padding（第 261 行），`_decode`（`builder.py:276-281`）在 compute 之前把原本的 dequantize 複製到補好的 buffer 上（第 268 行）。dequantize 是逐元素運算，所以 compute 看到的值逐 bit 相同；int8 時 state 只有四分之一的 bytes，且 dequantize 直接餵 conv。沒有 decoder 時 `_decode` 原樣回傳輸入，也就是上面的 float 路徑。
 
 **flush graph（`final=True`）的三處不同**（第 6 章 §1.4）：
 
@@ -502,7 +511,7 @@ class StreamConv(nn.Module):
 recipe 和 handler 放在同一個 registry 裡，以 `(Kind, recipe_args["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
 
 ```python
-# streamization/builder.py:268-274
+# streamization/builder.py:283-289
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
     """Hand the buffered, padded input to the op's registered recipe."""
     recipe = lookup_recipe(Kind.WINDOW, spec, n)
@@ -550,7 +559,7 @@ def conv_module(ec: EmitCtx):
 wrapper 需要一個名字才能放進 `root`，`new_module` 負責取一個不重複的名字：
 
 ```python
-# streamization/builder.py:107-114
+# streamization/builder.py:108-115
 def new_module(self, name: str, m: nn.Module) -> str:
     name = name.replace(".", "_")
     base, i = name, 0
@@ -577,7 +586,7 @@ def new_module(self, name: str, m: nn.Module) -> str:
 以 CRNN 的 hop 4 為例（每次呼叫 `c1` 吐 2 幀）：第一次呼叫 `relu_1` 還是 0 幀、`relu` 的 buf 是 `0 + 1 = 1` 幀，`m = 0`，`add` 輸出 0 幀、state 留 1 幀；之後每次 `relu_1` 有 2 幀、`relu` 的 buf 是 `1 + 2 = 3` 幀，`m = 2`，state 永遠留 1 幀。
 
 ```python
-# streamization/builder.py:220-243
+# streamization/builder.py:226-250
 def emit_sync(self, n: Node, info: NodeInfo):
     self._register_module_node(n)
     by_src = {st.name.split(f"_{n.name}_sync_", 1)[1]: st for st in info.states}
@@ -591,14 +600,15 @@ def emit_sync(self, n: Node, info: NodeInfo):
         seen.add(a.name)
         t = ia.spec.out_time_dim
         st = by_src.get(a.name)
-        x = self.lookup(a)
+        dec = info.spec.extra.get("int_state", {}).get(a.name) if st is not None else None
+        x = self.lookup(dec.q if dec is not None else a)
         buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
-        bufs.append((st, a, t, buf, self.size(buf, t)))
+        bufs.append((st, a, t, buf, self.size(buf, t), dec))
     m = None
-    for _, _, _, _, L in bufs:
+    for *_, L, _ in bufs:
         m = L if m is None else self.min_(m, L)
-    for st, a, t, buf, L in bufs:
-        local[a] = self.narrow(buf, t, 0, m)
+    for st, a, t, buf, L, dec in bufs:
+        local[a] = self._decode(dec, self.narrow(buf, t, 0, m))
         if st is not None:
             self.state_out[st.name] = self.narrow(buf, t, m, self.sub(L, m))
     self.env[n] = self._copy_with(n, local)
@@ -607,6 +617,7 @@ def emit_sync(self, n: Node, info: NodeInfo):
 * `by_src`：從 state 名稱反查它屬於哪個分支。sync state 的名稱是 `s{i}_{node}_sync_{分支}`（第 11 章 §1.5），例如 `s2_add_sync_relu` 以 `_add_sync_` 切開得到 `relu`。
 * 迴圈跳過三種輸入：重複出現的（`x + x` 只處理一次）、沒有時間軸的（常數、整數 node）、以及不帶幀率的。
 * 第一個 `for` 是步驟 1，第二個是步驟 2，第三個是步驟 3；最後一行是步驟 4 — `_copy_with` 的 `local` 把原本的輸入 `relu` 換成 `narrow(buf, 0, m)`，於是複製出來的 `add` 加的是對齊後的兩個分支（§1.5）。
+* `dec`：分支是 dequantize、且第 11 章給它的 delay line 整數 state 時，`buf` 存的是 dequantize 的整數輸入，`_decode` 再把對齊後的片段轉回 float（同 §1.6）。
 
 `needs_sync == False` 的 SYNC node（分支本來就同步）根本不會走到這裡，直接 `emit_copy`（§1.2）。
 
@@ -615,7 +626,7 @@ def emit_sync(self, n: Node, info: NodeInfo):
 最後，`build_graphs` 把上面的一切組起來：
 
 ```python
-# streamization/builder.py:436-447
+# streamization/builder.py:452-463
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -639,15 +650,15 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | 觀念 | 程式碼（`streamization/builder.py`） | 本章 |
 |---|---|---|
 | builder 帶的狀態 | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| 四個步驟 | `builder.py:117-138` `build`、`builder.py:214-217` `emit_output` | §1.3 |
-| 依 `Kind` 分派 | `builder.py:140-170` `_emit`（`get_attr` 在 `builder.py:145-148`，tuple `getitem` 在 `builder.py:150-152`） | §1.3 |
-| 整數算術與常數摺疊 | `builder.py:44-89` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
-| tensor 小工具 | `builder.py:91-105` `cat / narrow / pad_time` | §1.4 |
-| 複製與三個修正 | `builder.py:172-180` `lookup / _copy_with`、`builder.py:182-188` `_register_module_node`、`builder.py:191-212` `emit_copy` | §1.5 |
-| window 的 FIFO 子圖 | `builder.py:246-266` `emit_window`、`builder.py:276-281` `_time_src` | §1.6 |
-| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:268-271` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:107-114` `new_module` | §1.7 |
+| 四個步驟 | `builder.py:117-138` `build`、`builder.py:220-223` `emit_output` | §1.3 |
+| 依 `Kind` 分派 | `builder.py:146-176` `_emit`（`get_attr` 在 `builder.py:151-154`，tuple `getitem` 在 `builder.py:156-158`） | §1.3 |
+| 整數算術與常數摺疊 | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
+| tensor 小工具 | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
+| 複製與三個修正 | `builder.py:178-186` `lookup / _copy_with`、`builder.py:188-194` `_register_module_node`、`builder.py:197-218` `emit_copy` | §1.5 |
+| window 的 FIFO 子圖 | `builder.py:246-266` `emit_window`、`builder.py:291-296` `_time_src` | §1.6 |
+| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:283-286` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:108-115` `new_module` | §1.7 |
 | 分支對齊 | `builder.py:220-243` `emit_sync` | §1.8 |
-| 兩張 graph、共用 root | `builder.py:436-447` `build_graphs` | §1.9 |
+| 兩張 graph、共用 root | `builder.py:452-463` `build_graphs` | §1.9 |
 
 ## 3. 手算範例
 

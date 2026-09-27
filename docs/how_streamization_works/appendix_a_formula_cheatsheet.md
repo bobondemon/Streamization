@@ -114,13 +114,13 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 
 | quantity | formula | code | chapter |
 |---|---|---|---|
-| `min_hop` ($H$) | $\operatorname{lcm}$ over all nodes of $\mathrm{num}(S)$ (the numerator in lowest terms) | `analysis.py:311-316` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
-| `hop` | user value, default $H$; if $\mathrm{hop} \bmod H \ne 0$ only a warning — shapes become periodic with period $\operatorname{lcm}(\mathrm{hop}, H)/\mathrm{hop}$ calls | `analysis.py:317-321` | [ch06 §1.6](ch06_exact_fifo_semantics.md) |
-| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$ ($S$ of the first time-bearing input; $\mathrm{hop}$ for the placeholder) | `analysis.py:348` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
-| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:349` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
-| $\mathrm{span}$ for the horizon | $\max$ over **every** node of $b - a$ (note: not $+1$), falling back to $b$ when $a = -\infty$ | `analysis.py:332-334` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$, then rounded **up** to a multiple of $\mathrm{hop}$ | `analysis.py:335-336` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| $T_{\mathrm{steady}}$, $T$ | $T_{\mathrm{steady}} = T_{\max}$; $T = 0, 1, \dots, T_{\max}$ | `analysis.py:337-338` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
+| `min_hop` ($H$) | $\operatorname{lcm}$ over all nodes of $\mathrm{num}(S)$ (the numerator in lowest terms) | `analysis.py:392-396` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
+| `hop` | user value, default $H$; if $\mathrm{hop} \bmod H \ne 0$ only a warning — shapes become periodic with period $\operatorname{lcm}(\mathrm{hop}, H)/\mathrm{hop}$ calls | `analysis.py:397-399` | [ch06 §1.6](ch06_exact_fifo_semantics.md) |
+| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$ ($S$ of the first time-bearing input; $\mathrm{hop}$ for the placeholder) | `analysis.py:389` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
+| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:390` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
+| $\mathrm{span}$ for the horizon | $\max$ over **every** node of $b - a$ (note: not $+1$), falling back to $b$ when $a = -\infty$ | `analysis.py:371-373` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$, then rounded **up** to a multiple of $\mathrm{hop}$ | `analysis.py:374-375` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| $T_{\mathrm{steady}}$, $T$ | $T_{\mathrm{steady}} = T_{\max}$; $T = 0, 1, \dots, T_{\max}$ | `analysis.py:376-377` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | steady-state theorem | at $T = m \cdot H$ every $N_n(T)$ is affine in $m$ with slope $H/S_n$ (an integer); state sizes are differences of counts, so they are constant after warm-up at hop multiples, periodic otherwise | `README.md:119-121` | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | algorithmic latency | $\mathrm{lookahead} + \mathrm{hop}$ frames (exact streamer at the minimal hop) | — | [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 

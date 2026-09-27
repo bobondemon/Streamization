@@ -81,9 +81,9 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `builder.py:284-318` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
+| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `builder.py:314-348` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
 | hold state | Frames that are already computed but may still be removed by the offline right crop, so the forward path keeps them back: `min(N2, h)` frames for a transposed conv, `min(N_in, c)` for `CROP_TAIL`. Released by `flush`. `analysis.py:237-239, 246-249`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.5](ch13_builder_rnn_convt_upsample_crop.md) |
-| hop | Net-input frames per `feed()` call. `result.hop` is the user's value or the minimal hop; at a multiple of `min_hop` every per-call shape is constant after warm-up, otherwise periodic (with a warning). `analysis.py:317-321`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md), [ch06 §1.6](ch06_exact_fifo_semantics.md) |
+| hop | Net-input frames per `feed()` call. `result.hop` is the user's value or the minimal hop; at a multiple of `min_hop` every per-call shape is constant after warm-up, otherwise periodic (with a warning). `analysis.py:397-399`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md), [ch06 §1.6](ch06_exact_fifo_semantics.md) |
 
 ### K
 
@@ -105,7 +105,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| min hop (minimal hop) | `lcm` of the numerators of every node's `S`: the smallest hop for which every node emits an integer number of frames per call (`hop / S`). `analysis.py:311-316`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
+| min hop (minimal hop) | `lcm` of the numerators of every node's `S`: the smallest hop for which every node emits an integer number of frames per call (`hop / S`). `analysis.py:392-396`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
 | model zoo | `model_zoo/`: 93 registered models (convs, pools, layouts, residuals, RNNs, up-sampling, speech nets, image backbones, pre-trained Demucs, 20 expected failures) that the test suite streams with several hops and random chunkings. | [ch15 §1.1](ch15_model_zoo_and_tests.md) |
 
 ### N
@@ -114,7 +114,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 |---|---|---|
 | `N(T)` | Frames a node has emitted after the network has seen `T` net-input frames; simulated by `_pass_counts` as a NumPy vector over `T = 0 .. T_max`. For a chain of windows `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`. `analysis.py:189-271`. | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.1](ch11_analysis_counts_and_states.md) |
 | net-input frames | Frames of the network input (the placeholder). All of `S`, `a`, `b`, `hop`, `T`, `rf` and `lookahead` are measured in this unit. | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:179, 212`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:185, 218`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
 | `NodeInfo` | Per-node analysis record: `time_dim`, `shape`, `dtype`, `spec`, `batch_dim`, `S`, `a`, `b`, `counts` (`N(T)`), per-call frames, `needs_sync`, `sync_surplus`, `states`, plus the properties `rate`, `rf`, `lookahead`. `temporal.py:107-149`. | [ch07 §2.4](ch07_pipeline_and_data_structures.md) |
 
 ### P
@@ -151,7 +151,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 | `tau` / `D` / `h` (transposed conv) | `tau = max(k_eff − s, 0)` overlap tail; `D = p + max(0, s − k_eff)` frames removed at the end of the stream; `h = max(0, D − tau − op)` frames the forward path must hold back. `analysis.py:101-105` `_convt_consts`. | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md), [ch11 §1.4](ch11_analysis_counts_and_states.md) |
 | `TemporalSpec` | A handler's description of how one node behaves along time: `kind`, `time_dim` / `out_time_dim`, `k_eff`, `s`, `pl`, `pr`, `pad_value`, `f`, `p`, `op`, `crop`, `kernel_index`, `batch_first`, `recipe_args`, `extra`, and the `k_fwd` property. `temporal.py:27-51`. | [ch07 §2.2](ch07_pipeline_and_data_structures.md), [ch09 §1.1](ch09_registry_op_handlers.md) |
 | time axis (`time_dim`) | The dim along which the sequence is chunked. Given for the input (`time_dim=-1` by default) and found for every other node as "the unique dim whose size changes with `L`"; `LAYOUT` ops may move it (`out_time_dim`). `axis.py:88-98`. | [ch08 §1.1](ch08_axis_tracking.md), [ch07 §2.2](ch07_pipeline_and_data_structures.md) |
-| `T_max` | Horizon of the frame-count simulation: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` rounded up to a multiple of `hop`, so that warm-up is over and the horizon is a hop multiple; `steady_frames` are read at `T_max`. `analysis.py:335-336`. | [ch10 §1.3](ch10_analysis_rf_pass.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
+| `T_max` | Horizon of the frame-count simulation: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)` rounded up to a multiple of `hop`, so that warm-up is over and the horizon is a hop multiple; `steady_frames` are read at `T_max`. `analysis.py:374-375`. | [ch10 §1.3](ch10_analysis_rf_pass.md), [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 
 ### U
 

@@ -39,6 +39,7 @@ class _Builder:
         self.state_in: dict = {}     # state name -> placeholder node
         self.state_out: dict = {}    # state name -> new value node
         self.nodes = {n.name: n for n in gm.graph.nodes}
+        self.decoded: set = set()    # dequantize nodes re-emitted on an integer state (see _decode)
 
     # ---- small emitters ------------------------------------------------------------
     def _int(self, v):
@@ -135,6 +136,11 @@ class _Builder:
             for new in g.nodes:
                 if new not in before:
                     new.meta["orig"] = n.name
+        # a dequantize of the chunk whose only readers now decode the integer state instead
+        for dq in self.decoded:
+            copy_ = self.env.get(dq)
+            if isinstance(copy_, Node) and not copy_.users:
+                g.erase_node(copy_)
         return g
 
     def _emit(self, n: Node) -> None:
@@ -230,14 +236,15 @@ class _Builder:
             seen.add(a.name)
             t = ia.spec.out_time_dim
             st = by_src.get(a.name)
-            x = self.lookup(a)
+            dec = info.spec.extra.get("int_state", {}).get(a.name) if st is not None else None
+            x = self.lookup(dec.q if dec is not None else a)
             buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
-            bufs.append((st, a, t, buf, self.size(buf, t)))
+            bufs.append((st, a, t, buf, self.size(buf, t), dec))
         m = None
-        for _, _, _, _, L in bufs:
+        for *_, L, _ in bufs:
             m = L if m is None else self.min_(m, L)
-        for st, a, t, buf, L in bufs:
-            local[a] = self.narrow(buf, t, 0, m)
+        for st, a, t, buf, L, dec in bufs:
+            local[a] = self._decode(dec, self.narrow(buf, t, 0, m))
             if st is not None:
                 self.state_out[st.name] = self.narrow(buf, t, m, self.sub(L, m))
         self.env[n] = self._copy_with(n, local)
@@ -247,23 +254,31 @@ class _Builder:
         spec: TemporalSpec = info.spec
         t = spec.time_dim
         src = self._time_src(n, t)
-        x = self.lookup(src)
+        dec = spec.extra.get("int_state")         # buffer the dequantize's integer input instead
+        x = self.lookup(dec.q if dec is not None else src)
         rank = len(self.infos[src.name].shape)
         st = info.states[0]
-        v = spec.pad_value
+        v = spec.pad_value if dec is None else st.init_value
         buf = self.cat([self.state_in[st.name], x], t)
         if self.final and spec.pr > 0:
             buf = self.pad_time(buf, t, rank, 0, spec.pr, v)
         L = self.size(buf, t)
         k_cnt = spec.k_eff if self.final else spec.k_fwd
         n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
-        pb = self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v)
+        pb = self._decode(dec, self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v))
         y_full = self.emit_window_compute(n, spec, pb)
         self.env[n] = self.narrow(y_full, t, 0, n_out)
         consumed = self.mul(n_out, spec.s)
         if self.final:                       # k < s may "consume" beyond the buffer during flush
             consumed = self.min_(consumed, L)
         self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
+
+    def _decode(self, dec, x_int: Node) -> Node:
+        """Re-emit the dequantize `dec.node` on an integer buffer (identity when there is no decoder)."""
+        if dec is None:
+            return x_int
+        self.decoded.add(dec.node)
+        return self.g.node_copy(dec.node, lambda a: x_int if a is dec.q else self.lookup(a))
 
     def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
         """Hand the buffered, padded input to the op's registered recipe."""
@@ -417,12 +432,13 @@ class _Builder:
         spec = info.spec
         t = spec.time_dim
         src = self._time_src(n, t)
-        x = self.lookup(src)
+        dec = spec.extra.get("int_state")
+        x = self.lookup(dec.q if dec is not None else src)
         st = info.states[0]
         buf = self.cat([self.state_in[st.name], x], t)
         Lb = self.size(buf, t)
         m = self.max_(0, self.sub(Lb, spec.crop))
-        self.env[n] = self._rest_index(spec, self.narrow(buf, t, 0, m))
+        self.env[n] = self._rest_index(spec, self._decode(dec, self.narrow(buf, t, 0, m)))
         self.state_out[st.name] = self.narrow(buf, t, m, self.sub(Lb, m))
 
 

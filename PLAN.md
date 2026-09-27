@@ -175,6 +175,11 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     順手修正 `F.batch_norm` 右對齊誤判、空 dim list、functional conv2d `'same'`。`tests/test_export.py`（74 個 zoo 模型 export 後
     float64 串流，1 xfail）、`tests/test_pt2e.py`（torchao，71 個量化模型對量化後 offline 等價）；`examples/pt2e_crnn.py`；詳見 `docs/pt2e.md`。
 
+14. ✅ **[新增]** 整數 state（2026-09-28）：`analysis._assign_int_states` 把輸入直接來自 dequantize 的 FIFO / SYNC delay line /
+    CROP_TAIL hold 改存整數幀（`quant.Decoder`：0 → zp、-inf → qmin、其他常數需能精確表示，否則維持 float），
+    builder 在 concat / pad 之後才 decode（`_decode`），conv 的輸入重新直接是 dequantize。`streamize(int_state=True)` 預設開啟；
+    71 個量化 zoo 模型開 / 關逐 bit 相同，`examples/pt2e_crnn.py` 的 keeping buffer 352 → 232 bytes。
+
 ## 驗證方式
 
 - `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。
