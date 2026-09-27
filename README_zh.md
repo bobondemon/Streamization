@@ -144,6 +144,7 @@ result = streamize(quantized, x)                          # q/dq op 是 pointwis
 * export 的鷹架 — 執行期的 shape guard、`aten._assert_*`、pytree codegen、dead node — 會被移除；不會修改 export 出來的模組本身。
 * 靜態量化沿時間是 pointwise：`convert_pt2e` 之後每個 scale / zero point 都是常數。per-channel 只要 channel 軸不是時間軸就沒問題。動態 per-tensor 量化（`choose_qparams`）會被拒絕 — 它的 scale 來自整條序列；per-token 動態量化在時間軸不是最後一維時可以串流。
 * *prepared* graph 也能串流化，所以可以 **用串流做校正**：min/max observer 與切塊方式無關，最後得到的 qparams 與 offline 相同。moving-average 與 histogram observer，以及 observer 仍啟用的 FakeQuantize，都與切塊方式有關，會被拒絕。`streamize()` 在自己的 shape probe 之後會還原所有 buffer，所以它自己不會去校正 observer。
+* QAT（`prepare_qat_pt2e`）：訓練完後以 `move_exported_model_to_eval` 與 `apply(disable_observer)` 讓每個 FakeQuantize 固定下來，graph 即可串流；它的 `convert_pt2e` graph（有無 `use_reference_representation=True` 皆可）也可以。串流 graph 仍保留 q/dq node，且 conv 的 FIFO 位在 `dequantize` 與 conv 之間 — 要 lower 到整數 backend 前請先看 `docs/pt2e.md`。
 * torch.export 會把大小為 1 的軸 specialize：要讓 batch 軸保持動態，範例的 batch 至少給 2。
 
 `examples/pt2e_crnn.py` 以 `examples/crnn.py` 的 CRNN 跑完整個流程（需要 `pt2e` extra：`uv pip install --python .venv/bin/python -e ".[pt2e]"`）。ATen / 量化的 handler 在 `streamization/registry/handlers/aten.py` 與 `quant.py`；細節見 `docs/pt2e.md`。

@@ -137,3 +137,46 @@ def test_fake_quantize_streams_once_its_observer_is_disabled():
     p.apply(disable_observer)
     _, err = assert_streams_equal(p, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, gm=p, dtype=None)
     assert err < 1e-5
+
+
+class _ConvBnNet(torch.nn.Module):
+    """conv-bn-relu with a residual and a strided conv: prepare_qat_pt2e's conv-bn pattern."""
+
+    def __init__(self):
+        super().__init__()
+        nn = torch.nn
+        self.c1, self.b1 = nn.Conv1d(4, 8, 3, padding=1), nn.BatchNorm1d(8)
+        self.c2, self.b2 = nn.Conv1d(8, 8, 5, padding=2), nn.BatchNorm1d(8)
+        self.c3 = nn.Conv1d(8, 6, 3, stride=2, padding=1)
+
+    def forward(self, x):
+        y = torch.relu(self.b1(self.c1(x)))
+        y = torch.relu(self.b2(self.c2(y))) + y
+        return self.c3(y)
+
+
+def test_qat_graph_streams_after_training():
+    """QAT: fake-quant graph (observers frozen), its convert_pt2e graph, and the reference representation."""
+    import copy
+    from torchao.quantization.pt2e import disable_observer, move_exported_model_to_eval
+    from torchao.quantization.pt2e.quantize_pt2e import prepare_qat_pt2e
+
+    torch.manual_seed(0)
+    x = torch.randn(4, 4, 64)
+    p = prepare_qat_pt2e(export_for_streaming(_ConvBnNet().train(), x), StaticInt8Quantizer(qat=True))
+    opt = torch.optim.SGD(p.parameters(), lr=1e-2)
+    for _ in range(10):
+        loss = p(torch.randn_like(x)).pow(2).mean()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    move_exported_model_to_eval(p)
+
+    with pytest.raises(UnsupportedOpError, match="observer enabled"):
+        streamize(p, x)
+    p.apply(disable_observer)
+    # exported in train mode, so the graph keeps BatchNorm's num_batches_tracked.add_(1)
+    assert any(str(n.target) == "aten.add_.Tensor" for n in p.graph.nodes)
+    for gm in (p, convert_pt2e(copy.deepcopy(p)), convert_pt2e(copy.deepcopy(p), use_reference_representation=True)):
+        _, err = assert_streams_equal(gm, x, gm=gm, dtype=None, n_random=1)
+        assert err < 1e-5, err

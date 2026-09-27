@@ -35,20 +35,37 @@ def weight_spec(ch_axis) -> QuantizationSpec:
                             ch_axis=ch_axis, observer_or_fake_quant_ctr=PerChannelMinMaxObserver)
 
 
+def qat_specs():
+    """Fake-quant versions of act_spec / weight_spec, as prepare_qat_pt2e wants them."""
+    from torchao.quantization.pt2e import FusedMovingAvgObsFakeQuantize
+    from torchao.quantization.pt2e.observer import MovingAverageMinMaxObserver, MovingAveragePerChannelMinMaxObserver
+    act = act_spec(FusedMovingAvgObsFakeQuantize.with_args(observer=MovingAverageMinMaxObserver))
+    w = QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_channel_symmetric, ch_axis=0,
+                         observer_or_fake_quant_ctr=FusedMovingAvgObsFakeQuantize.with_args(
+                             observer=MovingAveragePerChannelMinMaxObserver))
+    return act, w
+
+
 class StaticInt8Quantizer(Quantizer):
-    def __init__(self, observer=MinMaxObserver):
+    """`qat=True` annotates with FakeQuantize (per-channel weights) for prepare_qat_pt2e."""
+
+    def __init__(self, observer=MinMaxObserver, qat: bool = False):
         super().__init__()
         self.observer = observer
+        self.qat = qat
 
     def annotate(self, model: torch.fx.GraphModule) -> torch.fx.GraphModule:
         act = act_spec(self.observer)
+        if self.qat:
+            act, qat_w = qat_specs()
         for n in model.graph.nodes:
             if n.op != "call_function":
                 continue
             if n.target in _WEIGHTED:
                 x, w = n.args[0], n.args[1]
+                wspec = qat_w if self.qat and _WEIGHTED[n.target] == 0 else weight_spec(_WEIGHTED[n.target])
                 n.meta["quantization_annotation"] = QuantizationAnnotation(
-                    input_qspec_map={x: act, w: weight_spec(_WEIGHTED[n.target])}, output_qspec=act, _annotated=True)
+                    input_qspec_map={x: act, w: wspec}, output_qspec=act, _annotated=True)
             elif n.target in _OUTPUT_ONLY and all(isinstance(a, torch.fx.Node) for a in n.args[:1]):
                 n.meta["quantization_annotation"] = QuantizationAnnotation(output_qspec=act, _annotated=True)
         return model

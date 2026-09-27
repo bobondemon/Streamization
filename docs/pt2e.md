@@ -88,6 +88,33 @@ torch.ao and torchao each define their own observer classes, and torchao's are c
 subclasses. The handlers match both by base-class name (`QuantObserver` /
 `QuantFakeQuantize` in `quant.py`), so importing streamization never imports torchao.
 
+## QAT, and the order of the steps
+
+`prepare_qat_pt2e` inserts `FusedMovingAvgObsFakeQuantize` modules and is exported in train
+mode, so the graph also keeps BatchNorm's `num_batches_tracked.add_(1)`. After training:
+
+| graph | streamizable? |
+|---|---|
+| QAT graph, observers still enabled | no -- each chunk would be fake-quantized with the scale seen so far |
+| QAT graph after `move_exported_model_to_eval` + `apply(disable_observer)` | yes: every FakeQuantize is a fixed fake-quant (pointwise); the `add_` on a buffer is a CONST op |
+| `convert_pt2e(...)` of it | yes: q/dq with constant qparams, BatchNorm folded into the conv |
+| `convert_pt2e(..., use_reference_representation=True)` | yes: q/dq spelled out as `round` / `clamp` / `to(int8)` / integer arithmetic, all pointwise |
+
+All three stream with error 0 against their own offline graph (`test_qat_graph_streams_after_training`).
+
+The recommended order is: prepare (observers or fake-quant) on the float offline model ->
+calibrate or fine-tune -> `convert_pt2e` -> `streamize`. Streamizing before `convert_pt2e` is
+possible but only useful for calibrating on a stream (PTQ, min/max observers); the result
+is a streaming *calibration* graph, not a deployable one.
+
+Either way the streaming graph keeps the q/dq nodes: it copies every op of the offline graph and
+only adds the buffering around the temporal ones. `convert_pt2e` output is the reference
+quantized form -- float compute between q/dq pairs -- and so is its streaming graph. Getting an
+integer kernel is the backend's job (lowering pattern-matches `dequantize -> conv -> quantize`),
+and the streaming graph breaks that pattern: a conv's FIFO sits between the `dequantize` and the
+conv (`cat([fifo, dq(x)]) -> conv`), and holds float frames. Moving the state in front of the
+`dequantize` would restore the pattern and store int8 -- that is the "integer state" roadmap item.
+
 ## Testing
 
 * `tests/test_export.py` (torch only): every non-error zoo model is exported *in float64* and

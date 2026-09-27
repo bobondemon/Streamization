@@ -198,6 +198,10 @@ result = streamize(quantized, x)                          # q/dq ops are pointwi
   chunk-invariant and ends with the offline qparams. Moving-average and histogram observers, and a FakeQuantize
   whose observer is still enabled, depend on the chunking and are rejected. `streamize()` restores every buffer
   after its own shape probes, so it never calibrates the observers itself.
+* QAT (`prepare_qat_pt2e`): after training, `move_exported_model_to_eval` and `apply(disable_observer)` make every
+  FakeQuantize fixed, and the graph streams; so does its `convert_pt2e` graph, with or without
+  `use_reference_representation=True`. The streaming graph keeps the q/dq nodes, and a conv's FIFO sits between
+  the `dequantize` and the conv -- see `docs/pt2e.md` before lowering it to an integer backend.
 * torch.export specialises size-1 axes: give an example batch of at least 2 to keep the batch axis dynamic.
 
 `examples/pt2e_crnn.py` runs the whole chain on the CRNN of `examples/crnn.py` (needs the `pt2e` extra:

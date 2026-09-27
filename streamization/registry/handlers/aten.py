@@ -75,6 +75,7 @@ _LAYOUT = [
 ]
 _VIEW = ["view", "reshape", "_unsafe_view", "expand"]      # sizes that may hold the baked-in time length
 _CONST = ["zeros", "ones", "full", "empty", "scalar_tensor", "eye"]
+_INPLACE = ["add_", "sub_", "mul_", "div_", "copy_", "fill_", "zero_", "clamp_", "relu_"]
 _REDUCE = {                                                 # packet -> position of `dim`
     "sum": 1, "mean": 1, "amax": 1, "amin": 1, "max": 1, "min": 1, "std": 1, "var": 1, "prod": 1, "cumsum": 1,
     "cumprod": 1, "logsumexp": 1, "argmax": 1, "argmin": 1, "softmax": 1, "log_softmax": 1, "_softmax": 1,
@@ -197,6 +198,19 @@ def _upsample_by_size(ctx: NodeCtx) -> TemporalSpec:
     raise ctx.err("Upsample/interpolate with explicit size is not streamable; use scale_factor")
 
 
+def _inplace(ctx: NodeCtx) -> TemporalSpec:
+    """In-place ATen ops (`add_`, `copy_`, ...), which export keeps only for side effects on buffers.
+
+    A graph exported in train mode -- as a QAT graph is -- keeps BatchNorm's
+    `num_batches_tracked.add_(1)`. It touches no time axis, so it is a CONST op; the
+    streaming graph runs it once per call. On a time-bearing tensor it would mutate a
+    chunk that other nodes may still read, which the builder does not model.
+    """
+    if not ctx.time_args():
+        return const_spec(ctx)
+    raise ctx.err("in-place op on a time-bearing tensor is not supported; export the model in eval mode")
+
+
 def _prelu(ctx: NodeCtx) -> TemporalSpec:
     """aten.prelu(self, weight): the weight is per channel (dim 1), not right-aligned."""
     return elementwise_spec(ctx, [ctx.node.args[0]])
@@ -211,7 +225,9 @@ def install(reg) -> None:
     """Register the ATen forms. The broad sweeps sit at P_FALLBACK, as the Python ones do."""
     def each(names, handler, priority=None):
         for name in names:
-            for op in overloads(name):
+            packet = getattr(aten, name, None)      # a graph may call the packet itself: the reference
+            ops = overloads(name) + ([packet] if packet is not None else [])   # representation's aten.clamp
+            for op in ops:
                 if priority is None:
                     reg.function(op, handler)
                 else:
@@ -237,6 +253,7 @@ def install(reg) -> None:
     each(["layer_norm"], _layernorm_fn)
     each(["batch_norm"], _batchnorm_fn(5))
     each(["prelu"], _prelu)
+    each(_INPLACE, _inplace)
 
     for nd in (1, 2):
         each([f"conv{nd}d"], _conv_fn(nd, fn=F.conv1d if nd == 1 else F.conv2d))
