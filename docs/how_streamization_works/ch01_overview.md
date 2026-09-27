@@ -116,7 +116,7 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | result assembly | `__init__.py:35-41` | `StreamizeResult(...)`, then `Report.from_analysis` |
 | result type | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
-| equivalence check | `streamization/runner.py:79-108` `verify_equivalence` | used by every test |
+| equivalence check | `streamization/runner.py:129-158` `verify_equivalence` | used by every test |
 
 The heart of `streamize()`:
 

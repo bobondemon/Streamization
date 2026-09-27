@@ -24,11 +24,11 @@
 
 ### 1.2 `concat_outputs`：輸出是 pytree
 
-模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:49, 55`）：同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:64-76`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
+模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:49, 55`）：同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:114-126`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
 
 ### 1.3 `verify_equivalence`
 
-`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None, min_scale=None)`（`runner.py:79-108`）先算一次 `ref = gm(x)`，要求每個浮點輸出的峰值至少 `min_scale`（預設 `100 · atol`，否則 `allclose` 分不出它和全 0），對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`（`tests/conftest.py:12-47`）在 float64 下用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它（ch15）。
+`verify_equivalence(gm, result, x, hops=(None,), rtol=1e-5, atol=1e-6, chunk_sizes=None, min_scale=None)`（`runner.py:129-158`）先算一次 `ref = gm(x)`，要求每個浮點輸出的峰值至少 `min_scale`（預設 `100 · atol`，否則 `allclose` 分不出它和全 0），對每個 hop（或那一組明確的 `chunk_sizes`）用新的 runner 串流 `x`，攤平兩邊結果，斷言葉子數相同、斷言 **shape 相等**（少一幀或多一幀是硬錯誤，不是數值問題）、累積最差的 `max |a − b|`、斷言 `allclose`，最後回傳最差誤差。`assert_streams_equal`（`tests/conftest.py:12-47`）在 float64 下用 `{1, H, 2H, H+1, L//3, L}` 與兩組隨機切塊呼叫它（ch15）。
 
 ### 1.4 `Report`
 
@@ -75,8 +75,8 @@
 | 空 chunk | `streamization/runner.py:12-19` `_empty_chunk` | 把 `_last` narrow 成 0 幀，否則用零 |
 | runner | `runner.py:22-61` `StreamRunner` | `reset :30`、`feed :34`、`flush :40`、`run :47` |
 | chunk 大小檢查 | `runner.py:59` | `"chunk_sizes must sum to the sequence length"` |
-| 輸出 pytree | `runner.py:64-76` `concat_outputs` | 非時間葉子取 `items[-1]`（`:73`） |
-| 等價性 | `runner.py:79-108` `verify_equivalence` | shape 斷言 `:104`、worst `:106`、allclose `:107` |
+| 輸出 pytree | `runner.py:114-126` `concat_outputs` | 非時間葉子取 `items[-1]`（`:73`） |
+| 等價性 | `runner.py:129-158` `verify_equivalence` | shape 斷言 `:104`、worst `:106`、allclose `:107` |
 | storage 記錄器 | `streamization/report.py:18-34` `_LiveTracker` | `untyped_storage()` 在 `:31` |
 | working buffer | `report.py:37-75` `measure_working_buffer` | `n_warmup :50`、`last_use :60`、峰值 `:69`、`per_orig :74` |
 | report 接線 | `report.py:98-108`、`streamization/__init__.py:57` | `Report.from_analysis(an, res)` |
@@ -279,7 +279,7 @@ print(sum(s.numel() * s.element_size() for s in run.states), r.analysis.keeping_
 
 <details><summary>參考解答</summary>
 
-`output_time_dims == (1, (None, None))`：`y` 沿 dim 1 串接，`h` 與 `c` 取 `outs` 的**最後一個**元素 — `flush()` 的輸出，其 gate 過的 state 等於最後一個真實 chunk 之後的值（`runner.py:73`）。`y (1, 30, 4)`、`h (1, 1, 4)`，三者的 `allclose` 都是 `True`；`outs[0][1][0]`（chunk 0 之後的 `h`）與最終 `h` 不同。
+`output_time_dims == (1, (None, None))`：`y` 沿 dim 1 串接，`h` 與 `c` 取 `outs` 的**最後一個**元素 — `flush()` 的輸出，其 gate 過的 state 等於最後一個真實 chunk 之後的值（`runner.py:123`）。`y (1, 30, 4)`、`h (1, 1, 4)`，三者的 `allclose` 都是 `True`；`outs[0][1][0]`（chunk 0 之後的 `h`）與最終 `h` 不同。
 
 ```python
 from model_zoo import by_name

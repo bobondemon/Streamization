@@ -61,6 +61,56 @@ class StreamRunner:
         return concat_outputs(self.result, outs)
 
 
+class SteadyRunner(StreamRunner):
+    """StreamRunner that switches to a steady-state graph once the stream is warm.
+
+    The first `steady.warmup_calls` calls run `result.forward_gm`; after that each call runs
+    `program` -- `steady.gm` by default, or any callable with its signature, e.g. a lowered
+    backend method -- on the states `steady.state_names`, keeping the ones it dropped (empty
+    in steady state) unchanged. From then on a chunk must be exactly `steady.hop` frames.
+    `flush` is the ordinary flush graph.
+    """
+
+    def __init__(self, result: StreamizeResult, steady, program=None, device=None, dtype=None):
+        self.steady = steady
+        self.program = steady.gm if program is None else program
+        names = [s.name for s in result.state_specs]
+        self._kept = [names.index(n) for n in steady.state_names]
+        super().__init__(result, batch_size=steady.batch_size, device=device, dtype=dtype)
+
+    def reset(self) -> None:
+        super().reset()
+        self.calls = 0
+
+    def feed(self, chunk: torch.Tensor):
+        if self.calls < self.steady.warmup_calls:
+            self.calls += 1
+            return super().feed(chunk)
+        if tuple(chunk.shape) != tuple(self.steady.input_shape):
+            raise ValueError(f"steady-state chunks must have shape {tuple(self.steady.input_shape)}, got "
+                             f"{tuple(chunk.shape)}; use StreamRunner for arbitrary chunking")
+        args = (chunk, *(self.states[i] for i in self._kept))
+        if self.program is not self.steady.gm:     # a lowered program (ExecuTorch) wants dense inputs
+            args = tuple(a.contiguous() for a in args)
+        out = self.program(*args)
+        for i, new in zip(self._kept, out[1:]):
+            self.states[i] = new
+        self.calls += 1
+        self._last = chunk
+        return out[0]
+
+    def run(self, x: torch.Tensor, hop: Optional[int] = None, chunk_sizes=None):
+        """Stream `x` in chunks of `steady.hop` frames; a shorter remainder goes to the flush."""
+        if chunk_sizes is not None or (hop is not None and hop != self.steady.hop):
+            raise ValueError("SteadyRunner streams in chunks of exactly steady.hop frames")
+        t = self.result.time_dim
+        hop = self.steady.hop
+        n, rest = divmod(x.shape[t], hop)
+        outs = [self.feed(x.narrow(t, k * hop, hop)) for k in range(n)]
+        outs.append(self.flush(x.narrow(t, n * hop, rest)))
+        return concat_outputs(self.result, outs)
+
+
 def concat_outputs(result: StreamizeResult, outs: list):
     """Concatenate per-chunk outputs along their time dims (non-time outputs: take the last)."""
     specs = result.output_time_dims

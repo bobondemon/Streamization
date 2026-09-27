@@ -95,7 +95,7 @@ out_node = next(n for n in gm.graph.nodes if n.op == "output")
 out_tds = tree_map(lambda n: infos[n.name].out_time_dim if isinstance(n, Node) else None, out_node.args[0])
 ```
 
-For the CRNN this is the plain int `1`; for a model returning a GRU's `(y, h)` it is `(1, None)` (the final hidden state has no time axis, exercise E2). The runner's `concat_outputs` (`runner.py:64-76`, chapter 14) uses this tree to decide along which dim to concatenate each output of the successive calls; for a `None` entry it keeps only the value of the last call.
+For the CRNN this is the plain int `1`; for a model returning a GRU's `(y, h)` it is `(1, None)` (the final hidden state has no time axis, exercise E2). The runner's `concat_outputs` (`runner.py:114-126`, chapter 14) uses this tree to decide along which dim to concatenate each output of the successive calls; for a `None` entry it keeps only the value of the last call.
 
 Finally the result is assembled. It takes two steps: the report `Report.from_analysis(an, res)` actually runs the streaming graph to measure the working buffer (chapters 6, 14), so it needs a finished result object — hence `res` is first built with `analysis=None` and the report is filled in last:
 
@@ -426,7 +426,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>Answer</summary>
 
-`(1, None)`: the `tree_map` at `__init__.py:53` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:70-75`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
+`(1, None)`: the `tree_map` at `__init__.py:53` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:120-125`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
 </details>
 
 **E3.** A model with a constant initial state: `self.g(x, self.h0)` with `h0 = nn.Parameter(torch.randn(1, 2, 4))`, then `result.init_state(5)`. What is the state's shape, and which `StateSpec` field explains it?

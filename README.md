@@ -29,7 +29,7 @@ y_tail = runner.flush()         # end of stream: injects every layer's right pad
 to 3.10 (uv downloads it if the machine does not have it).
 
 ```bash
-uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile + torchao
+uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile + torchao + executorch
 uv pip install --python .venv/bin/python --no-deps denoiser   # optional: pre-trained Demucs dns48 (weights downloaded on first use)
 ```
 
@@ -203,13 +203,36 @@ result = streamize(quantized, x)                          # q/dq ops are pointwi
   conv reads straight from a `dequantize` again.
 * QAT (`prepare_qat_pt2e`): after training, `move_exported_model_to_eval` and `apply(disable_observer)` make every
   FakeQuantize fixed, and the graph streams; so does its `convert_pt2e` graph, with or without
-  `use_reference_representation=True`. The streaming graph keeps the q/dq nodes -- see `docs/pt2e.md` before
-  lowering it to an integer backend.
+  `use_reference_representation=True`. The streaming graph keeps the q/dq nodes; to lower it, use the steady-state
+  graph below.
 * torch.export specialises size-1 axes: give an example batch of at least 2 to keep the batch axis dynamic.
 
 `examples/pt2e_crnn.py` runs the whole chain on the CRNN of `examples/crnn.py` (needs the `pt2e` extra:
 `uv pip install --python .venv/bin/python -e ".[pt2e]"`). The ATen / quantization handlers are in
 `streamization/registry/handlers/aten.py` and `quant.py`; `docs/pt2e.md` has the details.
+
+### Steady-state graph and lowering to an integer backend
+
+`forward_gm` computes every length at run time, because during warm-up the FIFOs are still filling. After warm-up,
+at a hop that is a multiple of `min_hop`, every shape is fixed, and `export_steady` specialises the graph to it:
+
+```python
+steady = result.export_steady(hop=4)             # lengths folded to constants, no-op narrow / pad removed
+ep = steady.export()                             # a static ExportedProgram: hand it to any PT2E backend
+lowered = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])     # ExecuTorch + XNNPACK
+runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush eager, then steady calls on device
+```
+
+* The steady graph runs the same ops on the same values as `forward_gm`, so the stream is bit-identical; states that
+  are empty in steady state leave its signature (`steady.state_names`).
+* Removing the no-ops is what matters for a quantized graph: a `narrow` after each conv and a zero `pad` before it hid
+  every `dequantize -> conv -> quantize` pattern a backend fuses; the steady graph has as many as the offline graph.
+* Lowered with ExecuTorch + XNNPACK (`executorch` extra, `tests/test_lowering.py`), every conv runs in an integer
+  delegate and the stream equals the offline model lowered to the same backend, bit for bit, from one receptive
+  field after warm-up on (the warm-up calls run on the q/dq graph, whose rounding can differ from the backend's by a
+  step, and the FIFOs carry those frames that long). `examples/pt2e_xnnpack.py` runs the chain on a TCN.
+* Limits: fixed hop and batch; warm-up and flush stay eager; a transposed conv streams as conv + overlap-add in float,
+  so it is not fused into one quantized kernel.
 
 ## Streamizing your own backbone
 
@@ -310,9 +333,9 @@ ported yet.
 
 ## Roadmap / TODO
 
-* **Static-shape steady-state graph**: after warm-up at a multiple of `min_hop` every tensor has a fixed shape, so a
-  second `GraphModule` with all length arithmetic folded into constants could be emitted — `torch.compile`-friendly
-  and closer to what an embedded deployment needs (fixed keeping / working buffers, no warm-up branches).
+* ~~**Static-shape steady-state graph**~~ (done: `export_steady`, see above). Still open around it: static warm-up
+  graphs (one per warm-up call), so the warm-up can run on the device too and the stream matches the lowered offline
+  model from the first frame.
 * Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
 * Block-wise / causal attention with a KV cache (currently rejected).
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.

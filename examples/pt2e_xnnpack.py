@@ -1,0 +1,115 @@
+"""Stream an int8 model on XNNPACK: PT2E quantize -> streamize -> export_steady -> ExecuTorch lowering.
+
+    export_for_streaming -> prepare_pt2e -> calibrate -> convert_pt2e
+      -> streamize                  (q/dq reference graph, integer FIFOs)
+      -> export_steady(hop)         (fixed shapes, lengths folded, no-op narrow / pad removed)
+      -> .export()                  (static ExportedProgram)
+      -> to_edge_transform_and_lower(XnnpackPartitioner)  -> ExecuTorch program
+      -> SteadyRunner(program=...)  (warm-up and flush in eager, steady calls on XNNPACK)
+
+Needs the pt2e and executorch extras:
+    uv pip install --python .venv/bin/python -e ".[pt2e,executorch]"
+"""
+import collections
+import os
+import warnings
+
+import torch
+import torch.nn as nn
+from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPartitioner
+from executorch.backends.xnnpack.quantizer.xnnpack_quantizer import XNNPACKQuantizer, get_symmetric_quantization_config
+from executorch.exir import to_edge_transform_and_lower
+from executorch.runtime import Runtime
+from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e
+
+from streamization import export_for_streaming, streamize
+from streamization.runner import SteadyRunner
+from _report_utils import model_output_dir, tee_report
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = model_output_dir(HERE, "pt2e_xnnpack")
+warnings.filterwarnings("ignore")
+
+
+class TCN(nn.Module):
+    """A causal residual TCN keyword-spotting front end: 40 mel bins in, 12 classes per frame out."""
+
+    def __init__(self):
+        super().__init__()
+        self.inp = nn.Conv1d(40, 64, 1)
+        self.blocks = nn.ModuleList(nn.Conv1d(64, 64, 3, dilation=d) for d in (1, 2, 4, 8))
+        self.pads = [2 * d for d in (1, 2, 4, 8)]
+        self.out = nn.Conv1d(64, 12, 1)
+
+    def forward(self, x):                                    # (B, 40, T)
+        y = torch.relu(self.inp(x))
+        for conv, p in zip(self.blocks, self.pads):
+            y = torch.relu(conv(nn.functional.pad(y, (p, 0)))) + y
+        return self.out(y)                                   # (B, 12, T)
+
+
+def main():
+    torch.manual_seed(0)
+    model = TCN().eval()
+    x = torch.randn(2, 40, 64)
+
+    # 1. PT2E static int8, calibrated offline
+    gm = export_for_streaming(model, x)
+    prepared = prepare_pt2e(gm, XNNPACKQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=True)))
+    for _ in range(8):
+        prepared(torch.randn(2, 40, 64))
+    quantized = convert_pt2e(prepared)
+
+    # 2. streamize, then specialise to steady state at 4 frames per call
+    result = streamize(quantized, x)
+    steady = result.export_steady(hop=4)
+    print(f"min hop {result.min_hop}, steady hop {steady.hop}, warm-up calls {steady.warmup_calls}, "
+          f"lookahead {result.analysis.analysis.output_infos[0].lookahead:.0f} frames")
+    print(f"forward graph {len(result.forward_gm.graph.nodes)} nodes -> steady graph {len(steady.gm.graph.nodes)} nodes; "
+          f"states {len(steady.state_names)} of {len(result.state_specs)} "
+          f"({sum(s.bytes_steady for s in result.state_specs)} bytes, dtypes "
+          f"{dict(collections.Counter(str(s.dtype) for s in result.state_specs))})")
+
+    # 3. lower the steady graph to XNNPACK
+    lowered = to_edge_transform_and_lower(steady.export(), partitioner=[XnnpackPartitioner()])
+    ops = collections.Counter(str(n.target).split("::")[-1].split("(")[0].split(".")[0]
+                              for n in lowered.exported_program().graph_module.graph.nodes if n.op == "call_function")
+    print("lowered graph:", dict(ops))
+    program = Runtime.get().load_program(lowered.to_executorch().buffer)
+    method = program.load_method("forward")
+
+    def on_xnnpack(*args):
+        return tuple(method.execute(list(args)))
+
+    # 4. stream 2 s of features (200 frames at 10 ms) through XNNPACK
+    xx = torch.randn(2, 40, 200)
+    run = SteadyRunner(result, steady, program=on_xnnpack)
+    outs = [run.feed(c) for c in torch.split(xx, steady.hop, dim=-1)]
+    tail = run.flush()
+    y_xnn = torch.cat(outs + [tail], dim=-1)
+    y_ref = SteadyRunner(result, steady).run(xx)                        # the same stream on the q/dq graph, eager
+
+    off_program = Runtime.get().load_program(   # the offline model, lowered, on the whole sequence
+        to_edge_transform_and_lower(torch.export.export(quantized, (xx,)), partitioner=[XnnpackPartitioner()]).to_executorch().buffer)
+    y_off = off_program.load_method("forward").execute([xx])[0]
+
+    # The warm-up calls run eagerly on the q/dq graph, whose rounding can differ from XNNPACK's by a step,
+    # and the FIFOs carry those frames forward for one receptive field. After that, every frame is
+    # computed by XNNPACK from XNNPACK frames -- the same integer arithmetic as the offline model.
+    warm = sum(o.shape[-1] for o in outs[:steady.warmup_calls])
+    rf = int(result.analysis.analysis.output_infos[0].rf)
+    first = warm + rf
+    n_steady = sum(o.shape[-1] for o in outs) - first
+    same = torch.equal(y_xnn.narrow(-1, first, n_steady), y_off.narrow(-1, first, n_steady))
+    step = next(n for n in reversed(list(quantized.graph.nodes))
+                if str(n.target) == "quantized_decomposed.quantize_per_tensor.default").args[1]
+    d_ref = (y_xnn - y_ref).abs()
+    print(f"frames {first}..{first + n_steady - 1} (one receptive field after warm-up) on XNNPACK "
+          f"== the offline model on XNNPACK: {same}")
+    print(f"stream on XNNPACK vs the q/dq graph: max |diff| {d_ref.max():.2e} = {d_ref.max() / step:.1f} output steps, "
+          f"{(d_ref > 0).float().mean():.1%} of values -- the backend's integer rounding, not streaming")
+
+
+if __name__ == "__main__":
+    with tee_report(os.path.join(OUT, "report.txt")):
+        main()

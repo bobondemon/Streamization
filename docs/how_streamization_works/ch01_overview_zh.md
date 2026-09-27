@@ -116,7 +116,7 @@ StreamizeResult（streamize() 回傳）
 | 組裝結果 | `__init__.py:35-41` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
-| 等價性檢查 | `streamization/runner.py:79-108` `verify_equivalence` | 所有測試都用它 |
+| 等價性檢查 | `streamization/runner.py:129-158` `verify_equivalence` | 所有測試都用它 |
 
 `streamize()` 的核心：
 

@@ -111,7 +111,7 @@ Either way the streaming graph keeps the q/dq nodes: it copies every op of the o
 only adds the buffering around the temporal ones. `convert_pt2e` output is the reference
 quantized form -- float compute between q/dq pairs -- and so is its streaming graph. Getting an
 integer kernel is the backend's job; lowering pattern-matches `dequantize -> conv -> quantize`,
-which integer state (below) keeps intact.
+which integer state (below) and the steady-state graph (after it) put back together.
 
 ## Integer state
 
@@ -145,6 +145,46 @@ input is anything else -- a `relu` the quantizer left float, the graph input, a 
 (an output accumulation) or an RNN state. With a backend quantizer that annotates relu and
 pooling (XNNPACK) that is almost nothing: 153 000 of 153 410 steady state bytes across the zoo
 come straight out of a dequantize. `streamize(..., int_state=False)` turns it off.
+
+## Lowering: the steady-state graph
+
+Integer state puts the `dequantize` right in front of the conv again, but `forward_gm` still
+wraps every temporal op for warm-up: a `pad` that lengthens a short buffer before the
+dequantize, and a `narrow` that keeps the first `n_out` frames after the conv. Exported as
+is, not one `dequantize -> conv [-> relu] -> quantize` pattern survives. In steady state --
+after `W` warm-up calls, at a hop that is a multiple of `min_hop` -- the pad pads zero frames
+and the narrow keeps every frame, so `result.export_steady(hop)` (`streamization/steady.py`)
+drops them, folds every length to a constant, and removes the states that are empty:
+
+```python
+from executorch.exir import to_edge_transform_and_lower
+from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPartitioner
+from executorch.runtime import Runtime
+
+steady = result.export_steady(hop=4)
+lowered = to_edge_transform_and_lower(steady.export(), partitioner=[XnnpackPartitioner()])
+program = Runtime.get().load_program(lowered.to_executorch().buffer)
+method = program.load_method("forward")                 # keep `program` alive as long as `method`
+runner = SteadyRunner(result, steady, program=lambda *a: tuple(method.execute(list(a))))
+y = runner.run(x)                                       # W eager calls, then XNNPACK, then an eager flush
+```
+
+What was measured (`tests/test_steady.py`, `tests/test_lowering.py`, `examples/pt2e_xnnpack.py`):
+
+| | result |
+|---|---|
+| steady graph vs `forward_gm` (every non-error zoo model, float64) | steady calls bit-identical; across the flush 1e-16 (a state is a view where eager had a copy, so the flush kernel rounds differently) |
+| fusable quantized convs, backend-like quantizer | offline 4 / 4 / 14 / 17; `forward_gm` exported 0; steady graph 4 / 4 / 14 / 17 |
+| XNNPACK | every conv inside a delegate; the state's int8 `cat` / `slice_copy` run outside, one partition per conv |
+| XNNPACK stream vs the offline model on XNNPACK | bit-identical from one receptive field after warm-up |
+| XNNPACK stream vs the q/dq reference | up to one output quantization step on ~1-5 % of values: the backend's integer rounding |
+
+The one-receptive-field caveat is the warm-up: its calls run eagerly on the q/dq graph, whose
+rounding can differ from XNNPACK's by a step, and the FIFOs carry those frames until they
+leave the receptive field. Static warm-up graphs (one per warm-up call) would close it; that
+is on the roadmap. A transposed conv streams as a bias-free conv plus a float overlap-add into
+its tail, so it cannot become one quantized kernel. `tasnet_like_separator` does not lower
+even offline (XNNPACK: "Attempting to convert non-NHWC compatible node to NHWC").
 
 ## Testing
 

@@ -179,3 +179,11 @@ class StreamizeResult:
     def runner(self, **kw):
         from .runner import StreamRunner
         return StreamRunner(self, **kw)
+
+    def export_steady(self, hop: Optional[int] = None, batch_size: Optional[int] = None):
+        """The forward graph specialised to steady state: fixed shapes, lengths folded to constants.
+
+        See `streamization.steady`. Drive it with `SteadyRunner`, or `.export()` it for a backend.
+        """
+        from .steady import build_steady
+        return build_steady(self, hop, batch_size)

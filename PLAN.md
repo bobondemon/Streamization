@@ -180,6 +180,11 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     builder 在 concat / pad 之後才 decode（`_decode`），conv 的輸入重新直接是 dequantize。`streamize(int_state=True)` 預設開啟；
     71 個量化 zoo 模型開 / 關逐 bit 相同，`examples/pt2e_crnn.py` 的 keeping buffer 352 → 232 bytes。
 
+15. ✅ **[新增]** steady-state graph（2026-09-28）：`streamization/steady.py`（`warm_up` 找暖機次數 W、`specialize` 把長度算術摺成常數、
+    移除恆等 narrow / 全 0 pad / 空 state）、`StreamizeResult.export_steady(hop)`、`runner.SteadyRunner`（暖機與 flush 走 eager）。
+    steady graph 與 forward_gm 逐 bit 相同；量化 conv 的 backend pattern 數與 offline 相同；以 ExecuTorch + XNNPACK lower
+    （`executorch` extra）後，暖機之後一個 receptive field 起與 lower 後的 offline 模型逐 bit 相同。`examples/pt2e_xnnpack.py`。
+
 ## 驗證方式
 
 - `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。

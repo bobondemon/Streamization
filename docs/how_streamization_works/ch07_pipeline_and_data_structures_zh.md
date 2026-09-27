@@ -95,7 +95,7 @@ out_node = next(n for n in gm.graph.nodes if n.op == "output")
 out_tds = tree_map(lambda n: infos[n.name].out_time_dim if isinstance(n, Node) else None, out_node.args[0])
 ```
 
-CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, None)`（最終 hidden state 沒有時間軸，練習 E2）。runner 的 `concat_outputs`（`runner.py:64-76`，第 14 章）用這棵樹決定每個輸出沿哪一維把各次呼叫的結果串接起來；`None` 的項目則只保留最後一次呼叫的值。
+CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, None)`（最終 hidden state 沒有時間軸，練習 E2）。runner 的 `concat_outputs`（`runner.py:114-126`，第 14 章）用這棵樹決定每個輸出沿哪一維把各次呼叫的結果串接起來；`None` 的項目則只保留最後一次呼叫的值。
 
 最後組裝結果。它分兩步：報表 `Report.from_analysis(an, res)` 會實際跑串流 graph 來量 working buffer（第 6、14 章），所以需要一個已經建好的結果物件 — 因此先用 `analysis=None` 建出 `res`，最後再補上報表：
 
@@ -426,7 +426,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>參考解答</summary>
 
-`(1, None)`：`__init__.py:53` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:70-75`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
+`(1, None)`：`__init__.py:53` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:120-125`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
 </details>
 
 **E3.** 給一個帶常數初始 state 的模型：`self.g(x, self.h0)`，`h0 = nn.Parameter(torch.randn(1, 2, 4))`，然後呼叫 `result.init_state(5)`。state 的 shape 是什麼？哪個 `StateSpec` 欄位解釋了它？

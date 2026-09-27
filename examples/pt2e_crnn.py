@@ -15,7 +15,7 @@ from torchao.quantization.pt2e.quantizer import QuantizationAnnotation, Quantiza
 
 from crnn import CRNN
 from streamization import export_for_streaming, streamize
-from streamization.runner import verify_equivalence
+from streamization.runner import SteadyRunner, verify_equivalence
 from _report_utils import model_output_dir, tee_report
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,6 +93,13 @@ def main():
     print(f"hop = {hop} frames; max |stream - quantized offline| = {(y_stream - y_q).abs().max():.2e}; "
           f"max |quantized - float| = {(y_q - y_f).abs().max():.2e} (quantization error)")
     print("max err over several hops:", verify_equivalence(quantized, result, x, hops=(1, hop, 3 * hop, 64)))
+
+    # 5. the steady-state graph: fixed shapes, ready for torch.export / a backend (see examples/pt2e_xnnpack.py)
+    steady = result.export_steady(hop)
+    y_steady = SteadyRunner(result, steady).run(x)
+    print(f"steady graph: {len(result.forward_gm.graph.nodes)} -> {len(steady.gm.graph.nodes)} nodes, "
+          f"{steady.warmup_calls} warm-up call(s), states {steady.state_names}; "
+          f"same stream: {torch.equal(y_steady, y_stream)}; exports: {type(steady.export()).__name__}")
 
 
 if __name__ == "__main__":
