@@ -112,7 +112,7 @@ def causal_avg_spec(ctx):
     if a is None:
         return const_spec(ctx)
     k = ctx.module.k
-    #                      t, k, s, d,    pl, pr, pad_value, ki, compute
+    #                      t, k, s, d,    pl, pr, pad_value, ki, recipe_args
     return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0, 0, {"type": "causal_avg", "k": k})
 
 @recipe_for(Kind.WINDOW, "causal_avg")        # 拿到 chunk 要怎麼算

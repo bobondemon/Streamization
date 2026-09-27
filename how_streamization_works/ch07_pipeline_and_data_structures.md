@@ -22,7 +22,7 @@ The whole library revolves around one dictionary `infos: {node name: NodeInfo}`:
 classify_graph   fills   NodeInfo.spec (a TemporalSpec), time_dim, shape, dtype, batch_dim             (chapters 8, 9)
 analyze          fills   NodeInfo.S, a, b                                                             (pass 1, chapter 10)
                          NodeInfo.counts, states, needs_sync, sync_surplus, in/out_frames_per_call    (pass 2, chapter 11)
-build_graphs     reads   spec.kind / spec.compute / info.states to build the streaming graphs         (chapters 12, 13)
+build_graphs     reads   spec.kind / spec.recipe_args / info.states to build the streaming graphs         (chapters 12, 13)
 Report           fills   NodeInfo.live_bytes_here (working-buffer measurement)                        (chapter 14)
 ```
 
@@ -125,7 +125,7 @@ crop: int = 0                    # CROP_HEAD / CROP_TAIL amount
 kernel_index: Optional[int] = None   # which entry of (kH, kW) is the time entry (2d ops)
 batch_first: Optional[bool] = None   # RNN family
 out_time_dim: Optional[int] = None   # time dim of the output (LAYOUT may move it)
-compute: Any = None              # builder hint: how to emit the op with time padding zeroed
+recipe_args: Optional[dict] = None   # {"type": <which recipe>, **its args}; see registry/emit.py
 extra: dict = field(default_factory=dict)
 ```
 
@@ -136,7 +136,7 @@ Field by field:
 * `f` (`UPSAMPLE`), `p`, `op` (`CONVT`), `crop` (`CROP_*`) are the other kinds' own parameters (chapter 5).
 * `kernel_index` says which spatial entry of a 2-D op is time (0 = H, 1 = W); the builder needs it to zero the right entry of a padding tuple (`registry/emit.py:70` `EmitCtx.ki`; chapter 12 §1.7).
 * `batch_first` is used only by RNNs: is the input `(B, T, C)` or `(T, B, C)`.
-* `compute` is a small dict for the builder (e.g. `{"type": "conv_module", "nd": 1, "target": "c1"}`): the registry decides "what this op is", the builder reads `compute` to decide "how to re-emit it".
+* `recipe_args` is the note the handler leaves for the emit stage (e.g. `{"type": "conv_module", "nd": 1, "target": "c1"}`): `"type"` says which recipe takes over, and the remaining keys are that recipe's arguments. The registry decides "what this op is", the recipe reads `recipe_args` to decide "how to re-emit it" (ch09 §2.11).
 * `extra` is a bag of flags passed between stages; the table below lists every key the code base uses. Many of them are only needed in later chapters; for now it is enough to know they exist:
 
 | key | set at | read at | meaning |

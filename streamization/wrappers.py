@@ -4,7 +4,7 @@ Each shares its parameters with the original module but removes the padding alon
 axis: the streaming graph keeps that history in a FIFO instead, so re-padding every chunk
 would insert zeros in the middle of the sequence.
 
-These are public (no leading underscore) because a third-party compute recipe builds on
+These are public (no leading underscore) because a third-party recipe builds on
 them. A recipe must wrap rather than mutate -- `build_graphs` runs every recipe twice, once
 for the forward graph and once for the flush graph, over one shared module dict.
 """

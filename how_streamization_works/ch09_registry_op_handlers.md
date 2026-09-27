@@ -186,9 +186,9 @@ Conv, pool and pad are all `WINDOW`, and all end in `window_spec`:
 
 ```python
 # streamization/registry/window.py:15-20
-def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, compute) -> TemporalSpec:
+def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
     spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
-                        pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, compute=compute)
+                        pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)
     spec.extra["k"] = k
     spec.extra["d"] = d
     return spec
@@ -232,7 +232,7 @@ def _conv_module(nd: int):
 * Lines 31-32: with `padding_mode` `reflect`, `replicate` or `circular` the padding is taken from other frames of the sequence rather than a fixed constant; ch06's FIFO can only start with the constant `pad_value`, so these are rejected.
 * Lines 36-43: `padding="valid"` means no padding; `padding="same"` is split PyTorch's way: `d(k−1)` in total, `total // 2` on the left and the rest on the right, so an even `k` puts one extra frame on the right. The stride check at `registry/window.py:40-41` is exercise E1.
 * Line 45: integer padding is the same on both sides.
-* Lines 46-47: a conv's `pad_value` is 0; `compute` records how the builder will re-emit the op later (ch07 §2.2).
+* Lines 46-47: a conv's `pad_value` is 0; `recipe_args` records how the emit stage will re-emit the op later (ch07 §2.2, §2.11 below).
 
 The other window handlers differ only in where the numbers come from:
 
@@ -272,7 +272,7 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
         h0_attr = h0
     is_lstm = isinstance(m, nn.LSTM)
     spec = TemporalSpec(Kind.RNN, time_dim=t, batch_first=m.batch_first, out_time_dim=t,
-                        compute={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
+                        recipe_args={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
     spec.extra["outputs"] = [t, (None, None) if is_lstm else None]
     spec.extra["final_state_outputs"] = True
     spec.extra["h0"] = h0_attr
@@ -506,7 +506,7 @@ The example below uses three of `ec`'s members:
 | member | what it is |
 |---|---|
 | `ec.x` | the prepared input, as **a node in the new graph** |
-| `ec.recipe_args` | the note the handler left -- the `spec.compute` dict |
+| `ec.recipe_args` | the note the handler left -- the `spec.recipe_args` dict |
 | `ec.call_function(f, args)` | make a node in the new graph that calls `f`, and return that node |
 
 An op that averages the last `k` frames can have a recipe this short:
@@ -574,7 +574,7 @@ def show(s):                          # print the Kind, the time dims and every 
     out = [s.kind.value, f"time_dim={s.time_dim}", f"out_time_dim={s.out_time_dim}"]
     for fd in dataclasses.fields(s):
         v = getattr(s, fd.name)
-        if fd.name not in ("kind", "time_dim", "out_time_dim", "compute", "extra") and v != fd.default:
+        if fd.name not in ("kind", "time_dim", "out_time_dim", "recipe_args", "extra") and v != fd.default:
             out.append(f"{fd.name}={v}")
     extra = {k: v for k, v in s.extra.items() if k != "runs"}
     if extra:

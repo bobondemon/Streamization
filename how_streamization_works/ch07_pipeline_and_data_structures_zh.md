@@ -22,7 +22,7 @@
 classify_graph   填入   NodeInfo.spec（一個 TemporalSpec）、time_dim、shape、dtype、batch_dim   （第 8、9 章）
 analyze          填入   NodeInfo.S, a, b                                                       （pass 1，第 10 章）
                         NodeInfo.counts, states, needs_sync, sync_surplus, in/out_frames_per_call（pass 2，第 11 章）
-build_graphs     讀取   spec.kind / spec.compute / info.states，產生串流 graph                   （第 12、13 章）
+build_graphs     讀取   spec.kind / spec.recipe_args / info.states，產生串流 graph                   （第 12、13 章）
 Report           填入   NodeInfo.live_bytes_here（working buffer 量測）                          （第 14 章）
 ```
 
@@ -125,7 +125,7 @@ crop: int = 0                    # CROP_HEAD / CROP_TAIL amount
 kernel_index: Optional[int] = None   # which entry of (kH, kW) is the time entry (2d ops)
 batch_first: Optional[bool] = None   # RNN family
 out_time_dim: Optional[int] = None   # time dim of the output (LAYOUT may move it)
-compute: Any = None              # builder hint: how to emit the op with time padding zeroed
+recipe_args: Optional[dict] = None   # {"type": <which recipe>, **its args}; see registry/emit.py
 extra: dict = field(default_factory=dict)
 ```
 
@@ -136,7 +136,7 @@ extra: dict = field(default_factory=dict)
 * `f`（`UPSAMPLE`）、`p`、`op`（`CONVT`）、`crop`（`CROP_*`）是其他 Kind 各自的參數（第 5 章）。
 * `kernel_index` 指出 2-D op 的哪個空間項是時間（0 = H，1 = W）；builder 需要它把 padding tuple 裡正確的那一項歸零（`registry/emit.py:70` `EmitCtx.ki`；第 12 章 §1.7）。
 * `batch_first` 只有 RNN 用：輸入是 `(B, T, C)` 還是 `(T, B, C)`。
-* `compute` 是一個給 builder 的小 dict（例如 `{"type": "conv_module", "nd": 1, "target": "c1"}`）：registry 決定「這個 op 是什麼」，builder 看 `compute` 決定「怎麼重新發出它」。
+* `recipe_args` 是 handler 留給 emit 階段的一張便條（例如 `{"type": "conv_module", "nd": 1, "target": "c1"}`）：`"type"` 說該由哪個 recipe 接手，其餘的鍵就是那個 recipe 要用的參數。registry 決定「這個 op 是什麼」，recipe 看 `recipe_args` 決定「怎麼重新發出它」（第 9 章 §2.11）。
 * `extra` 是一袋各階段之間傳遞的旗標，下面的表列出整個 code base 用到的鍵。很多鍵在後面的章節才會用到，現在只需要知道它們存在：
 
 | 鍵 | 設定處 | 讀取處 | 意義 |

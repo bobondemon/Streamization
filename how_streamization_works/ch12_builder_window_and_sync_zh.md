@@ -488,9 +488,9 @@ class StreamConv(nn.Module):
 
 `StreamPool`（`wrappers.py:59-76`）是同樣的想法：時間項 padding 設 0，`ceil_mode` 一律用 `False`（`ceil_mode` 的處理在 registry，第 9 章）。max-pool 的 FIFO 用 `-inf` 當 padding 值，padding 幀永遠不會成為最大值；如果用 0，輸入全為負數時就錯了（練習 E4）。
 
-④ 實際產生哪一種計算，由 registry 事先放在 `spec.compute["type"]` 的那張便條決定（第 7 章、第 9 章 §2.11）。負責讀便條的程式叫 **recipe**，五個 WINDOW 的內建 recipe 都在 `registry/recipes.py`：
+④ 實際產生哪一種計算，由 registry 事先放在 `spec.recipe_args["type"]` 的那張便條決定（第 7 章、第 9 章 §2.11）。負責讀便條的程式叫 **recipe**，五個 WINDOW 的內建 recipe 都在 `registry/recipes.py`：
 
-| `compute["type"]` | 產生的計算 |
+| `recipe_args["type"]` | 產生的計算 |
 |---|---|
 | `conv_module`（`nn.Conv1d/2d`） | `StreamConv` wrapper，用 `call_module` 呼叫 |
 | `pool_module`、`pool_fn`（`nn.MaxPool1d`、`F.avg_pool1d` …） | `StreamPool` wrapper |
@@ -499,7 +499,7 @@ class StreamConv(nn.Module):
 
 最後一列值得多說一句：`F.pad` 在 registry 裡被當成 `k = 1, s = 1` 的 window（第 9 章），它在時間軸補的幀由 FIFO（左）與 flush（右）提供，所以計算步驟只剩非時間軸的 padding。
 
-recipe 和 handler 放在同一個 registry 裡，以 `(Kind, compute["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
+recipe 和 handler 放在同一個 registry 裡，以 `(Kind, recipe_args["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
 
 ```python
 # streamization/builder.py:268-274
@@ -517,7 +517,7 @@ def _emit_ctx(self, n: Node, spec: TemporalSpec, x: Node, src: Node = None) -> E
 | 成員 | 用途 |
 |---|---|
 | `ec.x` | 備妥的輸入（新 graph 上的 node）。WINDOW 是接好 FIFO、必要時補過的 `pb`；CONVT / UPSAMPLE 則是補到至少 1 幀的 `x1`（第 13 章） |
-| `ec.node`、`ec.spec`、`ec.recipe_args` | 原 node、它的 spec、handler 留的便條。`ec.recipe_args` 就是上面 ④ 的 `spec.compute`：同一個 dict，從 recipe 這一端看它是「我自己的參數」 |
+| `ec.node`、`ec.spec`、`ec.recipe_args` | 原 node、它的 spec、handler 留的便條（就是上面 ④ 的 `spec.recipe_args`，同一個 dict） |
 | `ec.src` | 原圖裡帶時間的那個輸入 node；`interpolate_fn` 用它做 `copy_node({src: x})` |
 | `ec.ki` | padding tuple 裡哪一項是時間（`pad` recipe 沒有時間項，是 `None`） |
 | `ec.target`、`ec.name` | 原 node 的 target 與名字，用來組 wrapper 的名字 |
@@ -545,7 +545,7 @@ def conv_module(ec: EmitCtx):
     return ec.call_module(name, (ec.x,))
 ```
 
-沒有註冊過的 `compute["type"]` 會丟出 `unknown window recipe <type>`；第三方的 op 如果宣告了 type 卻忘了寫 recipe，拿到的也是這個錯誤。
+沒有註冊過的 `recipe_args["type"]` 會丟出 `unknown window recipe <type>`；第三方的 op 如果宣告了 type 卻忘了寫 recipe，拿到的也是這個錯誤。
 
 wrapper 需要一個名字才能放進 `root`，`new_module` 負責取一個不重複的名字：
 

@@ -1,11 +1,11 @@
-"""The built-in compute recipes -- the emit half of every op the library ships.
+"""The built-in recipes -- the emit half of every op the library ships.
 
 Each is the body of one branch of the if-chains that used to live in builder.py, moved
 here unchanged so that a third-party recipe registers the same way a built-in one does.
 
 The RNN deliberately has no recipe: emit_rnn builds its hidden state from info.states,
 emits a select() gate and stores a tuple into the environment, so there is nothing a table
-could usefully swap out. It reads spec.compute["lstm"] directly.
+could usefully swap out. It reads spec.recipe_args["lstm"] directly.
 """
 from __future__ import annotations
 

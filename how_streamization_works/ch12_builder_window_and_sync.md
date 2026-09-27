@@ -489,10 +489,10 @@ class StreamConv(nn.Module):
 `StreamPool` (`wrappers.py:59-76`) is the same idea: time padding set to 0, `ceil_mode` always `False` (`ceil_mode` is dealt with in the registry, chapter 9). A max-pool's FIFO is padded with `-inf`, so padding frames can never be the maximum; with 0 an all-negative input would come out wrong (exercise E4).
 
 Which computation ④ actually emits is decided by the note the registry left in
-`spec.compute["type"]` (chapter 7, chapter 9 §2.11). The code that reads that note is a
+`spec.recipe_args["type"]` (chapter 7, chapter 9 §2.11). The code that reads that note is a
 **recipe**, and the five built-in WINDOW recipes are in `registry/recipes.py`:
 
-| `compute["type"]` | emitted compute step |
+| `recipe_args["type"]` | emitted compute step |
 |---|---|
 | `conv_module` (`nn.Conv1d/2d`) | a `StreamConv` wrapper, called with `call_module` |
 | `pool_module`, `pool_fn` (`nn.MaxPool1d`, `F.avg_pool1d`, ...) | a `StreamPool` wrapper |
@@ -501,7 +501,7 @@ Which computation ④ actually emits is decided by the note the registry left in
 
 The last row deserves a remark: the registry treats `F.pad` as a window with `k = 1, s = 1` (chapter 9), whose time-axis padding frames are supplied by the FIFO (left) and flush (right), so the compute step is left with the non-time padding only.
 
-Recipes live in the same registry as the handlers, keyed by `(Kind, compute["type"])`.
+Recipes live in the same registry as the handlers, keyed by `(Kind, recipe_args["type"])`.
 `emit_window_compute` is that lookup; it wraps the prepared `pb` in an `EmitCtx` and hands it
 to the recipe:
 
@@ -524,7 +524,7 @@ internal state.
 | member | what for |
 |---|---|
 | `ec.x` | the prepared input, a node in the new graph. For WINDOW this is `pb`, the FIFO joined onto the chunk and padded if short; for CONVT / UPSAMPLE it is `x1`, padded to at least one frame (ch13) |
-| `ec.node`, `ec.spec`, `ec.recipe_args` | the original node, its spec, and the note the handler left. `ec.recipe_args` *is* the `spec.compute` of ④ above -- one dict, named from the recipe's end, where it reads as "my own arguments" |
+| `ec.node`, `ec.spec`, `ec.recipe_args` | the original node, its spec, and the note the handler left (the `spec.recipe_args` of ④ above -- one dict) |
 | `ec.src` | the time-bearing input node of the original graph; `interpolate_fn` uses it for `copy_node({src: x})` |
 | `ec.ki` | which entry of a padding tuple is time (`None` for the `pad` recipe, which has no time entry) |
 | `ec.target`, `ec.name` | the original node's target and name, for building a wrapper's name |
@@ -558,7 +558,7 @@ def conv_module(ec: EmitCtx):
     return ec.call_module(name, (ec.x,))
 ```
 
-An unregistered `compute["type"]` raises `unknown window recipe <type>`, which is also what a third-party op gets if it declares a type but forgets the recipe.
+An unregistered `recipe_args["type"]` raises `unknown window recipe <type>`, which is also what a third-party op gets if it declares a type but forgets the recipe.
 
 A wrapper needs a name to be put into `root`; `new_module` picks one that is not taken yet:
 

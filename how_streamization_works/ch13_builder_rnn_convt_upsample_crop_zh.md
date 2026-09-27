@@ -102,7 +102,7 @@ def emit_rnn(self, n: Node, info: NodeInfo):
     self.root[n.target] = self.gm.get_submodule(n.target)
     nfr = self.size(x, t)
     x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
-    lstm = spec.compute["lstm"]
+    lstm = spec.recipe_args["lstm"]
     if lstm:
         h_in = tuple(self.state_in[st.name] for st in info.states)
     else:

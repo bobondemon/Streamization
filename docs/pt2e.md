@@ -78,6 +78,6 @@ An ATen pack is a new module with an `install(reg)` and nothing else: the priori
 make it order-independent, `scoped()` makes enabling it reversible, and `install_builtins`
 already takes a target registry, so a registry holding only ATen handlers is a small step.
 
-The compute registry is what makes it possible at all. An ATen recipe cannot call
+The recipe registry is what makes it possible at all. An ATen recipe cannot call
 `gm.get_submodule(target)` -- there is no module -- so it must re-emit the ATen call with the
 time-axis padding zeroed. Before recipes were registrable, that meant editing `builder.py`.

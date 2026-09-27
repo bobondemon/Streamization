@@ -31,7 +31,7 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
         h0_attr = h0
     is_lstm = isinstance(m, nn.LSTM)
     spec = TemporalSpec(Kind.RNN, time_dim=t, batch_first=m.batch_first, out_time_dim=t,
-                        compute={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
+                        recipe_args={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
     spec.extra["outputs"] = [t, (None, None) if is_lstm else None]
     spec.extra["final_state_outputs"] = True
     spec.extra["h0"] = h0_attr

@@ -186,9 +186,9 @@ conv、pool、pad 都是 `WINDOW`，最後都經過 `window_spec`：
 
 ```python
 # streamization/registry/window.py:15-20
-def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, compute) -> TemporalSpec:
+def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
     spec = TemporalSpec(Kind.WINDOW, time_dim=t, k_eff=d * (k - 1) + 1, s=s, pl=pl, pr=pr,
-                        pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, compute=compute)
+                        pad_value=pad_value, kernel_index=ki, out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)
     spec.extra["k"] = k
     spec.extra["d"] = d
     return spec
@@ -232,7 +232,7 @@ def _conv_module(nd: int):
 * 第 31-32 行：`padding_mode` 為 `reflect`、`replicate`、`circular` 時，pad 的內容取自序列裡的其他幀，而不是固定的常數；第 6 章的 FIFO 只能用常數 `pad_value` 當初始內容，所以拒絕。
 * 第 36-43 行：`padding="valid"` 就是不 pad；`padding="same"` 依 PyTorch 的方式拆：總共 `d(k−1)`，左邊 `total // 2`，右邊拿剩下的，所以 `k` 為偶數時右邊多一幀。`registry/window.py:40-41`的 stride 檢查見練習 E1。
 * 第 45 行：整數 padding 時左右相同。
-* 第 46-47 行：conv 的 `pad_value` 是 0；`compute` 記錄 builder 之後要怎麼重新發出這個 op（第 7 章 §2.2）。
+* 第 46-47 行：conv 的 `pad_value` 是 0；`recipe_args` 記錄 emit 階段之後要怎麼重新發出這個 op（第 7 章 §2.2、本章 §2.11）。
 
 其他 window handler 只差在數字從哪裡來：
 
@@ -272,7 +272,7 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
         h0_attr = h0
     is_lstm = isinstance(m, nn.LSTM)
     spec = TemporalSpec(Kind.RNN, time_dim=t, batch_first=m.batch_first, out_time_dim=t,
-                        compute={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
+                        recipe_args={"type": "rnn", "target": ctx.node.target, "lstm": is_lstm})
     spec.extra["outputs"] = [t, (None, None) if is_lstm else None]
     spec.extra["final_state_outputs"] = True
     spec.extra["h0"] = h0_attr
@@ -492,7 +492,7 @@ recipe 收到一個物件，慣例叫 `ec`。它和 §2.1 的 `NodeCtx` 是同�
 | 成員 | 是什麼 |
 |---|---|
 | `ec.x` | 備妥的輸入，是**新 graph 裡的一個 node** |
-| `ec.recipe_args` | handler 留的那張便條，也就是 `spec.compute` 這個 dict |
+| `ec.recipe_args` | handler 留的那張便條，也就是 `spec.recipe_args` 這個 dict |
 | `ec.call_function(f, args)` | 在新 graph 裡產生一個「呼叫 `f`」的 node，並把那個 node 回傳 |
 
 一個「對最近 `k` 幀取平均」的 op，recipe 可以短成這樣：
@@ -550,7 +550,7 @@ def show(s):                          # 印出 Kind、時間維，以及不是�
     out = [s.kind.value, f"time_dim={s.time_dim}", f"out_time_dim={s.out_time_dim}"]
     for fd in dataclasses.fields(s):
         v = getattr(s, fd.name)
-        if fd.name not in ("kind", "time_dim", "out_time_dim", "compute", "extra") and v != fd.default:
+        if fd.name not in ("kind", "time_dim", "out_time_dim", "recipe_args", "extra") and v != fd.default:
             out.append(f"{fd.name}={v}")
     extra = {k: v for k, v in s.extra.items() if k != "runs"}
     if extra:

@@ -44,7 +44,7 @@ class Registry:
 
     The first three answer "which handler runs for this node" and are keyed on what the fx
     node calls. `recipes` answers the later question "which emitter runs for this spec" and
-    is keyed on (Kind, the type tag the handler wrote onto spec.compute) -- a different
+    is keyed on (Kind, the tag the handler wrote onto spec.recipe_args) -- a different
     stage, not a fourth flavour of the same lookup.
     """
 

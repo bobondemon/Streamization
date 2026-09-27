@@ -149,7 +149,7 @@
 |---|---|---|
 | tail state | transposed conv 的 overlap-add 累加器最後 `tau = max(k_eff − s, 0)` 幀，它們仍在等下一個輸入幀；以固定大小、不含 bias 的形式保存。`analysis.py:231-233`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.3](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | `tau` / `D` / `h`（transposed conv） | `tau = max(k_eff − s, 0)` 重疊尾巴；`D = p + max(0, s − k_eff)` 串流結尾被移除的幀數；`h = max(0, D − tau − op)` forward 路徑必須扣住的幀數。`analysis.py:101-105` `_convt_consts`。 | [ch05 §1.2](ch05_fractional_rates_and_min_hop_zh.md)、[ch11 §1.4](ch11_analysis_counts_and_states_zh.md) |
-| `TemporalSpec` | handler 對一個 node 沿時間行為的描述：`kind`、`time_dim` / `out_time_dim`、`k_eff`、`s`、`pl`、`pr`、`pad_value`、`f`、`p`、`op`、`crop`、`kernel_index`、`batch_first`、`compute`、`extra`，以及 `k_fwd` 屬性。`temporal.py:27-51`。 | [ch07 §2.2](ch07_pipeline_and_data_structures_zh.md)、[ch09 §1.1](ch09_registry_op_handlers_zh.md) |
+| `TemporalSpec` | handler 對一個 node 沿時間行為的描述：`kind`、`time_dim` / `out_time_dim`、`k_eff`、`s`、`pl`、`pr`、`pad_value`、`f`、`p`、`op`、`crop`、`kernel_index`、`batch_first`、`recipe_args`、`extra`，以及 `k_fwd` 屬性。`temporal.py:27-51`。 | [ch07 §2.2](ch07_pipeline_and_data_structures_zh.md)、[ch09 §1.1](ch09_registry_op_handlers_zh.md) |
 | time axis（時間軸，`time_dim`） | 序列被切塊的那個維度。輸入由使用者指定（預設 `time_dim=-1`），其他 node 則以「唯一隨 `L` 改變大小的維度」找出；`LAYOUT` op 可能移動它（`out_time_dim`）。`axis.py:88-98`。 | [ch08 §1.1](ch08_axis_tracking_zh.md)、[ch07 §2.2](ch07_pipeline_and_data_structures_zh.md) |
 | `T_max` | 幀數模擬的範圍：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)` 向上取到 `hop` 的倍數，確保 warm-up 已結束且範圍是 hop 的倍數；`steady_frames` 在 `T_max` 處讀取。`analysis.py:329-330`。 | [ch10 §1.3](ch10_analysis_rf_pass_zh.md)、[ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 

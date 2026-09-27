@@ -10,9 +10,9 @@ from .context import NodeCtx
 from .helpers import bind_args, const_spec, ntuple, single_time_input, spatial_index, tensor_rank
 
 
-def convt_spec(ctx, t, k, s, d, p, op, ki, compute) -> TemporalSpec:
+def convt_spec(ctx, t, k, s, d, p, op, ki, recipe_args) -> TemporalSpec:
     spec = TemporalSpec(Kind.CONVT, time_dim=t, k_eff=d * (k - 1) + 1, s=s, p=p, op=op, kernel_index=ki,
-                        out_time_dim=ctx.out_time_dim, compute=compute)
+                        out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)
     spec.extra["k"] = k
     spec.extra["d"] = d
     return spec
@@ -52,7 +52,7 @@ def _convt_fn(nd: int):
     return h
 
 
-def upsample_spec(ctx, a, t, size, scale_factor, mode, align_corners, compute) -> TemporalSpec:
+def upsample_spec(ctx, a, t, size, scale_factor, mode, align_corners, recipe_args) -> TemporalSpec:
     if size is not None:
         raise ctx.err("Upsample/interpolate with explicit size is not streamable; use scale_factor")
     if mode not in ("nearest", "nearest-exact"):
@@ -63,7 +63,7 @@ def upsample_spec(ctx, a, t, size, scale_factor, mode, align_corners, compute) -
     f = ntuple(scale_factor, nd)[ki]
     if float(f) != int(f) or int(f) < 1:
         raise ctx.err(f"time scale_factor {f} must be a positive integer")
-    spec = TemporalSpec(Kind.UPSAMPLE, time_dim=t, f=int(f), kernel_index=ki, out_time_dim=ctx.out_time_dim, compute=compute)
+    spec = TemporalSpec(Kind.UPSAMPLE, time_dim=t, f=int(f), kernel_index=ki, out_time_dim=ctx.out_time_dim, recipe_args=recipe_args)
     return spec
 
 

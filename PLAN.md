@@ -63,7 +63,7 @@ Streamization/
 
 - `Kind`：`POINTWISE, LAYOUT, WINDOW, SYNC, RNN, CONVT, UPSAMPLE, CROP_HEAD, CROP_TAIL, CONST`
 - `TemporalSpec`：`kind, time_dim, out_time_dim, k_eff (=d(k-1)+1), s, pl, pr, pad_value, f, p, op, crop, kernel_index, batch_first,
-  compute（builder 提示 dict）, extra`；`k_fwd = max(k_eff, s)`。
+  recipe_args（給 emit 階段的參數 dict）, extra`；`k_fwd = max(k_eff, s)`。
   `extra` 常用鍵：`placeholder / outputs（tuple 輸出的 time dim 樹）/ final_state / dyn_time / shape_of / rewrite_time_size / rest_index / runs`。
 - `StateSpec`：`name ("s{idx}_{node}_{role}"), owner, role ('fifo'|'sync'|'tail'|'drop'|'hold'|'h'|'c'), time_dim, shape（'T'/'B' 符號）, dtype,
   init_frames, init_value, steady_frames, max_frames, frame_numel, init_tensor（RNN 常數 h0）, example_batch`；`bytes_steady / bytes_max`。

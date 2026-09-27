@@ -9,8 +9,8 @@ new chunk, right-pads it to at least k_eff, calls the recipe, then narrows the r
 updates the state. The recipe only maps *prepared input node -> output node*: it never sees
 state, lengths, or whether this is the forward or the flush graph.
 
-Recipes are keyed by (Kind, spec.compute["type"]) -- the type tag the handler wrote --
-and return:
+Recipes are keyed by (Kind, spec.recipe_args["type"]) -- the tag the handler wrote -- and
+return:
 
     WINDOW     a Node -- the full, un-narrowed output
     UPSAMPLE   a Node
@@ -64,7 +64,7 @@ class EmitCtx:
     @property
     def recipe_args(self) -> dict:
         """The note the handler left on the spec: this recipe's own arguments."""
-        return self.spec.compute
+        return self.spec.recipe_args
 
     @property
     def ki(self) -> Optional[int]:
@@ -124,7 +124,7 @@ class EmitCtx:
 
 def register_recipe(kind: Kind, type_name: str, recipe: Callable, *,
                     priority: int = P_USER, reg: Registry = None) -> None:
-    """Bind a recipe to the compute["type"] a handler puts on its spec."""
+    """Bind a recipe to the recipe_args["type"] a handler puts on its spec."""
     (REGISTRY if reg is None else reg).recipe(kind, type_name, recipe, priority=priority)
 
 
@@ -137,7 +137,7 @@ def recipe_for(kind: Kind, type_name: str, *, priority: int = P_USER, reg: Regis
 
 
 def lookup_recipe(kind: Kind, spec: TemporalSpec, node: Node, reg: Registry = None) -> Callable:
-    c = spec.compute or {}
+    c = spec.recipe_args or {}
     typ = c.get("type")
     recipe = (REGISTRY if reg is None else reg).lookup_recipe(kind, typ)
     if recipe is None:

@@ -7,7 +7,7 @@
 * Understand **why** each op the library rejects cannot be streamed exactly — sorted into three groups: needs the whole sequence, breaks the tracked time axis, or simply not implemented in v1.
 * Read the four "Notes / limitations" of `README.md` as consequences of the design in ch06–ch13.
 * For every roadmap item, know which functions of *this* code base would have to change.
-* Extend the library yourself: `register_pointwise`, a `register_handler` reusing the builder's `compute` recipes, a new `Kind`.
+* Extend the library yourself: `register_pointwise`, a `register_handler` reusing the shipped recipes, a new `Kind`.
 
 Prerequisites: [ch07](ch07_pipeline_and_data_structures.md) (the three error types), [ch08](ch08_axis_tracking.md) (the length probes and `_check`), [ch09](ch09_registry_op_handlers.md) (`NodeCtx`, handler tables), [ch11](ch11_analysis_counts_and_states.md)–[ch13](ch13_builder_rnn_convt_upsample_crop.md) (what a `Kind` needs from analysis and builder).
 
@@ -84,7 +84,7 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | linear / matmul / norms | `registry/pointwise.py:57-58` `_linear`, `registry/pointwise.py:70-78` `_matmul`, `registry/pointwise.py:87-88` `_batchnorm`, `registry/pointwise.py:98-99`, `registry/pointwise.py:110-111` `_layernorm_*`, `registry/pointwise.py:121-122` `_softmax_module`, `registry/pointwise.py:131-132` `_glu_module` | contraction over time; training BN; normalised / split dims containing time |
 | elementwise | `registry/helpers.py:58`, `registry/helpers.py:63`, `registry/helpers.py:73` `elementwise_spec`; `registry/helpers.py:40` `single_time_input`; `registry/context.py:47` `in_time` | AT: time lost / misaligned; constant input varying along time; tuple consumed directly |
 | unknown ops | `registry/core.py:137-154` `extract` | unknown module / function / method → "use `register_pointwise()`" |
-| rates / builder | `analysis.py:123-126`; `builder.py:170`, `builder.py:175`, `registry/recipes.py:51`, `registry/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `compute["type"]` |
+| rates / builder | `analysis.py:123-126`; `builder.py:170`, `builder.py:175`, `registry/recipes.py:51`, `registry/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
 
 The rejection corpus, `model_zoo/unsupported.py` (20 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
 
@@ -325,7 +325,7 @@ def causal_avg_handler(pl_override=None):          # what it does to the time ax
             return const_spec(ctx)
         k = ctx.module.k
         pl = k - 1 if pl_override is None else pl_override
-        #                      t, k, s, d, pl, pr, pad_value, ki, compute
+        #                      t, k, s, d, pl, pr, pad_value, ki, recipe_args
         return window_spec(ctx, t, k, 1, 1, pl, 0, 0.0, 0, {"type": "causal_avg", "k": k})
     return h
 

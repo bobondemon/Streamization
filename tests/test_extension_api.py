@@ -165,7 +165,7 @@ def causal_avg_spec(pl_override=None):
             return const_spec(ctx)
         k = ctx.module.k
         pl = k - 1 if pl_override is None else pl_override
-        #                      t, k, s, d, pl, pr, pad_value, ki, compute
+        #                      t, k, s, d, pl, pr, pad_value, ki, recipe_args
         return window_spec(ctx, t, k, 1, 1, pl, 0, 0.0, 0, {"type": "causal_avg", "k": k})
     return h
 
@@ -182,7 +182,7 @@ class _Model(nn.Module):
 
 def test_register_handler_window_op_spec():
     """register_handler had no coverage at all. The end-to-end streaming of a custom op,
-    with its own compute recipe, lives in test_compute_registry.py."""
+    with its own recipe, lives in test_recipe_registry.py."""
     gm = trace_with_leaves(_Model().eval(), CausalAvgPool1d)
     x = torch.randn(1, 2, 32)
     with pytest.raises(UnsupportedOpError, match="unknown module type CausalAvgPool1d"):
@@ -191,7 +191,7 @@ def test_register_handler_window_op_spec():
         register_handler(CausalAvgPool1d, causal_avg_spec())
         s = classify_graph(gm, x)["avg"].spec
         assert (s.kind, s.k_eff, s.s, s.pl, s.pr) == (Kind.WINDOW, 4, 1, 3, 0)
-        assert s.compute["type"] == "causal_avg"
+        assert s.recipe_args["type"] == "causal_avg"
 
 
 def test_handler_with_wrong_padding_is_caught_by_the_length_probe():

@@ -99,7 +99,7 @@ def handler_for(target, *, priority: int = P_USER):
 
 @contextmanager
 def scoped(reg: Registry = None) -> Iterator[Registry]:
-    """Undo every registration made inside the block, handlers and compute recipes alike.
+    """Undo every registration made inside the block, handlers and recipes alike.
 
     Registration is otherwise global and permanent, which makes a test that registers an op
     change every later test in the session. Restores on the way out even if the body raises.

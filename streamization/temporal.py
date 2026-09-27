@@ -42,7 +42,7 @@ class TemporalSpec:
     kernel_index: Optional[int] = None   # which entry of (kH, kW) is the time entry (2d ops)
     batch_first: Optional[bool] = None   # RNN family
     out_time_dim: Optional[int] = None   # time dim of the output (LAYOUT may move it)
-    compute: Any = None              # builder hint: how to emit the op with time padding zeroed
+    recipe_args: Optional[dict] = None   # {"type": <which recipe>, **its args}; see registry/emit.py
     extra: dict = field(default_factory=dict)
 
     @property

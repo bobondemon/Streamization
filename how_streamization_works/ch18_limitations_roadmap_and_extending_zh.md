@@ -7,7 +7,7 @@
 * 理解 library **為什麼** 拒絕每一個 op —— 分成三組：需要整條序列、破壞被追蹤的時間軸、v1 尚未實作。
 * 把 `README.md` 的四條「Notes / limitations」讀成第 6–13 章設計的必然結果。
 * 對每一項 roadmap，知道要改 *本 repo* 的哪些函式。
-* 自己擴充 library：`register_pointwise`、一個真正能跑的 `register_handler`（重用 builder 既有的 `compute` recipe），以及新增一種全新 `Kind` 的檢查清單。
+* 自己擴充 library：`register_pointwise`、一個真正能跑的 `register_handler`（重用內建的 recipe），以及新增一種全新 `Kind` 的檢查清單。
 
 先備知識：[第 7 章](ch07_pipeline_and_data_structures_zh.md)（三種例外）、[第 8 章](ch08_axis_tracking_zh.md)（長度探測與 `_check`）、[第 9 章](ch09_registry_op_handlers_zh.md)（`NodeCtx`、handler 表）、[第 11](ch11_analysis_counts_and_states_zh.md)–[13 章](ch13_builder_rnn_convt_upsample_crop_zh.md)（一種 `Kind` 在 analysis 與 builder 各需要什麼）。
 
@@ -84,7 +84,7 @@
 | linear / matmul / norms | `registry/pointwise.py:57-58` `_linear`、`registry/pointwise.py:70-78` `_matmul`、`registry/pointwise.py:87-88` `_batchnorm`、`registry/pointwise.py:98-99`、`registry/pointwise.py:110-111` `_layernorm_*`、`registry/pointwise.py:121-122` `_softmax_module`、`registry/pointwise.py:131-132` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
 | elementwise | `registry/helpers.py:58`、`registry/helpers.py:63`、`registry/helpers.py:73` `elementwise_spec`；`registry/helpers.py:40` `single_time_input`；`registry/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
 | 未知 op | `registry/core.py:137-154` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
-| rate / builder | `analysis.py:123-126`；`builder.py:170`、`builder.py:175`、`:397`、`registry/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `compute["type"]` |
+| rate / builder | `analysis.py:123-126`；`builder.py:170`、`builder.py:175`、`:397`、`registry/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
 拒絕語料庫 `model_zoo/unsupported.py`（20 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
@@ -325,7 +325,7 @@ def causal_avg_handler(pl_override=None):          # 對時間軸做了什麼
             return const_spec(ctx)
         k = ctx.module.k
         pl = k - 1 if pl_override is None else pl_override
-        #                      t, k, s, d, pl, pr, pad_value, ki, compute
+        #                      t, k, s, d, pl, pr, pad_value, ki, recipe_args
         return window_spec(ctx, t, k, 1, 1, pl, 0, 0.0, 0, {"type": "causal_avg", "k": k})
     return h
 

@@ -236,7 +236,7 @@ elif k is Kind.RNN:
     h_shape = runs.base[1]
     h_dtype = runs.dtype[1]
     h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
-    if spec.compute.get("lstm"):
+    if spec.recipe_args.get("lstm"):
         for i, role in enumerate(("h", "c")):
             st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,
                            shape=_state_shape(h_shape[i], None, h_bdim[i] if isinstance(h_bdim, tuple) else None),
