@@ -22,7 +22,8 @@ from ..tables import P_FALLBACK
 from torch.fx import Node
 
 
-def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False):
+def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False, default_dim=None):
+    """`default_dim` is the op's own default when the argument is omitted (ATen `glu` / `cat`)."""
     def h(ctx: NodeCtx) -> TemporalSpec:
         if is_cat:
             tensors = list(ctx.node.args[0]) if len(ctx.node.args) > 0 else list(ctx.node.kwargs["tensors"])
@@ -34,7 +35,9 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
             return const_spec(ctx)
         a, t = ta[0]
         rank = tensor_rank(ctx.in_shape(a))
-        d = ctx.arg(dim_pos, dim_name, None)
+        d = ctx.arg(dim_pos, dim_name, default_dim)
+        if isinstance(d, (tuple, list)) and len(d) == 0:
+            d = None                    # an empty dim list reduces over every dim
         if d is None:
             if allow_none:
                 return elementwise_spec(ctx, tensors, check_align=is_cat)
@@ -87,6 +90,18 @@ def _batchnorm(ctx: NodeCtx) -> TemporalSpec:
     if ctx.module.training:
         raise ctx.err("BatchNorm in training mode uses batch statistics over time; call .eval()")
     return elementwise_spec(ctx)
+
+
+def _batchnorm_fn(training_pos: int):
+    """F.batch_norm / aten.batch_norm: only the input carries time; the [C] statistics broadcast along dim 1."""
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = single_time_input(ctx)
+        if a is None:
+            return const_spec(ctx)
+        if ctx.arg(training_pos, "training", False):
+            raise ctx.err("batch_norm in training mode uses batch statistics over time; call .eval()")
+        return elementwise_spec(ctx, [a])
+    return h
 
 
 def _layernorm_module(ctx: NodeCtx) -> TemporalSpec:
@@ -169,7 +184,7 @@ def install(reg) -> None:
     reg.method("__matmul__", _matmul)
     reg.function(F.linear, _linear)
     reg.function(F.layer_norm, _layernorm_fn)
-    reg.function(F.batch_norm, elementwise_spec)
+    reg.function(F.batch_norm, _batchnorm_fn(5))
 
     reg.module(nn.Linear, _linear)
     reg.module(nn.Bilinear, forbidden("Bilinear not supported"))

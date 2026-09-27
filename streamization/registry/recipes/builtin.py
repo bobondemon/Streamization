@@ -12,7 +12,6 @@ from __future__ import annotations
 import torch.nn.functional as F
 from torch.fx import Node
 
-from ...errors import UnsupportedOpError
 from ...temporal import Kind
 from ...wrappers import AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time
 from .emit import ConvtOut, EmitCtx
@@ -46,16 +45,17 @@ def conv_fn(ec: EmitCtx):
     b = c["bound"]
     nd = c["nd"]
     pad = b["padding"]
+    x = ec.x
     if isinstance(pad, str):
-        if pad == "same" and nd == 2:
-            raise UnsupportedOpError(ec.name, "functional conv2d with padding='same' is not supported; use nn.Conv2d")
         pad = 0
+        if c.get("prepad") is not None:     # 2d 'same': the other spatial dim, padded explicitly
+            x = ec.call_function(F.pad, (x, c["prepad"]))
     # bind_args has already normalised everything into positional form, so re-emitting the
     # original target without its kwargs is safe here -- it would not be for an op with
     # mandatory keyword arguments.
-    args = (ec.x, ec.lookup(b["weight"]), ec.value(b["bias"]),
+    args = (x, ec.lookup(b["weight"]), ec.value(b["bias"]),
             b["stride"], zero_time(pad, nd, ec.ki), b["dilation"], b["groups"])
-    return ec.call_function(ec.target, args)
+    return ec.call_function(c.get("fn", ec.target), args)
 
 
 def pool_fn(ec: EmitCtx):

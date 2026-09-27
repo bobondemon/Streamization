@@ -251,9 +251,15 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         info.counts = N_in.copy()
         # hidden state(s): shape from the module's second output
         runs = spec.extra["runs"]
-        h_shape = runs.base[1]
-        h_dtype = runs.dtype[1]
-        h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
+        if spec.extra.get("flat_outputs"):       # ATen: (out, h[, c]) instead of (out, h | (h, c))
+            h_shape, h_dtype = runs.base[1:], runs.dtype[1:]
+            h_bdim = runs.batch_dim[1:] if isinstance(runs.batch_dim, tuple) else None
+            if len(h_shape) == 1:
+                h_shape, h_dtype, h_bdim = h_shape[0], h_dtype[0], (h_bdim[0] if h_bdim else None)
+        else:
+            h_shape = runs.base[1]
+            h_dtype = runs.dtype[1]
+            h_bdim = runs.batch_dim[1] if isinstance(runs.batch_dim, tuple) else None
         if (spec.recipe_args or {}).get("lstm"):
             for i, role in enumerate(("h", "c")):
                 st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,

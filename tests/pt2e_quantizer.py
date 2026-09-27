@@ -1,0 +1,57 @@
+"""A minimal PT2E static quantizer for the tests.
+
+torchao's own reference quantizer lives under `torchao.testing` (private) and its GRU
+annotator assumes an explicit h0, so the tests carry their own: int8 activations around
+every conv / linear / transposed conv, int8 weights (per output channel for conv and
+linear), float bias, and int8 on the output of add / mul / cat. That covers every q/dq
+pattern `convert_pt2e` produces for the model zoo.
+
+`observer` picks the activation observer, so the same quantizer builds prepared graphs
+whose observers are chunk-invariant (MinMax) or not (moving average, histogram).
+"""
+from __future__ import annotations
+
+import torch
+from torchao.quantization.pt2e.observer import MinMaxObserver, PerChannelMinMaxObserver
+from torchao.quantization.pt2e.quantizer import QuantizationAnnotation, QuantizationSpec, Quantizer
+
+aten = torch.ops.aten
+
+_WEIGHTED = {aten.conv1d.default: 0, aten.conv2d.default: 0, aten.conv1d.padding: 0, aten.conv2d.padding: 0,
+             aten.linear.default: 0, aten.conv_transpose1d.default: None, aten.conv_transpose2d.input: None}
+_OUTPUT_ONLY = {aten.add.Tensor, aten.mul.Tensor, aten.cat.default}
+
+
+def act_spec(observer=MinMaxObserver) -> QuantizationSpec:
+    return QuantizationSpec(dtype=torch.int8, quant_min=-128, quant_max=127, qscheme=torch.per_tensor_affine,
+                            observer_or_fake_quant_ctr=observer)
+
+
+def weight_spec(ch_axis) -> QuantizationSpec:
+    if ch_axis is None:                     # transposed conv: output channels are dim 1, keep it per tensor
+        return QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_tensor_symmetric,
+                                observer_or_fake_quant_ctr=MinMaxObserver)
+    return QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_channel_symmetric,
+                            ch_axis=ch_axis, observer_or_fake_quant_ctr=PerChannelMinMaxObserver)
+
+
+class StaticInt8Quantizer(Quantizer):
+    def __init__(self, observer=MinMaxObserver):
+        super().__init__()
+        self.observer = observer
+
+    def annotate(self, model: torch.fx.GraphModule) -> torch.fx.GraphModule:
+        act = act_spec(self.observer)
+        for n in model.graph.nodes:
+            if n.op != "call_function":
+                continue
+            if n.target in _WEIGHTED:
+                x, w = n.args[0], n.args[1]
+                n.meta["quantization_annotation"] = QuantizationAnnotation(
+                    input_qspec_map={x: act, w: weight_spec(_WEIGHTED[n.target])}, output_qspec=act, _annotated=True)
+            elif n.target in _OUTPUT_ONLY and all(isinstance(a, torch.fx.Node) for a in n.args[:1]):
+                n.meta["quantization_annotation"] = QuantizationAnnotation(output_qspec=act, _annotated=True)
+        return model
+
+    def validate(self, model: torch.fx.GraphModule) -> None:
+        pass

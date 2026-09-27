@@ -287,7 +287,7 @@ class _Builder:
         src = self._time_src(n, t)
         x = self.lookup(src)
         rank = len(self.infos[src.name].shape)
-        self.root[n.target] = self.gm.get_submodule(n.target)
+        fn = spec.recipe_args.get("fn")          # an ATen RNN op (torch.export) instead of a module
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         lstm = spec.recipe_args["lstm"]
@@ -295,9 +295,17 @@ class _Builder:
             h_in = tuple(self.state_in[st.name] for st in info.states)
         else:
             h_in = self.state_in[info.states[0].name]
-        out = self.g.call_module(n.target, (x1, h_in))
+        if fn is None:
+            self.root[n.target] = self.gm.get_submodule(n.target)
+            out = self.g.call_module(n.target, (x1, h_in))
+        else:
+            rest = map_arg(n.args[2:], self.lookup)
+            out = self.g.call_function(fn, (x1, list(h_in) if lstm else h_in, *rest))
         y = self.g.call_function(operator.getitem, (out, 0))
-        h1 = self.g.call_function(operator.getitem, (out, 1))
+        if fn is not None and lstm:              # flat (out, h, c)
+            h1 = tuple(self.g.call_function(operator.getitem, (out, i)) for i in (1, 2))
+        else:
+            h1 = self.g.call_function(operator.getitem, (out, 1))
         gate = self.gt0(nfr)
 
         def select(new, old):
@@ -307,11 +315,11 @@ class _Builder:
 
         y_out = self.narrow(y, t, 0, nfr)
         if lstm:
-            hs = tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
+            hs = h1 if isinstance(h1, tuple) else tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
             new_h = tuple(select(hs[i], h_in[i]) for i in range(2))
             for st, v in zip(info.states, new_h):
                 self.state_out[st.name] = v
-            self.env[n] = (y_out, new_h)
+            self.env[n] = (y_out, *new_h) if fn is not None else (y_out, new_h)
         else:
             new_h = select(h1, h_in)
             self.state_out[info.states[0].name] = new_h

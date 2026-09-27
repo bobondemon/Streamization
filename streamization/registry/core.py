@@ -10,10 +10,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Callable, Iterator, Optional
 
+import torch
 import torch.nn as nn
 
 from ..temporal import Kind, TemporalSpec
-from .handlers import pointwise, recurrent, resample, shape, window
+from .handlers import aten, pointwise, quant, recurrent, resample, shape, window
 from .handlers.context import NodeCtx
 from .handlers.helpers import const_spec, elementwise_spec, forbidden
 from .handlers.names import _FORBIDDEN_FNS, _FORBIDDEN_METHODS, _FORBIDDEN_MODULES
@@ -21,7 +22,7 @@ from .handlers.pointwise import _output
 from .recipes import builtin
 from .tables import P_FORBIDDEN, P_USER, REGISTRY, Registry
 
-_HANDLER_MODULES = (pointwise, window, resample, recurrent, shape)
+_HANDLER_MODULES = (pointwise, window, resample, recurrent, shape, aten, quant)
 _RECIPE_MODULES = (builtin,)
 _OP_MODULES = _HANDLER_MODULES + _RECIPE_MODULES   # every module install_builtins walks
 
@@ -148,7 +149,8 @@ def extract(ctx: NodeCtx, reg: Registry = None) -> TemporalSpec:
     if n.op == "call_function":
         h = reg.lookup_function(n.target)
         if h is None:
-            raise ctx.err(f"unknown function {getattr(n.target, '__name__', n.target)}; use register_pointwise() if it is pointwise along time")
+            name = str(n.target) if isinstance(n.target, torch._ops.OpOverload) else getattr(n.target, "__name__", n.target)
+            raise ctx.err(f"unknown function {name}; use register_pointwise() if it is pointwise along time")
         return h(ctx)
     if n.op == "call_method":
         h = reg.lookup_method(n.target)

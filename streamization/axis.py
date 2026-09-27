@@ -256,7 +256,15 @@ def _check(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
 
 
 _DYN_OK_METHODS = {"view", "reshape", "expand", "new_zeros", "new_ones", "new_full", "new_empty", "size"}
-_DYN_OK_FUNCTIONS = {torch.reshape}
+_DYN_OK_FUNCTIONS = {torch.reshape} | {
+    getattr(packet, o)                       # the same ops as they appear in a torch.export graph
+    for packet in (torch.ops.aten.view, torch.ops.aten.reshape, torch.ops.aten._unsafe_view, torch.ops.aten.expand,
+                   torch.ops.aten.new_zeros, torch.ops.aten.new_ones, torch.ops.aten.new_full,
+                   torch.ops.aten.new_empty)
+    for o in packet.overloads()
+}
+_DYN_OK_INT_FNS = ("getitem", "add", "sub", "mul", "floordiv", "truediv", "neg", "mod", "pow", "max", "min",
+                   "sym_max", "sym_min")
 
 
 # --------------------------------------------------------------------------------------
@@ -278,7 +286,7 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
                 is_int_result = runs[node.name].base is None
                 ok = (node.op == "call_method" and node.target in _DYN_OK_METHODS) or \
                      (node.op == "call_function" and (node.target in _DYN_OK_FUNCTIONS or
-                      (is_int_result and getattr(node.target, "__name__", "") in ("getitem", "add", "sub", "mul", "floordiv", "truediv", "neg", "mod", "pow", "max", "min")))) or \
+                      (is_int_result and getattr(node.target, "__name__", "") in _DYN_OK_INT_FNS))) or \
                      node.op == "output"
                 if not ok:
                     raise UnsupportedOpError(node.name, f"uses the dynamic time length from '{a.name}' (only view/reshape/expand may)")

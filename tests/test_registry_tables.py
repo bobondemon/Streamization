@@ -62,10 +62,15 @@ def test_table_census_matches_golden():
 
 def test_table_sizes():
     """Pinned. ch09 section 1.2 quotes 186 functions; that included torch.contiguous_format,
-    a memory_format enum that is not callable and so could never be a call target."""
+    a memory_format enum that is not callable and so could never be a call target.
+
+    The ATen entries (torch.export graphs) are counted apart: one per overload, so their
+    number follows the installed torch rather than this library."""
     fn, me, mod = _tables()
+    py_fn = [k for k in fn if not isinstance(k, torch._ops.OpOverload)]
     n_types = sum(len(t) if isinstance(t, tuple) else 1 for t, _ in mod)
-    assert (len(fn), len(me), len(mod), n_types) == (185, 143, 49, 75)
+    assert (len(py_fn), len(me), len(mod), n_types) == (185, 143, 51, 77)
+    assert len(fn) - len(py_fn) > 300
 
 
 # --------------------------------------------------------------------------------------
