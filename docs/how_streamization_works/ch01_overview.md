@@ -65,7 +65,7 @@ y_tail = runner.flush()         # end of stream: emits the remaining frames
 
 ### 1.4 The six-stage pipeline
 
-Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:27-41`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
+Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:46-69`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
 
 ```
 nn.Module
@@ -111,21 +111,26 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 
 | concept | code | note |
 |---|---|---|
-| entry point | `streamization/__init__.py:15` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
-| stage calls | `__init__.py:27-30` | `classify_graph` → `analyze` → `build_graphs` |
-| result assembly | `__init__.py:35-41` | `StreamizeResult(...)`, then `Report.from_analysis` |
-| result type | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`, `runner()` |
+| entry point | `streamization/__init__.py:18` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
+| stage calls | `__init__.py:54-56` | `classify_graph` → `analyze` → `build_graphs` |
+| result assembly | `__init__.py:61-68` | `StreamizeResult(...)`, then `Report.from_analysis` |
+| result type | `streamization/temporal.py:161-190` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
-| equivalence check | `streamization/runner.py:79-108` `verify_equivalence` | used by every test |
+| equivalence check | `streamization/runner.py:148-177` `verify_equivalence` | used by every test |
 
 The heart of `streamize()`:
 
 ```python
-# streamization/__init__.py:27-30
+# streamization/__init__.py:48-56
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)   # stage 1
-an = analyze(gm, infos, hop=hop, time_dim=time_dim)                           # stage 2
-fwd, fls = build_graphs(gm, an)                                               # stage 3
+gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)          # stage 1
+    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)             # stage 2
+    fwd, fls = build_graphs(gm, an)                                                      # stage 3
 ```
 
 and the runner is deliberately trivial, because the generated graphs are *functional*:
@@ -215,21 +220,21 @@ Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame cal
 
 <details><summary>Answer</summary>
 
-`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:338-343`.)
+`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:395-400`.)
 </details>
 
 **E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in the middle!) and then `flush()`. Predict the number of frames emitted per call, then check.
 
 <details><summary>Answer</summary>
 
-Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total: `6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and `allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:39-46`).
+Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still 0; after 6 frames in total: `6 - 2 = 4`; after 12: `12 - 2 - 4 = 6`; `flush()` emits the last 2. The run prints `[0, 0, 4, 6]` and `allclose == True`. Empty chunks are legal (the test-suite feeds them on purpose, `tests/conftest.py:42-49`).
 </details>
 
 **E3.** Change `MaxPool1d(2)` in `examples/crnn.py` to `MaxPool1d(3)` (in a scratch copy) and re-run. What happens to `min hop` and why?
 
 <details><summary>Answer</summary>
 
-`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the `lcm` of the numerators of all cumulative strides (`analysis.py:305-310`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5 explains this rule, including the fractional case.
+`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the `lcm` of the numerators of all cumulative strides (`analysis.py:392-396`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5 explains this rule, including the fractional case.
 </details>
 
 **E4.** Run the whole test-suite and the receptive-field example:

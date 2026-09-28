@@ -53,56 +53,66 @@ State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels
 
 | concept | code | note |
 |---|---|---|
-| entry point | `streamization/__init__.py:15-42` `streamize` | runs every stage |
+| entry point | `streamization/__init__.py:18-69` `streamize` | runs every stage |
 | kinds | `streamization/temporal.py:14-24` `Kind` | 10 values |
 | per-node time behaviour | `temporal.py:27-51` `TemporalSpec` | filled by the handlers in `registry.py` (chapter 9) |
-| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`; used by `analysis.py:218` and `builder.py:40` |
+| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`; used by `analysis.py:225` and `builder.py:40` |
 | carried tensors | `temporal.py:54-104` `StateSpec` | built by `analysis.py:181-186` `_mk_state` |
-| per-node record | `temporal.py:107-149` `NodeInfo` | created at `axis.py:300-302` |
-| result | `temporal.py:152-181` `StreamizeResult` | `init_state`, `runner` |
-| extra attributes of the result | `__init__.py:37-40` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
+| per-node record | `temporal.py:116-158` `NodeInfo` | created at `axis.py:348-350` |
+| result | `temporal.py:161-190` `StreamizeResult` | `init_state`, `runner` |
+| extra attributes of the result | `__init__.py:63-66` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
 | exceptions | `streamization/errors.py:5-33` | base + 3 subclasses, all carry `(node, reason)` |
 
 ### 2.1 `streamize()` line by line
 
-The body is four lines, one per stage:
+The body is one line per stage, plus a few lines of preparation for graphs that come from `torch.export` and quantization:
 
 ```python
-# streamization/__init__.py:27-30
+# streamization/__init__.py:46-56
+if isinstance(model, torch.export.ExportedProgram):
+    model = exported_module(model)
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
-an = analyze(gm, infos, hop=hop, time_dim=time_dim)
-fwd, fls = build_graphs(gm, an)
+gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
+    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)
+    fwd, fls = build_graphs(gm, an)
 ```
 
-* Line 27, stage 0: an `nn.Module` is traced first (chapter 2); a `GraphModule` is used as is.
-* Line 28, stage 1: find every node's time axis and classify it into a `TemporalSpec`, producing `infos` (chapters 8, 9).
-* Line 29, stage 2: compute `S, a, b`, `N(T)` and the states (chapters 10, 11); the result is an `Analysis` object.
-* Line 30, stage 3: build the forward and flush `GraphModule`s (chapters 12, 13).
+* Lines 45-48, stage 0: an `ExportedProgram` is unwrapped to its module and an `nn.Module` is traced (chapter 2); a `GraphModule` is used as is. `normalize_exported` then strips what `torch.export` adds around the ops — its runtime shape guard, assert nodes, the pytree output codegen — and returns any other graph unchanged (`docs/pt2e.md`).
+* Lines 49-51: in a quantized (`convert_pt2e`) graph, every transposed conv whose weight is a dequantized int8 constant is rewritten into its sub-pixel form — a conv plus an interleave, the same integer arithmetic without the overlap-add (`streamization/rewrite.py`, `docs/pt2e.md`). A float graph comes out unchanged.
+* Line 63: the next three stages run the model several times (the shape probes of chapter 8); `_buffers_preserved` puts every buffer back afterwards, so a quantization observer in the graph is not calibrated on the probe inputs.
+* Line 64, stage 1: find every node's time axis and classify it into a `TemporalSpec`, producing `infos` (chapters 8, 9).
+* Line 65, stage 2: compute `S, a, b`, `N(T)` and the states (chapters 10, 11); the result is an `Analysis` object. `int_state` lets a state fed by a `dequantize` hold the integer frames (chapter 11).
+* Line 66, stage 3: build the forward and flush `GraphModule`s (chapters 12, 13).
 
 Next, the time dim of every graph *output*. `out_node.args[0]` may be a tensor, a tuple or a deeper nested structure, so `tree_map` walks it, replacing every `Node` by its `out_time_dim` and anything else by `None`:
 
 ```python
-# streamization/__init__.py:31-34
+# streamization/__init__.py:57-60
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
 out_tds = tree_map(lambda n: infos[n.name].out_time_dim if isinstance(n, Node) else None, out_node.args[0])
 ```
 
-For the CRNN this is the plain int `1`; for a model returning a GRU's `(y, h)` it is `(1, None)` (the final hidden state has no time axis, exercise E2). The runner's `concat_outputs` (`runner.py:64-76`, chapter 14) uses this tree to decide along which dim to concatenate each output of the successive calls; for a `None` entry it keeps only the value of the last call.
+For the CRNN this is the plain int `1`; for a model returning a GRU's `(y, h)` it is `(1, None)` (the final hidden state has no time axis, exercise E2). The runner's `concat_outputs` (`runner.py:133-145`, chapter 14) uses this tree to decide along which dim to concatenate each output of the successive calls; for a `None` entry it keeps only the value of the last call.
 
 Finally the result is assembled. It takes two steps: the report `Report.from_analysis(an, res)` actually runs the streaming graph to measure the working buffer (chapters 6, 14), so it needs a finished result object — hence `res` is first built with `analysis=None` and the report is filled in last:
 
 ```python
-# streamization/__init__.py:35-41
+# streamization/__init__.py:61-68
 res = StreamizeResult(forward_gm=fwd, flush_gm=fls, state_specs=an.state_specs, hop=an.hop, min_hop=an.min_hop,
                       analysis=None, example_batch=an.example_batch, time_dim=t)
 res.input_shape = tuple(x.shape)
 res.input_dtype = x.dtype
 res.batch_dim = infos[an.input_name].batch_dim
 res.output_time_dims = out_tds
-res.analysis = Report.from_analysis(an, res)
+with _buffers_preserved(gm):
+    res.analysis = Report.from_analysis(an, res)
 ```
 
 `input_shape`, `input_dtype` and `batch_dim` are needed later to build "empty" and "test" chunks: when `StreamRunner.flush()` is not given a last chunk it builds a zero-length input from them (`runner.py:12-19`); `measure_working_buffer` builds a hop-long random input from them (`report.py:44-46`).
@@ -141,18 +151,18 @@ Field by field:
 
 | key | set at | read at | meaning |
 |---|---|---|---|
-| `placeholder` | `registry/core.py:136` | `axis.py:236`, `analysis.py:113, 194, 292` | this is the graph input; `S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:141` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
-| `outputs` | `registry/handlers/recurrent.py:35` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`, `axis.py:232, 286`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
-| `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:287` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:277`, `registry/handlers/shape.py:43, 133` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
-| `shape_of`, `rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:39-41` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
-| `rewrite_time_size` | `registry/handlers/shape.py:139` (`view` / `reshape`) | `builder.py:199` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
-| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:403` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
-| `runs` | `axis.py:297` | `registry/handlers/context.py:54`, `analysis.py:253` | the shapes this node had in chapter 8's three `ShapeProp` runs |
-| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:82` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
+| `placeholder` | `registry/core.py:137` | `axis.py:236`, `analysis.py:113, 194, 376` | this is the graph input; `S = 1, a = b = 0` |
+| `output` | `registry/handlers/pointwise.py:166` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
+| `outputs` | `registry/handlers/recurrent.py:38` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`, `axis.py:235, 331`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
+| `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:322`, `registry/handlers/shape.py:44, 134` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
+| `shape_of`, `rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:40-42` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
+| `rewrite_time_size` | `registry/handlers/shape.py:225` (`view` / `reshape`) | `builder.py:213` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
+| `rest_index` | `registry/handlers/shape.py:97, 101` | `builder.py:468` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
+| `runs` | `axis.py:345` | `registry/handlers/context.py:54`, `analysis.py:260` | the shapes this node had in chapter 8's three `ShapeProp` runs |
+| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:94` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
 | `k`, `d` | `registry/handlers/window.py:18-19`, `registry/handlers/resample.py:16-17` | (report / debugging) | the raw kernel size and dilation |
-| `h0`, `h0_value` | `registry/handlers/recurrent.py:37`, `analysis.py:300` | `analysis.py:275-281, 298` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
+| `h0`, `h0_value` | `registry/handlers/recurrent.py:37`, `analysis.py:396` | `analysis.py:288-294, 350` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
 
 `k_fwd` is the only derived property of `TemporalSpec`:
 
@@ -211,7 +221,7 @@ example_batch: Optional[int] = None
 The size properties:
 
 ```python
-# streamization/temporal.py:76-82
+# streamization/temporal.py:85-91
 @property
 def bytes_steady(self) -> int:
     return self.steady_frames * self.frame_numel * self.itemsize if self.time_dim is not None else self._fixed_bytes()
@@ -223,10 +233,10 @@ def bytes_max(self) -> int:
 
 For a time-bearing state, bytes = frames × `frame_numel` × bytes per element (`itemsize`); for an RNN state (`time_dim = None`), `_fixed_bytes` multiplies the numbers in `shape`, with `'B'` taken as the example batch size. `concrete_shape(frames, batch_size)` (`wrappers.py:82-91`) substitutes both symbols `'T'` and `'B'`; `init_state()` calls it.
 
-### 2.4 `NodeInfo` (`temporal.py:107-149`)
+### 2.4 `NodeInfo` (`temporal.py:116-158`)
 
 ```python
-# streamization/temporal.py:111-129
+# streamization/temporal.py:120-138
 name: str
 op: str
 target: str
@@ -251,15 +261,15 @@ live_bytes_here: int = 0
 * The first eight fields are filled by stage 1: the node's name, `op` and `target` (chapter 2), its time dim, the shape and dtype measured in chapter 8, its `TemporalSpec`, and its batch dim.
 * `S, a, b` are `Fraction`s (chapter 5); after an RNN, `a` is `-inf` (a float). The report's derived columns are properties of `NodeInfo`: `rate = 1/S`, `rf = b − a + 1` (or `inf`), `lookahead = max(b, 0)` (`:135-149`).
 * `counts` is chapter 6's `N(T)` array; `in_frames_per_call` / `out_frames_per_call` are the steady-state input / output frames per call (`hop / S`, chapter 5).
-* `needs_sync` and `sync_surplus` are chapter 4's merge-point information; `states` is the sub-list of `StateSpec`s this node owns (`analysis.py:271`).
+* `needs_sync` and `sync_surplus` are chapter 4's merge-point information; `states` is the sub-list of `StateSpec`s this node owns (`analysis.py:284`).
 * `live_bytes_here` is the only field written *after* the analysis: when the report measures the working buffer, it writes back each original node's peak (`report.py:107`).
 
-### 2.5 `StreamizeResult` (`temporal.py:152-181`)
+### 2.5 `StreamizeResult` (`temporal.py:161-190`)
 
 The object `streamize` returns: `forward_gm`, `flush_gm`, `state_specs`, `hop`, `min_hop`, the report `analysis`, and two methods. `init_state` builds the states for the first call:
 
 ```python
-# streamization/temporal.py:163-177
+# streamization/temporal.py:172-186
 def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) -> list:
     bs = batch_size if batch_size is not None else self.example_batch
     out = []
@@ -285,8 +295,8 @@ The three subclasses of `StreamizationError` all carry `(node, reason)`, formatt
 
 | exception | meaning | raised at |
 |---|---|---|
-| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:284, 288` (dynamic-length / final-state rules), `analysis.py:153, 270`, `builder.py:170, 175, 281`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51` (mostly defensive) |
-| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:40` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:78` (time axis lost); `axis.py:180` re-raises it |
+| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:329, 333` (dynamic-length / final-state rules), `analysis.py:153, 283`, `builder.py:178, 183, 322`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:53` (mostly defensive) |
+| `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:41` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:92`, `registry/handlers/pointwise.py:90` (time axis lost); `axis.py:181` re-raises it |
 | `AlignmentError` | the inputs of a multi-input node have different `S` (chapter 4) | only `analysis.py:126` |
 
 ## 3. Worked example: the CRNN's data structures
@@ -421,21 +431,21 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>Answer</summary>
 
-`(1, None)`: the `tree_map` at `__init__.py:34` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:70-75`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
+`(1, None)`: the `tree_map` at `__init__.py:60` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:139-144`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
 </details>
 
 **E3.** A model with a constant initial state: `self.g(x, self.h0)` with `h0 = nn.Parameter(torch.randn(1, 2, 4))`, then `result.init_state(5)`. What is the state's shape, and which `StateSpec` field explains it?
 
 <details><summary>Answer</summary>
 
-`(1, 2, 4)` — the batch size 5 is ignored. `init_state` (`temporal.py:167-168`) copies `spec.init_tensor` when it is set, and `analysis.py:262, 267` set it from `extra["h0_value"]` (the `get_attr` tensor fetched from the model at `analysis.py:300`). This is the limitation recorded in the README roadmap: with a constant `h0`, `init_state` cannot change the batch size.
+`(1, 2, 4)` — the batch size 5 is ignored. `init_state` (`temporal.py:176-177`) copies `spec.init_tensor` when it is set, and `analysis.py:275, 280` set it from `extra["h0_value"]` (the `get_attr` tensor fetched from the model at `analysis.py:396`). This is the limitation recorded in the README roadmap: with a constant `h0`, `init_state` cannot change the batch size.
 </details>
 
 **E4.** `x.flatten(1)` on a `(B, C, T)` input: which stage, function and line rejects it? Why is the message "time length 20 -> 40 does not match the layout rule" rather than "time axis entangled"?
 
 <details><summary>Answer</summary>
 
-Stage 1, `axis.py`'s `_check`, line 255. `x.flatten(1)` maps `(1, 2, 20)` to `(1, 40)` and `(1, 2, 40)` to `(1, 80)`: only one dim changes with the length, so the step that finds the time axis happily takes dim 1 as "time" and no several-dims-vary error occurs. The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:212-213`) is output length = input length; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers these checks in detail.
+Stage 1, `axis.py`'s `_check`, line 255. `x.flatten(1)` maps `(1, 2, 20)` to `(1, 40)` and `(1, 2, 40)` to `(1, 80)`: only one dim changes with the length, so the step that finds the time axis happily takes dim 1 as "time" and no several-dims-vary error occurs. The registry classifies `flatten` as `LAYOUT`, whose length rule (`_expected_out_len`, `axis.py:213-214`) is output length = input length; `20 → 40` violates it, so the consistency check catches the merged axis. Chapter 8 covers these checks in detail.
 </details>
 
 ## Next

@@ -22,7 +22,10 @@ def assert_streams_equal(model, x, time_dim=-1, hops=None, seed=0, rtol=None, at
     (a lost state, an off-by-one frame) to hide below it. Pass dtype=None to keep the model's own
     (e.g. a model that hard-codes .float()); rtol/atol then default to float32-sized ones.
     """
-    model = model.eval()
+    try:
+        model = model.eval()
+    except NotImplementedError:         # torch.export's ep.module(): already in eval form, and refuses .eval()
+        pass
     gm = fx.symbolic_trace(model) if gm is None else gm
     if dtype is not None:
         gm = copy.deepcopy(gm).to(dtype)

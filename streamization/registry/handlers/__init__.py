@@ -11,9 +11,11 @@ is the sibling `recipes` package.
     window     conv / pool / pad           -> Kind.WINDOW, plus `window_spec`
     resample   transposed conv / upsample  -> Kind.CONVT / UPSAMPLE, plus `convt_spec`,
                `upsample_spec`
-    recurrent  nn.RNN / GRU / LSTM         -> Kind.RNN
+    recurrent  nn.RNN / GRU / LSTM and their ATen ops -> Kind.RNN
     pointwise  elementwise, reductions, norms, Linear, matmul, GLU
     shape      getitem / getattr / size / int arithmetic / view
+    aten       the same ops as torch.export writes them (OpOverload targets, schema order)
+    quant      PT2E quantize / dequantize ops and observer / FakeQuantize modules
 
 `helpers` and `names` import nothing from the op modules, so the op modules may all depend
 on them without an import cycle.

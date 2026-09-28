@@ -53,56 +53,66 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 進入點 | `streamization/__init__.py:15-42` `streamize` | 走完所有階段 |
+| 進入點 | `streamization/__init__.py:18-69` `streamize` | 走完所有階段 |
 | Kind | `streamization/temporal.py:14-24` `Kind` | 10 個值 |
 | 每個 node 的時間行為 | `temporal.py:27-51` `TemporalSpec` | 由 `registry.py` 的 handler 填入（第 9 章） |
-| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:218` 與 `builder.py:40` 使用 |
+| `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:225` 與 `builder.py:40` 使用 |
 | 攜帶的 tensor | `temporal.py:54-104` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
-| 每個 node 的紀錄 | `temporal.py:107-149` `NodeInfo` | 在 `axis.py:300-302` 建立 |
-| 結果 | `temporal.py:152-181` `StreamizeResult` | `init_state`、`runner` |
-| 結果的額外屬性 | `__init__.py:37-40` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
+| 每個 node 的紀錄 | `temporal.py:116-158` `NodeInfo` | 在 `axis.py:348-350` 建立 |
+| 結果 | `temporal.py:161-190` `StreamizeResult` | `init_state`、`runner` |
+| 結果的額外屬性 | `__init__.py:63-66` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
 | 例外 | `streamization/errors.py:5-33` | 基底 + 3 個子類別，都帶 `(node, reason)` |
 
 ### 2.1 逐行讀 `streamize()`
 
-主體是四行，每行一個階段：
+主體是每個階段一行，另加幾行給來自 `torch.export` 與量化的 graph 做準備：
 
 ```python
-# streamization/__init__.py:27-30
+# streamization/__init__.py:46-56
+if isinstance(model, torch.export.ExportedProgram):
+    model = exported_module(model)
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
-an = analyze(gm, infos, hop=hop, time_dim=time_dim)
-fwd, fls = build_graphs(gm, an)
+gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
+    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)
+    fwd, fls = build_graphs(gm, an)
 ```
 
-* 第 27 行，階段 0：傳入的是 `nn.Module` 就先 trace（第 2 章），已經是 `GraphModule` 就直接用。
-* 第 28 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
-* 第 29 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。
-* 第 30 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
+* 第 45-48 行，階段 0：`ExportedProgram` 先取出它的 module，`nn.Module` 先 trace（第 2 章），已經是 `GraphModule` 就直接用。接著 `normalize_exported` 移除 `torch.export` 在 op 周圍加上的東西 — 執行期的 shape guard、assert node、pytree 輸出 codegen — 其他 graph 則原樣回傳（`docs/pt2e.md`）。
+* 第 49-51 行：在量化（`convert_pt2e`）的 graph 裡，weight 是 dequantize 過的 int8 常數的 transposed conv，會被改寫成 sub-pixel 形式 — 一個 conv 加上交錯，整數運算相同但沒有 overlap-add（`streamization/rewrite.py`、`docs/pt2e.md`）。float 的 graph 不受影響。
+* 第 63 行：接下來三個階段會把模型跑好幾次（第 8 章的 shape probe）；`_buffers_preserved` 事後把每個 buffer 放回去，所以 graph 裡的量化 observer 不會被 probe 的輸入校正。
+* 第 64 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
+* 第 65 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。`int_state` 讓由 `dequantize` 餵入的 state 存整數幀（第 11 章）。
+* 第 66 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
 
 接著找出 graph 每個「輸出」的時間維。`out_node.args[0]` 可能是一個 tensor、一個 tuple 或更深的巢狀結構，所以用 `tree_map` 走訪它，把每個 `Node` 換成它的 `out_time_dim`，不是 node 的換成 `None`：
 
 ```python
-# streamization/__init__.py:31-34
+# streamization/__init__.py:57-60
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
 out_tds = tree_map(lambda n: infos[n.name].out_time_dim if isinstance(n, Node) else None, out_node.args[0])
 ```
 
-CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, None)`（最終 hidden state 沒有時間軸，練習 E2）。runner 的 `concat_outputs`（`runner.py:64-76`，第 14 章）用這棵樹決定每個輸出沿哪一維把各次呼叫的結果串接起來；`None` 的項目則只保留最後一次呼叫的值。
+CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, None)`（最終 hidden state 沒有時間軸，練習 E2）。runner 的 `concat_outputs`（`runner.py:133-145`，第 14 章）用這棵樹決定每個輸出沿哪一維把各次呼叫的結果串接起來；`None` 的項目則只保留最後一次呼叫的值。
 
 最後組裝結果。它分兩步：報表 `Report.from_analysis(an, res)` 會實際跑串流 graph 來量 working buffer（第 6、14 章），所以需要一個已經建好的結果物件 — 因此先用 `analysis=None` 建出 `res`，最後再補上報表：
 
 ```python
-# streamization/__init__.py:35-41
+# streamization/__init__.py:61-68
 res = StreamizeResult(forward_gm=fwd, flush_gm=fls, state_specs=an.state_specs, hop=an.hop, min_hop=an.min_hop,
                       analysis=None, example_batch=an.example_batch, time_dim=t)
 res.input_shape = tuple(x.shape)
 res.input_dtype = x.dtype
 res.batch_dim = infos[an.input_name].batch_dim
 res.output_time_dims = out_tds
-res.analysis = Report.from_analysis(an, res)
+with _buffers_preserved(gm):
+    res.analysis = Report.from_analysis(an, res)
 ```
 
 `input_shape`、`input_dtype`、`batch_dim` 是之後建立「空 chunk」與「測試用 chunk」時需要的：`StreamRunner.flush()` 沒拿到最後一個 chunk 時，用它們建一個長度 0 的輸入（`runner.py:12-19`）；`measure_working_buffer` 用它們建一個 hop 長度的隨機輸入（`report.py:44-46`）。
@@ -141,18 +151,18 @@ extra: dict = field(default_factory=dict)
 
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
-| `placeholder` | `registry/core.py:136` | `axis.py:236`、`analysis.py:113, 194, 292` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:141` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry/handlers/recurrent.py:35`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:24`、`axis.py:232, 286`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:36`, `registry/handlers/shape.py:31, 35` | `axis.py:287` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:277`、`registry/handlers/shape.py:43, 133` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
-| `shape_of`、`rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:39-41` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
-| `rewrite_time_size` | `registry/handlers/shape.py:139`（`view` / `reshape`） | `builder.py:199` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
-| `rest_index` | `registry/handlers/shape.py:96, 100` | `builder.py:403` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
-| `runs` | `axis.py:297` | `registry/handlers/context.py:54`、`analysis.py:253` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
-| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:82` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
+| `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 376` | 這是 graph 的輸入；`S = 1, a = b = 0` |
+| `output` | `registry/handlers/pointwise.py:166` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `outputs` | `registry/handlers/recurrent.py:38`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:235, 331`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 126, 134, 150` | `axis.py:322`、`registry/handlers/shape.py:44, 134` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `shape_of`、`rank` | `registry/handlers/shape.py:111, 125` | `registry/handlers/shape.py:40-42` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
+| `rewrite_time_size` | `registry/handlers/shape.py:225`（`view` / `reshape`） | `builder.py:213` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
+| `rest_index` | `registry/handlers/shape.py:97, 101` | `builder.py:468` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
+| `runs` | `axis.py:345` | `registry/handlers/context.py:54`、`analysis.py:260` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
+| `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:94` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
 | `k`、`d` | `registry/handlers/window.py:18-19`、`registry/handlers/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
-| `h0`、`h0_value` | `registry/handlers/recurrent.py:37`、`analysis.py:300` | `analysis.py:275-281, 298` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
+| `h0`、`h0_value` | `registry/handlers/recurrent.py:37`、`analysis.py:396` | `analysis.py:288-294, 350` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
 
 `k_fwd` 是 `TemporalSpec` 唯一的衍生屬性：
 
@@ -211,7 +221,7 @@ example_batch: Optional[int] = None
 大小的屬性：
 
 ```python
-# streamization/temporal.py:76-82
+# streamization/temporal.py:85-91
 @property
 def bytes_steady(self) -> int:
     return self.steady_frames * self.frame_numel * self.itemsize if self.time_dim is not None else self._fixed_bytes()
@@ -223,10 +233,10 @@ def bytes_max(self) -> int:
 
 帶時間軸的 state：bytes = 幀數 × `frame_numel` × 每個元素的 bytes（`itemsize`）；RNN state（`time_dim = None`）則由 `_fixed_bytes` 把 `shape` 裡的數字相乘，`'B'` 代入範例的 batch size。`concrete_shape(frames, batch_size)`（`wrappers.py:82-91`）同時代入 `'T'` 與 `'B'` 兩種符號，`init_state()` 就是呼叫它。
 
-### 2.4 `NodeInfo`（`temporal.py:107-149`）
+### 2.4 `NodeInfo`（`temporal.py:116-158`）
 
 ```python
-# streamization/temporal.py:111-129
+# streamization/temporal.py:120-138
 name: str
 op: str
 target: str
@@ -251,15 +261,15 @@ live_bytes_here: int = 0
 * 前八個欄位由階段 1 填入：node 的名稱、`op`、`target`（第 2 章）、時間維、第 8 章量到的 shape 與 dtype、`TemporalSpec`、batch 維。
 * `S, a, b` 是 `Fraction`（第 5 章）；經過 RNN 之後 `a` 是 `-inf`（float）。報表的衍生欄位就是 `NodeInfo` 上的屬性：`rate = 1/S`、`rf = b − a + 1`（或 `inf`）、`lookahead = max(b, 0)`（`:135-149`）。
 * `counts` 是第 6 章的 `N(T)` 陣列；`in_frames_per_call` / `out_frames_per_call` 是 steady state 每次呼叫的輸入 / 輸出幀數（`hop / S`，第 5 章）。
-* `needs_sync` 與 `sync_surplus` 是第 4 章合流點的資訊；`states` 是這個 node 擁有的 `StateSpec` 子清單（`analysis.py:271`）。
+* `needs_sync` 與 `sync_surplus` 是第 4 章合流點的資訊；`states` 是這個 node 擁有的 `StateSpec` 子清單（`analysis.py:284`）。
 * `live_bytes_here` 是唯一在分析「之後」才寫入的欄位：報表量 working buffer 時，把每個原始 node 的峰值寫回來（`report.py:107`）。
 
-### 2.5 `StreamizeResult`（`temporal.py:152-181`）
+### 2.5 `StreamizeResult`（`temporal.py:161-190`）
 
 `streamize` 回傳的物件：`forward_gm`、`flush_gm`、`state_specs`、`hop`、`min_hop`、報表 `analysis`，以及兩個方法。`init_state` 建立第一次呼叫前的 state：
 
 ```python
-# streamization/temporal.py:163-177
+# streamization/temporal.py:172-186
 def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) -> list:
     bs = batch_size if batch_size is not None else self.example_batch
     out = []
@@ -285,8 +295,8 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:284, 288`（動態長度 / 最終 state 的規則）、`analysis.py:153, 270`、`builder.py:170, 175, 281`, `registry/recipes/emit.py:144`, `registry/recipes/builtin.py:51`（大多是防禦性檢查） |
-| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:40`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:91`, `registry/handlers/pointwise.py:78`（時間軸遺失）；`axis.py:180` 把它轉丟出去 |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:329, 333`（動態長度 / 最終 state 的規則）、`analysis.py:153, 283`、`builder.py:178, 183, 322`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:53`（大多是防禦性檢查） |
+| `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:41`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:92`, `registry/handlers/pointwise.py:90`（時間軸遺失）；`axis.py:181` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 
 ## 3. 手算範例：CRNN 的資料結構
@@ -421,21 +431,21 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>參考解答</summary>
 
-`(1, None)`：`__init__.py:34` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:70-75`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
+`(1, None)`：`__init__.py:60` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:139-144`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
 </details>
 
 **E3.** 給一個帶常數初始 state 的模型：`self.g(x, self.h0)`，`h0 = nn.Parameter(torch.randn(1, 2, 4))`，然後呼叫 `result.init_state(5)`。state 的 shape 是什麼？哪個 `StateSpec` 欄位解釋了它？
 
 <details><summary>參考解答</summary>
 
-`(1, 2, 4)` — batch size 5 被忽略。`init_state`（`temporal.py:167-168`）在 `spec.init_tensor` 有值時直接複製它，而 `analysis.py:262, 267` 從 `extra["h0_value"]`（在 `analysis.py:300` 從模型取出的 `get_attr` tensor）設定它。這就是 README roadmap 記載的限制：模型帶常數 `h0` 時，`init_state` 不能換 batch size。
+`(1, 2, 4)` — batch size 5 被忽略。`init_state`（`temporal.py:176-177`）在 `spec.init_tensor` 有值時直接複製它，而 `analysis.py:275, 280` 從 `extra["h0_value"]`（在 `analysis.py:396` 從模型取出的 `get_attr` tensor）設定它。這就是 README roadmap 記載的限制：模型帶常數 `h0` 時，`init_state` 不能換 batch size。
 </details>
 
 **E4.** 對 `(B, C, T)` 輸入做 `x.flatten(1)`，是哪個階段、哪個函式、哪一行拒絕它？為什麼訊息是「time length 20 -> 40 does not match the layout rule」而不是「time axis entangled」？
 
 <details><summary>參考解答</summary>
 
-階段 1，`axis.py` 的 `_check` 第 255 行。`x.flatten(1)` 把 `(1, 2, 20)` 變成 `(1, 40)`、`(1, 2, 40)` 變成 `(1, 80)`：只有一維隨長度改變，所以找時間軸的步驟很順利地把第 1 維當成「時間」，不會出現多維同時變動的錯誤。registry 把 `flatten` 分類為 `LAYOUT`，而 `LAYOUT` 的長度規則（`_expected_out_len`，`axis.py:212-213`）是輸出長度等於輸入長度；`20 → 40` 違反它，所以一致性檢查抓到了被合併的軸。第 8 章會詳細講這些檢查。
+階段 1，`axis.py` 的 `_check` 第 255 行。`x.flatten(1)` 把 `(1, 2, 20)` 變成 `(1, 40)`、`(1, 2, 40)` 變成 `(1, 80)`：只有一維隨長度改變，所以找時間軸的步驟很順利地把第 1 維當成「時間」，不會出現多維同時變動的錯誤。registry 把 `flatten` 分類為 `LAYOUT`，而 `LAYOUT` 的長度規則（`_expected_out_len`，`axis.py:213-214`）是輸出長度等於輸入長度；`20 → 40` 違反它，所以一致性檢查抓到了被合併的軸。第 8 章會詳細講這些檢查。
 </details>
 
 ## 下一章

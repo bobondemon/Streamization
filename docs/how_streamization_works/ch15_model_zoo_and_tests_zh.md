@@ -4,7 +4,7 @@
 
 ## 目標
 
-* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），以及 93 個模型各分類是為了什麼而存在。
+* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），以及 99 個模型各分類是為了什麼而存在。
 * 看懂所有測試共用的那個等價性 oracle（`assert_streams_equal`）：試哪些 hop、隨機切塊怎麼抽、為什麼刻意包含空 chunk。
 * 讀懂「有教學意義」的測試 —— 驗證公式而不只是驗證「能串流」的那些：閉式解 vs 模擬幀數、autograd 驗 receptive field、sync surplus、transposed-conv 全網格、隨機 DAG fuzzer、外部 receptive-field 參考表。
 * 新增一個模型到 zoo，並看到測試套件自動納入它。
@@ -15,7 +15,7 @@
 
 ### 1.1 一個 oracle，很多模型
 
-這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（93 個具名模型，每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 —— 那些正是教你公式的測試。
+這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（99 個具名模型，每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 —— 那些正是教你公式的測試。
 
 ### 1.2 Zoo entry
 
@@ -23,7 +23,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 
 | 欄位 | 意義 | 誰在用 |
 |---|---|---|
-| `expect_error` | `streamize()` 必須丟出的例外（`UnsupportedOpError`、`AxisTrackingError`） | `test_zoo_model_errors` —— `unsupported.py` 的 20 個模型 |
+| `expect_error` | `streamize()` 必須丟出的例外（`UnsupportedOpError`、`AxisTrackingError`） | `test_zoo_model_errors` —— `unsupported.py` 的 23 個模型 |
 | `hops` | 覆蓋預設 hop 集合（慢或大的模型） | 8 個影像 backbone（`[32, 64]`）、Demucs（`[256, 512, 257, 853]`） |
 | `length_step` | 傳給 `streamize()`，給只在 `L0 + k·P` 長度合法的模型 | Demucs（`256`），第 16 章 |
 | `batch_dim` | unbatched 輸入時為 `None` | `conv_unbatched`、`gru_unbatched` |
@@ -58,6 +58,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | `test_fuzz.py:56` | 24 個 seed 的隨機鏈（層選單、追蹤 `S`、重試），誤差 `< 1e-4` | 全部 |
 | `test_receptive_field_reference.py` | 8 個 backbone 與 google-research/receptive_field 相符；`resnet_v1_50` 的 autograd row | ch17 |
 | `test_pretrained_demucs_dns48.py` | adapter == 原始模型、串流精確；沒有 `denoiser` 就 skip | ch16 |
+| `test_pretrained_gtcrn.py` | GTCRN adapter 與官方程式碼逐 bit 相同、以 0 lookahead 精確串流，並與作者手寫的 `StreamGTCRN` 一致；沒有網路 / `einops` 就 skip | ch09 §2.7 |
 
 ## 2. 程式碼在哪裡
 
@@ -68,9 +69,9 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | 註冊 | `model_zoo/__init__.py:35-43` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
 | 查詢 | `model_zoo/__init__.py:46` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
 | 穩定名稱 | `model_zoo/__init__.py:53` `Seq` | node 為 `body_0`、`body_1`、… |
-| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 93 個 |
+| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 99 個 |
 | oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop 集合在第 37 行，隨機切塊在 39-46 行 |
-| zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 73 個串流 + 20 個預期報錯 |
+| zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 76 個串流 + 23 個預期報錯 |
 | 閉式解 | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
 | autograd RF | `tests/test_analysis.py:119-129`、`:164-181` | `empirical_dependencies`，`tight` 集合在第 174 行 |
 | convT 網格 | `tests/test_convtranspose.py:10-23` | `GRID`，不合法組合 `pytest.skip` |
@@ -262,12 +263,13 @@ rf_backbones         8  ok=8 err=0
 | `layout.py` | 9 | `layout_channels_last_linear`（channel 上的 Linear / LayerNorm）、`layout_unsqueeze_conv2d`（合併非時間維的 reshape）、`layout_view_with_sizes`（`view(size(...))` → `rewrite_time_size`）、`layout_crop_causal_idiom`（`CROP_TAIL` / `CROP_HEAD`）、`layout_crop_head_and_tail_chain`（`rest_index`）、`layout_channel_slicing`、`layout_dtype_and_misc_methods`、`layout_time_first`（`time_dim=0, batch_dim=1`）、`layout_unflatten` |
 | `rnn.py` | 10 | `gru_batch_first`、`lstm_time_first_2layers`、`rnn_tanh_returns_hn`（final state 當輸出）、`lstm_returns_state_tuple`、`gru_unbatched`、`lstm_constant_h0`（`get_attr` 的 h0）、`crnn`（第 1 章的範例）、`gru_after_valid_conv_warmup`（空 chunk 進 GRU）、`lstm_proj_residual`（`proj_size` + sync）、`gru_then_conv_then_lstm` |
 | `upsample.py` | 12 | `convt_basic`、`convt_output_padding`、`convt_big_padding`（`hold` state）、`convt_k_lt_s`、`convt_dilated_groups`、`convt_no_bias_functional`、`convt2d_time_w`、`convt2d_time_h`、`upsample_nearest_x2_x3`（`nearest` 與 `nearest-exact`）、`upsample_functional_2d`、`unet_convt`（`test_report.py` 使用）、`autoencoder_pool_convt` |
-| `speech.py` | 6 | `spectrogram_crnn`（Conv2d 前端，time = dim 2）、`tasnet_like_separator`（因果 TCN + mask + convT decoder）、`wavenet_gated`、`enhancement_encoder_decoder`（2-d map 上的 GRU bottleneck）、`vad_time_first`、`multi_rate_fusion`（rate 1、1/4 融合回 1） |
-| `unsupported.py` | 20 | 每個被拒絕的模式各一個模型 —— 第 18 章的主題 |
+| `speech.py` | 8 | `spectrogram_crnn`（Conv2d 前端，time = dim 2）、`tasnet_like_separator`（因果 TCN + mask + convT decoder）、`wavenet_gated`、`enhancement_encoder_decoder`（2-d map 上的 GRU bottleneck）、`vad_time_first`、`multi_rate_fusion`（rate 1、1/4 融合回 1）、`dual_path_rnn` 與 `framewise_fold_flatten`（把時間摺進 batch 維，給 intra-frame 的雙向 RNN） |
+| `unsupported.py` | 23 | 每個被拒絕的模式各一個模型 —— 第 18 章的主題 |
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained`（`hops`、`length_step`、`ZooUnavailable`）—— 第 16 章 |
+| `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained`（GTCRN，ICASSP 2024；STFT 上 `time_dim=2`，沒有網路時 `ZooUnavailable`） |
 | `rf_backbones.py` | 8 | `alexnet_v2`、`vgg_16`、`mobilenet_v1`、`mobilenet_v1_075`、`resnet_v1_50/101/152/200`（`time_dim=2`、`hops=[32, 64]`）—— 第 17 章 |
 
-73 個模型要串流、20 個必須失敗，所以 `test_model_zoo.py` 產生 93 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）與其他檔案，全套件共 384 個測試：
+76 個模型要串流、23 個必須失敗，所以 `test_model_zoo.py` 產生 99 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）與其他檔案，全套件共 384 個測試：
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
@@ -321,7 +323,7 @@ j=1: autograd deps [0, 1, 2, 3, 4, 5, 6]  analysis [0, 6]
 j=5: autograd deps [6, 7, 8, 9, 10, 11, 12, 13, 14]  analysis [6, 14]
 ```
 
-對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。再重播另外兩個：`c(x) + x` 的 sync surplus（`test_analysis.py:49`），以及 oracle 在 `L = 70, H = 2` 時會用的 hop 與一組隨機切塊（`conftest.py:37`、`:39-46`）：
+對照第 6 章讀第一段：第一個輸出幀需要輸入到 `b = 4`，也就是 5 幀，所以 `N(5) = 1`；之後每 `S = 2` 個輸入多一幀。第二段是第 3 章的區間 `[2j − 4, 2j + 4]` 裁到序列範圍內 —— autograd 逐幀吻合（這個模型在 `tight` 集合裡）。再重播另外兩個：`c(x) + x` 的 sync surplus（`test_analysis.py:49`），以及 oracle 在 `L = 70, H = 2` 時會用的 hop 與一組隨機切塊（`conftest.py:40`、`:39-46`）：
 
 ```python
 class Res(nn.Module):
@@ -406,7 +408,7 @@ states: [('pad', 'fifo', 0), ('f', 'fifo', 6), ('g', 'fifo', 6), ('pool', 'fifo'
 
 <details><summary>參考解答</summary>
 
-`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:36-37`），所以 `resnet_v1_200` 在 hop 32 與 64 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
+`hops` 只在慢模型（影像 backbone、Demucs）上設定，每多跑一次都要好幾秒；一組隨機切塊仍然涵蓋空 chunk 與非倍數。給了 `hops=[32, 64]` 後固定集合 `{1, H, 2H, H+1, L//3, L}` 整個跳過（`conftest.py:39-40`），所以 `resnet_v1_200` 在 hop 32 與 64 各串流一次，再加一次 chunk 大小落在 `[0, 3·32 + 2]` 的隨機切塊。
 </details>
 
 **E2.** `test_convtranspose.py:10-11` 的網格過濾條件是 `op < s and op < d·(k−1)+1 or op == 0`。它編碼的是哪條 PyTorch 規則？為什麼測試還要把 offline 呼叫包在 `try / except RuntimeError` 裡？

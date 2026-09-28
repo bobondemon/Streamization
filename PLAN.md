@@ -167,9 +167,39 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     最小 hop 16 ms、lookahead 47.7 ms、stream vs offline 7e-8 / 109 dB、keeping 187 KiB、working 701 KiB；
     官方 `DemucsStreamer`（41 ms）對 offline 僅 7.7 dB（running normalization 近似）。
 
+13. ✅ **[新增]** torch.export / PT2E 量化 graph（2026-09-28）：`streamization/export.py`（`normalize_exported` 移除 guard / assert /
+    dead node、還原 pytree 輸出結構；`export_for_streaming` 以 `Dim.AUTO` export）；`registry/handlers/aten.py`（ATen OpOverload 重用
+    Python API handler、`slice.Tensor` / `select.int` / `constant_pad_nd` / nearest-exact 等專屬形式）；`registry/handlers/quant.py`
+    （static q/dq pointwise、dynamic per-tensor 拒絕、per-token 在時間非最後一維時 pointwise；min/max observer 可串流校正，
+    moving-average / histogram / 觀測中的 FakeQuantize 拒絕）；ATen RNN（扁平 `(y, h, c)`）；`streamize()` 在 shape probe 後還原 buffer。
+    順手修正 `F.batch_norm` 右對齊誤判、空 dim list、functional conv2d `'same'`。`tests/test_export.py`（74 個 zoo 模型 export 後
+    float64 串流，1 xfail）、`tests/test_pt2e.py`（torchao，71 個量化模型對量化後 offline 等價）；`examples/pt2e_crnn.py`；詳見 `docs/pt2e.md`。
+
+14. ✅ **[新增]** 整數 state（2026-09-28）：`analysis._assign_int_states` 把輸入直接來自 dequantize 的 FIFO / SYNC delay line /
+    CROP_TAIL hold 改存整數幀（`quant.Decoder`：0 → zp、-inf → qmin、其他常數需能精確表示，否則維持 float），
+    builder 在 concat / pad 之後才 decode（`_decode`），conv 的輸入重新直接是 dequantize。`streamize(int_state=True)` 預設開啟；
+    71 個量化 zoo 模型開 / 關逐 bit 相同，`examples/pt2e_crnn.py` 的 keeping buffer 352 → 232 bytes。
+
+15. ✅ **[新增]** steady-state graph（2026-09-28）：`streamization/steady.py`（`warm_up` 找暖機次數 W、`specialize` 把長度算術摺成常數、
+    移除恆等 narrow / 全 0 pad / 空 state）、`StreamizeResult.export_steady(hop)`、`runner.SteadyRunner`（暖機與 flush 走 eager）。
+    steady graph 與 forward_gm 逐 bit 相同；量化 conv 的 backend pattern 數與 offline 相同；以 ExecuTorch + XNNPACK lower
+    （`executorch` extra）後，暖機之後一個 receptive field 起與 lower 後的 offline 模型逐 bit 相同。`examples/pt2e_xnnpack.py`。
+
+16. ✅ **[新增]** sub-pixel transposed conv（2026-09-28）：`rewrite.subpixel_convtranspose` 把 convT 改寫成
+    conv（s·Cout channel）+ 逐軸時間交錯 + 固定裁切；`shape.time_merge_factor` 讓「時間與內側維度合併」的
+    reshape / flatten 成為 UPSAMPLE（`interleave` recipe）；`export_for_streaming(subpixel_convtranspose=True)`，並一律把
+    max_pool1d 以等價的 max_pool2d export（torch.export 會把 max_pool1d 的長度寫死）。13 個 convT zoo 模型（含 dns48）
+    串流等於原模型；量化後每個 conv 可融合；XNNPACK 上 6 個 convT 模型與 lower 後的 offline 模型逐 bit 相同。
+
+17. ✅ **[新增]** convert_pt2e 之後的 sub-pixel 改寫（2026-09-28）：`subpixel_convtranspose` 認得 `dequantize(int8 get_attr)` 的 weight / bias，
+    重排 int 值（未使用的 tap 填 zero point）、per-channel scale / zp 依相位重複，並把後面的 relu / quantize 移到交錯之前；
+    activation qparams 不變。per-tensor 與 per-channel 在 XNNPACK 上都與原本 `dq → convT → q` 模型逐 bit 相同（offline 與串流）。
+    `streamize` 預設對量化的 transposed conv 套用（`subpixel_convtranspose=None`；`False` 關閉、`True` 連 float 的也改寫）。
+
 ## 驗證方式
 
 - `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。
+- `.venv/bin/python examples/pt2e_crnn.py`：export → prepare_pt2e → 串流校正 → convert_pt2e → 串流 int8 模型（需 `pt2e` extra / torchao）。
 - `.venv/bin/python examples/crnn.py`：印報表、逐 chunk 串流、跨 hop 誤差（~6e-8）。
 - `.venv/bin/python examples/demucs_dns48.py`：真實模型 + 真實音訊（需 `uv pip install --no-deps denoiser soundfile`，首次執行下載 71 MB 權重與 160 KB 音檔）。
 

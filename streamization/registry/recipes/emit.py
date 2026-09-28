@@ -113,6 +113,17 @@ class EmitCtx:
         """Re-emit the original node with some inputs substituted."""
         return self._b._copy_with(self.node, local)
 
+    def size(self, x: Node, dim: int) -> Node:
+        """A live `x.size(dim)` node -- a length that changes from call to call."""
+        return self._b.size(x, dim)
+
+    def create_node(self, args: tuple, kwargs: dict = None) -> Node:
+        """Re-emit the original node's op with new arguments (same op kind and target)."""
+        n = self.node
+        new = self._b.g.create_node(n.op, n.target, args, kwargs if kwargs is not None else {}, n.name)
+        new.meta = dict(n.meta)
+        return new
+
     def err(self, reason: str) -> UnsupportedOpError:
         return UnsupportedOpError(self.node.name, reason)
 

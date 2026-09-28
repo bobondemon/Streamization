@@ -7,6 +7,7 @@
 * Extend chapter 3's forward rule beyond the layers in the Distill article: transposed convolution, nearest upsampling, cropping along time, and RNNs.
 * Understand why $S$ is a `Fraction`, what $\mathrm{rate} = 1/S$ means, and why the **minimal hop** is the $\operatorname{lcm}$ of the numerators of all $S$.
 * Get the gist of the three extra things a transposed conv has to remember when streaming (`tail` / `drop` / `hold`, constants $\tau, D, h$); the details are in chapters 11 and 13.
+* See the two ways to compute a transposed conv — overlap-add and sub-pixel — and why a stream carries partial sums with the first and only input frames with the second.
 * Know the one caveat of fractional paths: the $[a, b]$ bounds are a superset.
 
 Prerequisites: [Chapter 3](ch03_receptive_field_single_path.md) ($S, a, b$ and the forward rule). Chapter 4 is not needed.
@@ -35,7 +36,7 @@ The full output has $(L - 1) \cdot s + k_{\mathrm{eff}}$ positions. The offline 
 
 $$L_{\mathrm{out}} = (L - 1) \cdot s - 2p + k_{\mathrm{eff}} + \mathrm{op}$$
 
-(streamization uses this formula to check traced lengths, `axis.py:216-217`.) With $p = 1$ in the picture, the offline output is positions $1, \dots, 8$.
+(streamization uses this formula to check traced lengths, `axis.py:217-218`.) With $p = 1$ in the picture, the offline output is positions $1, \dots, 8$.
 
 **The $S, a, b$ rule.** Offline output frame $m'$ is full-output position $m = m' + p$. Input frame $i$ affects it when $i \cdot s \le m' + p \le i \cdot s + k_{\mathrm{eff}} - 1$, i.e.
 
@@ -59,6 +60,45 @@ $$\tau = \max(k_{\mathrm{eff}} - s,\ 0), \qquad D = p + \max(0,\ s - k_{\mathrm{
 
 How the sizes of these three states are simulated is in chapter 11 §1.4, the graph code that implements them in chapter 13 §1.3; the rest of this chapter only uses the $S, a, b$ rule above.
 
+#### Two ways to compute it: overlap-add and sub-pixel
+
+The same output can be computed in two ways. They give identical numbers, but they differ in what a stream has to carry from one call to the next. Take $k = 4,\ s = 2$ (no dilation, no padding) and write out the first outputs of the overlap-add picture above:
+
+```
+y0 = x0·w0
+y1 = x0·w1
+y2 = x0·w2 + x1·w0
+y3 = x0·w3 + x1·w1
+y4 =         x1·w2 + x2·w0
+y5 =         x1·w3 + x2·w1
+```
+
+**Overlap-add** reads this table row by row, by *input* frame: $x_0$ times the kernel lands on $y_0 \dots y_3$, $x_1$ times the kernel on $y_2 \dots y_5$, and positions reached by two input frames add up. That is what the picture shows, and what the streaming states above follow from. When a chunk ends, the last $\tau$ positions have received only part of their sum (here $y_4, y_5$ wait for $x_2$). The state is therefore a tail of **partial sums** of the output. Those are output-side values that are not finished yet, and in a quantized model they cannot be quantized yet, because a partial sum is not an output value.
+
+**Sub-pixel** (polyphase decomposition, a classic of multirate signal processing) reads the same table by *output* frame and notices that the even outputs only ever use $w_0, w_2$ and the odd ones only $w_1, w_3$:
+
+$$y_{2t} = x_t\, w_0 + x_{t-1}\, w_2, \qquad y_{2t+1} = x_t\, w_1 + x_{t-1}\, w_3$$
+
+Each line is an ordinary stride-1 convolution of the *input* with a two-tap kernel. Another way to see why: a transposed conv equals inserting $s - 1$ zeros between input frames ($x_0, 0, x_1, 0, x_2, \dots$) and running a stride-1 convolution. The inserted zeros always meet the same taps, so each output phase only ever touches one subset of the kernel. The recipe is:
+
+1. **Split the kernel** into $s$ sub-kernels: tap $m$ goes to phase $r = m \bmod s$, at input offset $\lfloor m/s \rfloor$ (with dilation $d$: phase $(m d) \bmod s$, offset $\lfloor m d / s \rfloor$).
+2. **One ordinary conv** computes all phases at once: its output channels are $s \cdot C_{\mathrm{out}}$, one block per phase. (Deep-learning conv layers compute cross-correlation, so the sub-kernels appear reversed as weights, e.g. $[w_2, w_0]$. It is the same arithmetic.)
+3. **Interleave** the phases along time: frame $t$ of phase $r$ becomes output position $t \cdot s + r$ (in 2D the same along each spatial axis, $s_1 s_2$ phases, the "pixel shuffle").
+4. **Crop** the ends exactly as the offline transposed conv does ($p$ at the head, and the surplus at the tail beyond the output padding).
+
+In a stream, sub-pixel changes the state. Output $y_{2t}, y_{2t+1}$ is finished as soon as $x_t$ has arrived, so nothing is ever half-summed. What has to be remembered is only the last $Q = \lfloor d(k-1)/s \rfloor$ **input** frames: an ordinary conv FIFO (chapter 6). The interleave has no state at all. It is a rate change like nearest upsampling (§1.3), since output frame $o$ comes from phase frame $\lfloor o/s \rfloor$. The crops become the head / tail crops of §1.4. Because it is the same function, $S$, $a$, $b$, the lookahead and the minimal hop are identical.
+
+| | overlap-add | sub-pixel |
+|---|---|---|
+| state between calls | $\tau$ output positions, **partial sums** | $Q$ **input** frames, as they arrived |
+| an output frame is final | when a later chunk completes its sum | as soon as its input frame arrives (same lookahead) |
+| in a quantized model | the partial sums stay float between calls, and no quantized kernel computes "conv + the previous call's partial sums" | an ordinary quantized conv, with an integer state |
+| multiply-adds per input frame | $k$ | $s \cdot (Q + 1)$ |
+
+The last row shows the one cost of sub-pixel. One conv needs a single kernel length for all phases, so when the phases receive **unequal** numbers of taps, the short ones are padded with zero taps. With $k = 3,\ s = 2$, phase 0 gets $\{w_0, w_2\}$ and phase 1 only $\{w_1\}$, so there are 4 multiply-adds instead of 3. When $d$ shares a factor with $s$, some phase gets no tap at all and its outputs are bias only. The two counts are equal exactly when every phase gets the same number of taps: $k$ a multiple of $s$ and $d$ coprime to $s$. This is also the usual advice for avoiding checkerboard artifacts in transposed convs.
+
+A common claim is that sub-pixel "avoids multiplying by the inserted zeros". That is true only against a naive transposed conv that literally inserts them; real transposed-conv kernels don't. For streaming, the difference that matters is the state: partial sums of the output versus frames of the input. That difference decides whether a quantized model can keep its transposed convs in integer kernels. Streamization streams a float transposed conv with overlap-add and, by default, a quantized one in sub-pixel form (`docs/pt2e.md`). Everything else in this chapter holds for both.
+
 ### 1.3 Nearest upsampling
 
 `Upsample(scale_factor=f, mode="nearest")` repeats input frame $i$ as output frames $f \cdot i, \dots, f \cdot i + f - 1$, so output $m$ reads input $\lfloor m/f \rfloor \in [\, (m - f + 1)/f,\ m/f \,]$:
@@ -74,7 +114,7 @@ A slice along time is not a window but a delay or a hold-back:
 * `x[..., c:]` (**CROP_HEAD**): output $m$ is input $m + c$, so $a' = a + c \cdot S$, $b' = b + c \cdot S$, $S$ unchanged. The stream *drops* the first $c$ frames at the start (a tiny `drop` state remembers how many are still to go).
 * `x[..., :-c]` (**CROP_TAIL**): output $m$ is input $m$, $(S, a, b)$ unchanged. But before flush the stream cannot know which frames are the last $c$, so it always *holds back* the newest $c$ frames (`hold` state) and drops them at flush.
 
-`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry/handlers/shape.py:93-100`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
+`x[..., :c]` (a fixed-length prefix) and `x[..., -c:]` (a fixed-length suffix) cannot be streamed and are rejected (`registry/handlers/shape.py:94-101`): the former's output length does not grow with the input, and the latter cannot know where it starts until the sequence has ended.
 
 ### 1.5 RNNs
 
@@ -86,12 +126,12 @@ The **hop** is the number of input frames fed per call (chapter 1). After warm-u
 
 $$H = \operatorname{lcm}_{n}\ \mathrm{num}(S_n)$$
 
-(`analysis.py:306-310`). Examples:
+(`analysis.py:392-396`). Examples:
 
 * The CRNN: $S = 1, 2, 4$ → numerators $1, 2, 4$ → $H = 4$.
 * The README's `Conv1d(s=2) → ConvTranspose1d(s=3) → Conv1d(s=2)`: $S = 1, 2, 2/3, 4/3$ → numerators $1, 2, 2, 4$ → $H = 4$; per call $4 \to 2 \to 6 \to 3$ frames (§3.1).
 
-A user-supplied `hop` that is not a multiple of `min_hop` only triggers a warning (`analysis.py:313-315`): the result is still exact, but the per-call shapes vary periodically instead of being constant (chapter 6).
+A user-supplied `hop` that is not a multiple of `min_hop` only triggers a warning (`analysis.py:406-406`): the result is still exact, but the per-call shapes vary periodically instead of being constant (chapter 6).
 
 ### 1.7 Caveat: bounds are a superset on fractional paths
 
@@ -138,23 +178,23 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 
 (`tests/test_analysis.py:173-181`, README "Notes"); exact non-interval sets are on the roadmap.
 
-**What it means for streaming.** The streaming result is unaffected: the size of every state (`fifo`, `sync`, `tail` …) comes from the $N(T)$ simulation (chapters 6 and 11), which is exact and does not use $[a, b]$. $[a, b]$ is used only for the report's `rf` and lookahead, chapter 4's centre comparison, and choosing the simulation length `T_max` (`analysis.py:326-329`). So the only cost of the superset is that the report's `rf` and lookahead may be too large (a conservative upper bound): the example reports a lookahead of 1 frame, but only even $j$ truly look 1 frame ahead.
+**What it means for streaming.** The streaming result is unaffected: the size of every state (`fifo`, `sync`, `tail` …) comes from the $N(T)$ simulation (chapters 6 and 11), which is exact and does not use $[a, b]$. $[a, b]$ is used only for the report's `rf` and lookahead, chapter 4's centre comparison, and choosing the simulation length `T_max` (`analysis.py:378-381`). So the only cost of the superset is that the report's `rf` and lookahead may be too large (a conservative upper bound): the example reports a lookahead of 1 frame, but only even $j$ truly look 1 frame ahead.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| `Fraction` fields | `streamization/temporal.py:119-121`, `analysis.py:14` | `S, a, b` |
-| `rate` | `streamization/temporal.py:135-137` | `1 / S` |
+| `Fraction` fields | `streamization/temporal.py:128-130`, `analysis.py:14` | `S, a, b` |
+| `rate` | `streamization/temporal.py:144-146` | `1 / S` |
 | convT parameters | `streamization/temporal.py:39-40`, `registry/handlers/resample.py:13-18` `convt_spec` | `p`, `op`, `k_eff` |
-| convT length rule | `streamization/axis.py:216-217` | `(L − 1)·s − 2p + k_eff + op` |
+| convT length rule | `streamization/axis.py:217-218` | `(L − 1)·s − 2p + k_eff + op` |
 | `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
 | `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:136-151` | |
 | upsample restrictions | `streamization/registry/handlers/resample.py:55-67` `upsample_spec` | integer `f`, nearest only |
-| crop classification and restrictions | `streamization/registry/handlers/shape.py:89-100` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
+| crop classification and restrictions | `streamization/registry/handlers/shape.py:90-101` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
 | `NEG_INF` | `streamization/temporal.py:11` | the RNN's `a` |
-| min hop and warning | `streamization/analysis.py:306-315` | `lcm` of numerators; non-multiple → warning |
-| per-call frames | `streamization/analysis.py:342-343` | `hop / S` |
+| min hop and warning | `streamization/analysis.py:392-399` | `lcm` of numerators; non-multiple → warning |
+| per-call frames | `streamization/analysis.py:399-400` | `hop / S` |
 | convT states | `streamization/analysis.py:223-239` | `tail` (tau), `drop` (p), `hold` (h); chapter 11 |
 | tests | `tests/test_analysis.py:68-74`, `tests/test_upsample.py:24-28`, `tests/test_convtranspose.py:10-11` `GRID`, `:36-41` | |
 | zoo | `model_zoo/upsample.py:19-27` (`convt_big_padding`, `convt_k_lt_s`), `:61-64`, `:80-99` `unet_convt` | |
@@ -197,7 +237,7 @@ def _convt_consts(spec: TemporalSpec) -> tuple:
 **The minimal hop.** `order` is the list of all node names (topological order), `_lcm` the least common multiple of two integers; `hop` is the value passed to `streamize` (`min_hop` when none is given):
 
 ```python
-# streamization/analysis.py:306-315
+# streamization/analysis.py:392-399
 H = 1
 for name in order:
     S = infos[name].S
@@ -394,7 +434,7 @@ $S = 1, 1, 2, 4, 2, 1, 1$ (the encoder doubles twice, the decoder halves twice);
 
 <details><summary>Answer</summary>
 
-Every per-call frame count is $\mathrm{hop}/S$ of the tensor concerned (`analysis.py:342-343`): `_1`'s `in/call` is its input's $\mathrm{hop}/S = 4/2 = 2$ frames, its `out/call` $4/(2/3) = 6$. All nodes share one hop and each divides it by its own $S$; counting in network-input frames is what lets one number describe the whole graph, and `min_hop` is the smallest value that makes all those quotients integers.
+Every per-call frame count is $\mathrm{hop}/S$ of the tensor concerned (`analysis.py:399-400`): `_1`'s `in/call` is its input's $\mathrm{hop}/S = 4/2 = 2$ frames, its `out/call` $4/(2/3) = 6$. All nodes share one hop and each divides it by its own $S$; counting in network-input frames is what lets one number describe the whole graph, and `min_hop` is the smallest value that makes all those quotients integers.
 </details>
 
 **E4.** Compute `min_hop` for `Conv1d(s=3) → Upsample(f=2) → Conv1d(s=5)`. Then explain why `min_hop` is never smaller than the largest *integer* $S$ in the graph.

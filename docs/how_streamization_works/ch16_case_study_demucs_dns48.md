@@ -41,7 +41,7 @@ Once they are convolutions, the analysis of ch10 applies: the upsampler is a CON
 
 The encoder's five `Conv1d(k=8, s=4)` layers without padding consume their input exactly only when the (4× upsampled) length is `85 + 256k`-compatible; the original `forward` pads to `valid_length(L)` and trims the output back. The adapter drops both, so it must be *called* at valid lengths `L = 85 + 256·k` (`valid_length(80000) = 80213`, `valid_length(800) = 853`).
 
-This matters for stage 1 of the pipeline (ch08): axis tracking runs the model at `L` and at a second length. The default second length is `2L`, which is **not** valid here (`2·853 = 1706 ≠ 85 + 256k`). `axis.py:134` therefore tries a list of steps: the given `length_step` if any, else `L` and then the smooth numbers `2^a 3^b 5^c` in increasing order, and warns when it had to search. Passing `length_step=256` skips the search.
+This matters for stage 1 of the pipeline (ch08): axis tracking runs the model at `L` and at a second length. The default second length is `2L`, which is **not** valid here (`2·853 = 1706 ≠ 85 + 256k`). `axis.py:135` therefore tries a list of steps: the given `length_step` if any, else `L` and then the smooth numbers `2^a 3^b 5^c` in increasing order, and warns when it had to search. Passing `length_step=256` skips the search.
 
 ### 1.4 What the offline model's lookahead means for latency
 
@@ -60,7 +60,7 @@ Lookahead is a property of the *offline* model (`b` of the output node, ch06): t
 | normalisation helper | `model_zoo/pretrained_demucs.py:117-119` `normalise` | `x / (floor + std)`, returns `std` |
 | loading + guard | `model_zoo/pretrained_demucs.py:122-131` `load_dns48` | raises `ZooUnavailable` when `denoiser` / weights are missing |
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`, `length_step=256` |
-| second-length search | `streamization/axis.py:127-157` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
+| second-length search | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
 | the example | `examples/demucs_dns48.py:63-156` `main` | clip → pad → normalise → streamize → 16 ms chunks → SNR → `DemucsStreamer` |
 | tests | `tests/test_pretrained_demucs_dns48.py:12`, `:28`, `:40` | resample equality, adapter == original, streams exactly |
 | README adapter recipe | `README.md:140-153` "Streamizing your own backbone" | the four kinds of glue |
@@ -137,7 +137,7 @@ def demucs_dns48_pretrained():
 And the second-length search that `length_step` short-circuits:
 
 ```python
-# streamization/axis.py:134-146
+# streamization/axis.py:135-147
 steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
 first_err = None
 for d in steps:
@@ -247,7 +247,7 @@ The keeping buffer is dominated by the U-Net skip connections (report lines 64-6
   add_4: decoder_3_3 [-inf, 680] centre=- delay=0 | encoder_0_3 [-333/4, 85] centre=7/8 delay=427 (max 595)  -> aligned
 ```
 
-Each encoder output is ready long before the matching decoder output (which waits for the whole encoder lookahead of 680 samples), so it is delayed: 5, 25, 105, 427 frames at its own rate — `add_4`'s 427 frames of a 48-channel float tensor are `427 × 48 × 4 = 81 984` bytes, the largest single state (table line 53). No branch is flagged `MISALIGNED`: the LSTM branch has no centre, so the criterion is vacuous, and the delays are pure lookahead bookkeeping, not asymmetric padding.
+Each encoder output is ready long before the matching decoder output (which waits for the whole encoder lookahead of 680 samples), so it is delayed: 5, 25, 105, 427 frames at its own rate — `add_4`'s 427 frames of a 48-channel float tensor are `427 × 48 × 4 = 81 984` bytes, the largest single state (table line 54). No branch is flagged `MISALIGNED`: the LSTM branch has no centre, so the criterion is vacuous, and the delays are pure lookahead bookkeeping, not asymmetric padding.
 
 ### 3.3 Streaming the clip and the official streamer
 
@@ -310,7 +310,7 @@ official vs offline SNR = 7.7 dB
 
 * The first two 256-sample calls emit nothing (512 < 763.25); the third has seen 768 samples and emits 173 frames — the per-node FIFO simulation of ch11, not the closed form of ch06 §1.2 (that only holds for a plain window chain). From then on it is 256 per call.
 * `7.02e-08` / `109.2 dB` reproduces the saved report exactly (report lines 77-79).
-* Without `length_step`, the smooth-number search lands on `256` and warns (`axis.py:145`) — same result, one warning and a few extra `ShapeProp` runs.
+* Without `length_step`, the smooth-number search lands on `256` and warns (`axis.py:146`) — same result, one warning and a few extra `ShapeProp` runs.
 * The official streamer works on 597-sample frames (37.3 ms) with a 64-sample resample lookahead (41.3 ms total), i.e. it *approximates* the sinc and normalises with a running std; measured against the same offline output it reaches only 7.7 dB. Our stream is exact because the normalisation is applied outside the graph on the same `std` the offline model used — which is the honest caveat: a deployment must choose a *causal* normalisation, and the adapter shows exactly where that choice lives (`normalise`, one line).
 
 ### 3.4 The three tests
@@ -334,7 +334,7 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>Answer</summary>
 
-`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry/handlers/pointwise.py:46-47`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
+`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry/handlers/pointwise.py:49-50`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
 
 ```python
 class Norm(nn.Module):
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>Answer</summary>
 
-`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:313-315`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
+`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:406-406`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
 </details>
 
 **E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why does the max during warm-up (595 frames) exceed the steady value?

@@ -112,7 +112,7 @@ narrow_6 = cat_2.narrow(2, min_1, sub_6)                  # 剩下的 → 新的
 add_2 = narrow_4 + narrow_5                               # 原本的 add
 ```
 
-注意 `relu_1` 沒有「剩下的幀成為新 delay line」那一步：它的 surplus 恆為 0，`size_2 - min_1` 一定是 0，所以 builder 只為有 delay line 的分支產生 `narrow_6` 這種取出剩餘幀的程式碼（`builder.py:132-133`）。產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
+注意 `relu_1` 沒有「剩下的幀成為新 delay line」那一步：它的 surplus 恆為 0，`size_2 - min_1` 一定是 0，所以 builder 只為有 delay line 的分支產生 `narrow_6` 這種取出剩餘幀的程式碼（`builder.py:134-135`）。產生這段程式碼的是 builder 的 `emit_sync`，第 12 章 §1.8 會逐行說明。
 
 ## 2. 程式碼在哪裡
 
@@ -127,8 +127,8 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 | 中心與標記 | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`、`misaligned`、`centre_spread` |
 | 報表行 | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
-| 不需要 delay 時照常複製 | `streamization/builder.py:44` | `needs_sync == False` → 一般的 op（第 12 章） |
-| delay line 的串流程式碼 | `streamization/builder.py:220-243` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
+| 不需要 delay 時照常複製 | `streamization/builder.py:45` | `needs_sync == False` → 一般的 op（第 12 章） |
+| delay line 的串流程式碼 | `streamization/builder.py:252-276` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
 | 測試 | `tests/test_sync.py:9-19, 22-32, 61-70`、`tests/test_analysis.py:49-65, 77-112`、`tests/test_report.py:54-77` | |
 | zoo 模型 | `model_zoo/residual.py:9-18` `ResBlock`、`:26-28` causal 與非 causal 混合、`:75-87` 有 stride 的分支 | |
 
@@ -178,7 +178,7 @@ elif k is Kind.SYNC:
 
 * `N` 是各分支 `counts` 逐元素取 min；`surplus` 是每個分支多出來的幀數（也是陣列），存在 `sync_surplus` 給報表用。
 * 只有 surplus 曾經大於 0 的分支才需要 delay line：設 `needs_sync = True`，並用 `_mk_state` 登記一個角色為 `sync` 的 state。它的大小就是 `surplus` 陣列（steady state 與最大值由它算出），初始為 0 幀，數值 0.0。
-* 沒有任何分支需要 delay line 時 `needs_sync` 保持 `False`，builder 就把它當普通 op 複製（`builder.py:44`）。
+* 沒有任何分支需要 delay line 時 `needs_sync` 保持 `False`，builder 就把它當普通 op 複製（`builder.py:45`）。
 
 **中心與標記（Eq. 12）。** 報表的「branch alignment」段落來自 `sync_details`，對每個合流點的每個分支：
 

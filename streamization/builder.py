@@ -39,6 +39,7 @@ class _Builder:
         self.state_in: dict = {}     # state name -> placeholder node
         self.state_out: dict = {}    # state name -> new value node
         self.nodes = {n.name: n for n in gm.graph.nodes}
+        self.decoded: set = set()    # dequantize nodes re-emitted on an integer state (see _decode)
 
     # ---- small emitters ------------------------------------------------------------
     def _int(self, v):
@@ -135,6 +136,11 @@ class _Builder:
             for new in g.nodes:
                 if new not in before:
                     new.meta["orig"] = n.name
+        # a dequantize of the chunk whose only readers now decode the integer state instead
+        for dq in self.decoded:
+            copy_ = self.env.get(dq)
+            if isinstance(copy_, Node) and not copy_.users:
+                g.erase_node(copy_)
         return g
 
     def _emit(self, n: Node) -> None:
@@ -150,7 +156,9 @@ class _Builder:
             if n.op == "call_function" and n.target is operator.getitem and isinstance(self.env.get(n.args[0]), (tuple, list)):
                 self.env[n] = self.env[n.args[0]][n.args[1]]
                 return
-            if kind in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT) or (kind is Kind.SYNC and not info.needs_sync):
+            if spec.extra.get("resize_h0"):
+                self.emit_framewise_rnn(n, info)
+            elif kind in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT) or (kind is Kind.SYNC and not info.needs_sync):
                 self.emit_copy(n, info)
             elif kind is Kind.SYNC:
                 self.emit_sync(n, info)
@@ -203,13 +211,37 @@ class _Builder:
             as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
             xn = self.lookup(x)
             shape = list(map_arg(shape, self.lookup))
-            shape[spec.out_time_dim] = self.size(xn, t_in)
+            for i, d in enumerate(shape):            # a -1 is ambiguous in an empty chunk; the other dims are fixed
+                if isinstance(d, int) and d == -1 and i not in (spec.out_time_dim, info.batch_dim):
+                    shape[i] = info.shape[i]
+            fold = spec.extra.get("fold")            # time folded into / unfolded from the batch dim
+            if fold is None:
+                shape[spec.out_time_dim] = self.size(xn, t_in)
+            elif fold[0] == "fold":
+                shape[spec.out_time_dim] = self.mul(self.size(xn, fold[1]), self.size(xn, t_in))
+            else:
+                bsz = shape[fold[1]]
+                if isinstance(bsz, int) and bsz <= 0:
+                    raise UnsupportedOpError(n.name, "unfolding time from the batch dim needs an explicit batch size "
+                                                     "(not -1) in the reshape")
+                shape[spec.out_time_dim] = self.floordiv(self.size(xn, t_in), bsz)
             args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
             new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
             new.meta = dict(n.meta)
             self.env[n] = new
             return
         self.env[n] = self._copy_with(n, {})
+
+    def emit_framewise_rnn(self, n: Node, info: NodeInfo):
+        """An ATen-form RNN over frames folded into its batch: a copy whose zero h0 has the live batch (= rows)."""
+        x = self.lookup(n.args[0])
+        rows = self.size(x, 0 if n.args[8] else 1)            # batch_first
+        local = {}
+        for z in (a for a in n.all_input_nodes if a.name in info.spec.extra["resize_h0"]):
+            shape = list(z.args[0])
+            shape[1] = rows                                     # (layers * dirs, batch, hidden)
+            local[z] = self.g.call_function(z.target, (shape,), dict(z.kwargs))
+        self.env[n] = self._copy_with(n, local)
 
     def emit_output(self, n: Node):
         out = map_arg(n.args[0], self.lookup)
@@ -230,14 +262,15 @@ class _Builder:
             seen.add(a.name)
             t = ia.spec.out_time_dim
             st = by_src.get(a.name)
-            x = self.lookup(a)
+            dec = info.spec.extra.get("int_state", {}).get(a.name) if st is not None else None
+            x = self.lookup(dec.q if dec is not None else a)
             buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
-            bufs.append((st, a, t, buf, self.size(buf, t)))
+            bufs.append((st, a, t, buf, self.size(buf, t), dec))
         m = None
-        for _, _, _, _, L in bufs:
+        for *_, L, _ in bufs:
             m = L if m is None else self.min_(m, L)
-        for st, a, t, buf, L in bufs:
-            local[a] = self.narrow(buf, t, 0, m)
+        for st, a, t, buf, L, dec in bufs:
+            local[a] = self._decode(dec, self.narrow(buf, t, 0, m))
             if st is not None:
                 self.state_out[st.name] = self.narrow(buf, t, m, self.sub(L, m))
         self.env[n] = self._copy_with(n, local)
@@ -247,23 +280,31 @@ class _Builder:
         spec: TemporalSpec = info.spec
         t = spec.time_dim
         src = self._time_src(n, t)
-        x = self.lookup(src)
+        dec = spec.extra.get("int_state")         # buffer the dequantize's integer input instead
+        x = self.lookup(dec.q if dec is not None else src)
         rank = len(self.infos[src.name].shape)
         st = info.states[0]
-        v = spec.pad_value
+        v = spec.pad_value if dec is None else st.init_value
         buf = self.cat([self.state_in[st.name], x], t)
         if self.final and spec.pr > 0:
             buf = self.pad_time(buf, t, rank, 0, spec.pr, v)
         L = self.size(buf, t)
         k_cnt = spec.k_eff if self.final else spec.k_fwd
         n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
-        pb = self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v)
+        pb = self._decode(dec, self.pad_time(buf, t, rank, 0, self.max_(0, self.sub(spec.k_eff, L)), v))
         y_full = self.emit_window_compute(n, spec, pb)
         self.env[n] = self.narrow(y_full, t, 0, n_out)
         consumed = self.mul(n_out, spec.s)
         if self.final:                       # k < s may "consume" beyond the buffer during flush
             consumed = self.min_(consumed, L)
         self.state_out[st.name] = self.narrow(buf, t, consumed, self.sub(L, consumed))
+
+    def _decode(self, dec, x_int: Node) -> Node:
+        """Re-emit the dequantize `dec.node` on an integer buffer (identity when there is no decoder)."""
+        if dec is None:
+            return x_int
+        self.decoded.add(dec.node)
+        return self.g.node_copy(dec.node, lambda a: x_int if a is dec.q else self.lookup(a))
 
     def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
         """Hand the buffered, padded input to the op's registered recipe."""
@@ -287,7 +328,7 @@ class _Builder:
         src = self._time_src(n, t)
         x = self.lookup(src)
         rank = len(self.infos[src.name].shape)
-        self.root[n.target] = self.gm.get_submodule(n.target)
+        fn = spec.recipe_args.get("fn")          # an ATen RNN op (torch.export) instead of a module
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         lstm = spec.recipe_args["lstm"]
@@ -295,9 +336,17 @@ class _Builder:
             h_in = tuple(self.state_in[st.name] for st in info.states)
         else:
             h_in = self.state_in[info.states[0].name]
-        out = self.g.call_module(n.target, (x1, h_in))
+        if fn is None:
+            self.root[n.target] = self.gm.get_submodule(n.target)
+            out = self.g.call_module(n.target, (x1, h_in))
+        else:
+            rest = map_arg(n.args[2:], self.lookup)
+            out = self.g.call_function(fn, (x1, list(h_in) if lstm else h_in, *rest))
         y = self.g.call_function(operator.getitem, (out, 0))
-        h1 = self.g.call_function(operator.getitem, (out, 1))
+        if fn is not None and lstm:              # flat (out, h, c)
+            h1 = tuple(self.g.call_function(operator.getitem, (out, i)) for i in (1, 2))
+        else:
+            h1 = self.g.call_function(operator.getitem, (out, 1))
         gate = self.gt0(nfr)
 
         def select(new, old):
@@ -307,11 +356,11 @@ class _Builder:
 
         y_out = self.narrow(y, t, 0, nfr)
         if lstm:
-            hs = tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
+            hs = h1 if isinstance(h1, tuple) else tuple(self.g.call_function(operator.getitem, (h1, i)) for i in range(2))
             new_h = tuple(select(hs[i], h_in[i]) for i in range(2))
             for st, v in zip(info.states, new_h):
                 self.state_out[st.name] = v
-            self.env[n] = (y_out, new_h)
+            self.env[n] = (y_out, *new_h) if fn is not None else (y_out, new_h)
         else:
             new_h = select(h1, h_in)
             self.state_out[info.states[0].name] = new_h
@@ -383,7 +432,7 @@ class _Builder:
         nfr = self.size(x, t)
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         y = lookup_recipe(Kind.UPSAMPLE, spec, n)(self._emit_ctx(n, spec, x1, src))
-        self.env[n] = self.narrow(y, t, 0, self.mul(nfr, spec.f))
+        self.env[n] = self.narrow(y, spec.out_time_dim, 0, self.mul(nfr, spec.f))
 
     # ---- CROP --------------------------------------------------------------------------
     def emit_crop_head(self, n: Node, info: NodeInfo):
@@ -409,12 +458,13 @@ class _Builder:
         spec = info.spec
         t = spec.time_dim
         src = self._time_src(n, t)
-        x = self.lookup(src)
+        dec = spec.extra.get("int_state")
+        x = self.lookup(dec.q if dec is not None else src)
         st = info.states[0]
         buf = self.cat([self.state_in[st.name], x], t)
         Lb = self.size(buf, t)
         m = self.max_(0, self.sub(Lb, spec.crop))
-        self.env[n] = self._rest_index(spec, self.narrow(buf, t, 0, m))
+        self.env[n] = self._rest_index(spec, self._decode(dec, self.narrow(buf, t, 0, m)))
         self.state_out[st.name] = self.narrow(buf, t, m, self.sub(Lb, m))
 
 

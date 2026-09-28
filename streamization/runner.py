@@ -61,6 +61,75 @@ class StreamRunner:
         return concat_outputs(self.result, outs)
 
 
+class SteadyRunner(StreamRunner):
+    """StreamRunner that switches to a steady-state graph once the stream is warm.
+
+    The first `steady.warmup_calls` calls run `result.forward_gm`; after that each call runs
+    `program` -- `steady.gm` by default, or any callable with its signature, e.g. a lowered
+    backend method -- on the states `steady.state_names`, keeping the ones it dropped (empty
+    in steady state) unchanged. From then on a chunk must be exactly `steady.hop` frames.
+    `flush` is the ordinary flush graph.
+
+    `warmup_programs` (one per warm-up call, from `export_steady(..., static_warmup=True)`: the
+    `steady.warmup[k].gm`, or their lowered methods) runs the warm-up calls too, so that every call
+    of the stream is the backend's; then chunks must be `steady.hop` frames from the first call.
+    """
+
+    def __init__(self, result: StreamizeResult, steady, program=None, device=None, dtype=None, warmup_programs=None):
+        self.steady = steady
+        self.program = steady.gm if program is None else program
+        names = [s.name for s in result.state_specs]
+        self._kept = [names.index(n) for n in steady.state_names]
+        self.warmup_programs = None
+        if warmup_programs is not None:
+            if len(warmup_programs) != steady.warmup_calls or len(steady.warmup) != steady.warmup_calls:
+                raise ValueError(f"need one warm-up program per warm-up call ({steady.warmup_calls}); build the "
+                                 "steady graph with export_steady(..., static_warmup=True)")
+            self.warmup_programs = list(warmup_programs)
+            self._warm_in = [[names.index(n) for n in w.state_names] for w in steady.warmup]
+            self._warm_out = [[names.index(n) for n in w.output_names] for w in steady.warmup]
+        super().__init__(result, batch_size=steady.batch_size, device=device, dtype=dtype)
+
+    def reset(self) -> None:
+        super().reset()
+        self.calls = 0
+
+    def feed(self, chunk: torch.Tensor):
+        if self.calls < self.steady.warmup_calls and self.warmup_programs is None:
+            self.calls += 1
+            return super().feed(chunk)
+        if tuple(chunk.shape) != tuple(self.steady.input_shape):
+            raise ValueError(f"steady-state chunks must have shape {tuple(self.steady.input_shape)}, got "
+                             f"{tuple(chunk.shape)}; use StreamRunner for arbitrary chunking")
+        if self.calls < self.steady.warmup_calls:             # a static warm-up graph
+            k = self.calls
+            program, ins, outs = self.warmup_programs[k], self._warm_in[k], self._warm_out[k]
+            dense = program is not self.steady.warmup[k].gm
+        else:
+            program, ins, outs = self.program, self._kept, self._kept
+            dense = program is not self.steady.gm
+        args = (chunk, *(self.states[i] for i in ins))
+        if dense:                                             # a lowered program (ExecuTorch) wants dense inputs
+            args = tuple(a.contiguous() for a in args)
+        out = program(*args)
+        for i, new in zip(outs, out[1:]):
+            self.states[i] = new
+        self.calls += 1
+        self._last = chunk
+        return out[0]
+
+    def run(self, x: torch.Tensor, hop: Optional[int] = None, chunk_sizes=None):
+        """Stream `x` in chunks of `steady.hop` frames; a shorter remainder goes to the flush."""
+        if chunk_sizes is not None or (hop is not None and hop != self.steady.hop):
+            raise ValueError("SteadyRunner streams in chunks of exactly steady.hop frames")
+        t = self.result.time_dim
+        hop = self.steady.hop
+        n, rest = divmod(x.shape[t], hop)
+        outs = [self.feed(x.narrow(t, k * hop, hop)) for k in range(n)]
+        outs.append(self.flush(x.narrow(t, n * hop, rest)))
+        return concat_outputs(self.result, outs)
+
+
 def concat_outputs(result: StreamizeResult, outs: list):
     """Concatenate per-chunk outputs along their time dims (non-time outputs: take the last)."""
     specs = result.output_time_dims

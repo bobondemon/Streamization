@@ -9,10 +9,11 @@ could usefully swap out. It reads spec.recipe_args["lstm"] directly.
 """
 from __future__ import annotations
 
+import operator
+
 import torch.nn.functional as F
 from torch.fx import Node
 
-from ...errors import UnsupportedOpError
 from ...temporal import Kind
 from ...wrappers import AddBias, FnConvT, StreamConv, StreamConvT, StreamPool, zero_time
 from .emit import ConvtOut, EmitCtx
@@ -46,16 +47,17 @@ def conv_fn(ec: EmitCtx):
     b = c["bound"]
     nd = c["nd"]
     pad = b["padding"]
+    x = ec.x
     if isinstance(pad, str):
-        if pad == "same" and nd == 2:
-            raise UnsupportedOpError(ec.name, "functional conv2d with padding='same' is not supported; use nn.Conv2d")
         pad = 0
+        if c.get("prepad") is not None:     # 2d 'same': the other spatial dim, padded explicitly
+            x = ec.call_function(F.pad, (x, c["prepad"]))
     # bind_args has already normalised everything into positional form, so re-emitting the
     # original target without its kwargs is safe here -- it would not be for an op with
     # mandatory keyword arguments.
-    args = (ec.x, ec.lookup(b["weight"]), ec.value(b["bias"]),
+    args = (x, ec.lookup(b["weight"]), ec.value(b["bias"]),
             b["stride"], zero_time(pad, nd, ec.ki), b["dilation"], b["groups"])
-    return ec.call_function(ec.target, args)
+    return ec.call_function(c.get("fn", ec.target), args)
 
 
 def pool_fn(ec: EmitCtx):
@@ -123,6 +125,24 @@ def interpolate_fn(ec: EmitCtx):
     return ec.copy_node({ec.src: ec.x})
 
 
+def interleave(ec: EmitCtx):
+    """A reshape that merges time with inner dims: re-emit it with the time entry set to len(x) * f.
+
+    The original graph's size for that entry is the example length (or a size() of the full
+    sequence); here it must be the length of the (padded to >= 1 frame) chunk `ec.x`. flatten
+    carries no sizes and is re-emitted as it is.
+    """
+    c = ec.recipe_args
+    if not c["rewrite_size"]:
+        return ec.copy_node({ec.src: ec.x})
+    n = ec.node
+    as_list = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
+    shape = list(n.args[1]) if as_list else list(n.args[1:])
+    shape = [ec.value(d) for d in shape]
+    shape[ec.spec.out_time_dim] = ec.call_function(operator.mul, (ec.size(ec.x, ec.spec.time_dim), c["f"]))
+    return ec.create_node((ec.x, tuple(shape)) if as_list else (ec.x, *shape), {})
+
+
 # --------------------------------------------------------------------------------------
 
 
@@ -130,7 +150,7 @@ _RECIPES = {
     Kind.WINDOW: {"conv_module": conv_module, "pool_module": pool_module,
                   "conv_fn": conv_fn, "pool_fn": pool_fn, "pad": pad},
     Kind.CONVT: {"convt_module": convt_module, "convt_fn": convt_fn},
-    Kind.UPSAMPLE: {"upsample_module": upsample_module, "interpolate_fn": interpolate_fn},
+    Kind.UPSAMPLE: {"upsample_module": upsample_module, "interpolate_fn": interpolate_fn, "interleave": interleave},
 }
 
 

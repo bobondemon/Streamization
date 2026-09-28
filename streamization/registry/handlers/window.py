@@ -51,7 +51,12 @@ def _conv_module(nd: int):
 _CONV_FN_NAMES = ["input", "weight", "bias", "stride", "padding", "dilation", "groups"]
 
 
-def _conv_fn(nd: int):
+def _conv_fn(nd: int, fn=None):
+    """`fn`, when given, is the Python-API conv the recipe emits instead of the node's own target.
+
+    The ATen pack passes F.conv1d / F.conv2d: an ATen conv takes list-valued stride / padding
+    and has a separate `.padding` overload for the string forms, while F.conv* accepts both.
+    """
     def h(ctx: NodeCtx) -> TemporalSpec:
         a, t = single_time_input(ctx)
         if a is None:
@@ -68,6 +73,9 @@ def _conv_fn(nd: int):
         s = ntuple(b["stride"], nd)[ki]
         d = ntuple(b["dilation"], nd)[ki]
         pad = b["padding"]
+        recipe_args = {"type": "conv_fn", "nd": nd, "bound": b}
+        if fn is not None:
+            recipe_args["fn"] = fn
         if isinstance(pad, str):
             if pad == "valid":
                 pl = pr = 0
@@ -76,14 +84,22 @@ def _conv_fn(nd: int):
                     raise ctx.err("padding='same' with stride != 1")
                 total = d * (k - 1)
                 pl, pr = total // 2, total - total // 2
+                if nd == 2:             # 'same' along the other spatial dim, as an explicit F.pad
+                    oi = 1 - ki
+                    total_o = ntuple(b["dilation"], nd)[oi] * (wshape[2 + oi] - 1)
+                    prepad = [0, 0, 0, 0]
+                    pos = (nd - 1 - oi) * 2
+                    prepad[pos], prepad[pos + 1] = total_o // 2, total_o - total_o // 2
+                    recipe_args["prepad"] = prepad
         else:
             pl = pr = ntuple(pad, nd)[ki]
-        return window_spec(ctx, t, k, s, d, pl, pr, 0.0, ki,
-                            {"type": "conv_fn", "nd": nd, "bound": b})
+        return window_spec(ctx, t, k, s, d, pl, pr, 0.0, ki, recipe_args)
     return h
 
 
 def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    if isinstance(stride, (tuple, list)) and len(stride) == 0:
+        stride = None                   # ATen's "same as kernel_size"
     k = ntuple(kernel, nd)[ki]
     s = ntuple(kernel if stride is None else stride, nd)[ki]
     p = ntuple(padding, nd)[ki]

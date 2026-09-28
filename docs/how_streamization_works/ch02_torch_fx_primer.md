@@ -89,13 +89,13 @@ Apart from writing into `meta`, this repo never modifies the user's graph; whene
 
 | `torch.fx` tool | where this repo uses it | see |
 |---|---|---|
-| `symbolic_trace` | `streamization/__init__.py:27`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
-| topological walk over `graph.nodes` | `streamization/analysis.py:302-303, 335-336`: one `for` loop per analysis pass | chapters 10–11 |
+| `symbolic_trace` | `streamization/__init__.py:47`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
+| topological walk over `graph.nodes` | `streamization/analysis.py:347-348, 380-381`: one `for` loop per analysis pass | chapters 10–11 |
 | dispatch on `op` / `target` | `streamization/registry/core.py:129-158`: `call_function` uses `reg.lookup_function(n.target)`, `call_method` `reg.lookup_method(n.target)` | chapter 9 |
-| `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:26-54` `_Prop`; `axis.py:127-156` runs it three times | chapter 8 |
+| `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:27-55` `_Prop`; `axis.py:128-157` runs it three times | chapter 8 |
 | `Interpreter` subclass | `streamization/report.py:18-34` `_LiveTracker`: records the storages each node's output owns | chapter 14 |
-| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:179, 212` (`node_copy`), `:195, 208` (`create_node`), `:215` (`map_arg`), `:428-439` (`lint`, `GraphModule`) | chapters 12–13 |
-| `int`-valued nodes | `streamization/registry/handlers/shape.py:117-134` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
+| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:187, 233` (`node_copy`), `:195, 208` (`create_node`), `:215` (`map_arg`), `:428-439` (`lint`, `GraphModule`) | chapters 12–13 |
+| `int`-valued nodes | `streamization/registry/handlers/shape.py:118-135` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
 
 ## 3. Worked example
 
@@ -449,10 +449,10 @@ Share(gm).run(x)
 It prints `transpose`, `getitem`, `getitem_1`, `output`: `transpose` returns a view; `getitem` takes the very same tensor object out of the tuple; `output` returns its input as is. Every other node (conv, relu, add, pool, gru, fc) allocates fresh storage. Counting the working buffer per tensor would count those views twice, which is why chapter 14's `_LiveTracker` records sets of `(storage pointer, size)` rather than tensors. (Reading `self.env[a]` inside `run_node` is safe: `Interpreter` frees a value from `env` only *after* its last user has run.)
 </details>
 
-**E4.** This repo's `_Prop` (`streamization/axis.py:26-54`) subclasses `ShapeProp`, yet its `run_node` calls `fx.Interpreter.run_node(self, n)` rather than `super().run_node(n)`. Why?
+**E4.** This repo's `_Prop` (`streamization/axis.py:27-55`) subclasses `ShapeProp`, yet its `run_node` calls `fx.Interpreter.run_node(self, n)` rather than `super().run_node(n)`. Why?
 
 ```python
-# streamization/axis.py:33-54
+# streamization/axis.py:34-55
 def run_node(self, n):
     try:
         result = fx.Interpreter.run_node(self, n)

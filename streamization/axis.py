@@ -20,6 +20,7 @@ from torch.fx.passes.shape_prop import ShapeProp, TensorMetadata, _extract_tenso
 
 from . import registry
 from .errors import AxisTrackingError, UnsupportedOpError
+from .registry.handlers.recurrent import framewise_zero_h0
 from .temporal import Kind, NodeInfo, TemporalSpec
 
 
@@ -224,6 +225,8 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
 
 def _check(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
     if spec.kind is Kind.CONST:
+        if spec.extra.get("zero_h0"):
+            return
         if ctx.runs.time_dim is not None and not isinstance(ctx.runs.time_dim, tuple):
             raise AxisTrackingError(ctx.name, "output varies with the sequence length but the op has no time-bearing input")
         return
@@ -233,8 +236,8 @@ def _check(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
         return
     if spec.out_time_dim is None:
         raise AxisTrackingError(ctx.name, "time axis lost")
-    if spec.extra.get("placeholder"):
-        return
+    if spec.extra.get("placeholder") or spec.extra.get("fold"):
+        return          # a fold / unfold changes the length of the time-bearing dim by the batch size
     # find the reference input length
     ref = None
     for a in ctx.arg_nodes():
@@ -256,7 +259,48 @@ def _check(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
 
 
 _DYN_OK_METHODS = {"view", "reshape", "expand", "new_zeros", "new_ones", "new_full", "new_empty", "size"}
-_DYN_OK_FUNCTIONS = {torch.reshape}
+_DYN_OK_FUNCTIONS = {torch.reshape} | {
+    getattr(packet, o)                       # the same ops as they appear in a torch.export graph
+    for packet in (torch.ops.aten.view, torch.ops.aten.reshape, torch.ops.aten._unsafe_view, torch.ops.aten.expand,
+                   torch.ops.aten.new_zeros, torch.ops.aten.new_ones, torch.ops.aten.new_full,
+                   torch.ops.aten.new_empty)
+    for o in packet.overloads()
+}
+_DYN_OK_INT_FNS = ("getitem", "add", "sub", "mul", "floordiv", "truediv", "neg", "mod", "pow", "max", "min",
+                   "sym_max", "sym_min")
+
+
+def _propagate_fold(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
+    """Keep a region whose time axis is folded into the batch dim frame-wise (see handlers/shape.py `_fold_spec`).
+
+    Inside the region the time-bearing dim holds batch-major (b, t) rows, so the only ops that stream are those
+    that treat it as a batch: pointwise and layout ops (their own handlers have already rejected a reduction or
+    a softmax over it, as over time), and RNNs whose batch it is (handlers/recurrent.py). A window, an RNN over
+    it, a resampling or a crop would run along rows that are not consecutive frames; a delay line (SYNC) cannot
+    be kept in batch-major order either (analysis.py). A handler that decides the question itself -- the fold
+    and unfold reshapes, the frame-wise RNN -- sets extra["folded"].
+    """
+    folded = [a for a in ctx.arg_nodes()
+              if ctx.info(a) is not None and ctx.info(a).spec is not None and ctx.info(a).spec.extra.get("folded")]
+    if not folded or "folded" in spec.extra or spec.kind is Kind.CONST:
+        return
+    if spec.extra.get("output"):
+        raise UnsupportedOpError(ctx.name, f"returns '{folded[0].name}', whose time axis is folded into the batch dim; "
+                                           "reshape it back to (batch, time, ...) first")
+    if spec.kind not in (Kind.POINTWISE, Kind.LAYOUT, Kind.SYNC):
+        raise UnsupportedOpError(ctx.name, f"{spec.kind.value} op along '{folded[0].name}', whose time axis is folded "
+                                           "into the batch dim (only frame-wise ops may run until it is unfolded)")
+    names = {a.name for a in folded}
+    for a in ctx.arg_nodes():
+        ia = ctx.info(a)
+        if ia is not None and ia.spec is not None and ia.spec.out_time_dim is not None and a.name not in names:
+            raise UnsupportedOpError(ctx.name, f"mixes '{a.name}' with '{folded[0].name}', whose time axis is folded "
+                                               "into the batch dim")
+    t_out, b_out = ctx.runs.time_dim, ctx.runs.batch_dim
+    if b_out is not None and b_out != t_out:
+        raise UnsupportedOpError(ctx.name, f"unfolds '{folded[0].name}' (time folded into the batch dim) with an op "
+                                           "other than view / reshape / flatten")
+    spec.extra["folded"] = True
 
 
 # --------------------------------------------------------------------------------------
@@ -272,14 +316,15 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
     for node in gm.graph.nodes:
         ctx = registry.NodeCtx(node, gm, infos, runs[node.name])
         # dynamic-length ints may only feed view/reshape/expand
+        zero_h0 = framewise_zero_h0(node)
         for a in ctx.arg_nodes():
             ia = infos[a.name]
             if ia.spec is not None and ia.spec.extra.get("dyn_time"):
                 is_int_result = runs[node.name].base is None
                 ok = (node.op == "call_method" and node.target in _DYN_OK_METHODS) or \
                      (node.op == "call_function" and (node.target in _DYN_OK_FUNCTIONS or
-                      (is_int_result and getattr(node.target, "__name__", "") in ("getitem", "add", "sub", "mul", "floordiv", "truediv", "neg", "mod", "pow", "max", "min")))) or \
-                     node.op == "output"
+                      (is_int_result and getattr(node.target, "__name__", "") in _DYN_OK_INT_FNS))) or \
+                     node.op == "output" or zero_h0
                 if not ok:
                     raise UnsupportedOpError(node.name, f"uses the dynamic time length from '{a.name}' (only view/reshape/expand may)")
             is_tuple_select = node.op == "call_function" and node.target is operator.getitem and ia.spec is not None \
@@ -294,6 +339,9 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
             raise
         if runs[node.name].error is not None:
             raise runs[node.name].error from None
+        _propagate_fold(spec, ctx)
+        if zero_h0 and spec.kind is Kind.CONST:
+            spec.extra["zero_h0"] = True        # sized by the chunk: rebuilt from the live length in every call
         spec.extra["runs"] = runs[node.name]
         _check(spec, ctx)
         shape = runs[node.name].base
