@@ -15,7 +15,8 @@ from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e  
 from conftest import assert_streams_equal  # noqa: E402
 from model_zoo import ZOO, by_name  # noqa: E402
 from pt2e_quantizer import StaticInt8Quantizer  # noqa: E402
-from streamization import StreamizationError, UnsupportedOpError, export_for_streaming, streamize  # noqa: E402
+from streamization import StreamizationError, UnsupportedOpError, export_for_streaming, streamize
+from streamization.runner import verify_equivalence  # noqa: E402
 from test_export import _EXPORT_BAKES_LENGTH  # noqa: E402
 
 _ENTRIES = [e for e in ZOO if e.expect_error is None and "pretrained" not in e.tags and e.name not in _EXPORT_BAKES_LENGTH]
@@ -262,3 +263,80 @@ def test_subpixel_quantized_convt_model_is_fully_fusable(entry):
     convs = [n for n in steady.graph.nodes if n.op == "call_function" and "conv" in str(n.target)]
     assert convs and not any("transpose" in str(n.target) for n in convs)
     assert quantized_conv_patterns(steady) == len(convs)
+
+
+# --------------------------------------------------------------------------------------
+# the sub-pixel rewrite after convert_pt2e: the same integers, the same arithmetic
+# --------------------------------------------------------------------------------------
+
+
+def _act_scales(gm) -> list:
+    return sorted(round(float(n.args[1]), 12) for n in gm.graph.nodes
+                  if str(n.target) == "quantized_decomposed.quantize_per_tensor.default")
+
+
+@pytest.mark.parametrize("per_channel", [False, True], ids=["per_tensor", "per_channel"])
+@pytest.mark.parametrize("entry", _CONVT_ENTRIES, ids=lambda e: e.name)
+def test_subpixel_after_convert_keeps_the_quantized_model(entry, per_channel):
+    """Rewriting the converted graph keeps its int8 weights (rearranged) and every qparam: the reference
+    is the model the user quantized, and the stream matches it."""
+    from streamization.rewrite import subpixel_convtranspose
+    from test_steady import quantized_conv_patterns
+
+    x = entry.example_input()
+    if entry.batch_dim is not None:
+        x = torch.cat([x, x], dim=entry.batch_dim)
+    gm = export_for_streaming(entry.build(), x, entry.time_dim, entry.batch_dim)
+    p = prepare_pt2e(gm, StaticInt8Quantizer(backend_like=True, convt_per_channel=per_channel))
+    for xi in _calibration(x):
+        p(xi)
+    q = convert_pt2e(p)
+    q2 = subpixel_convtranspose(q)
+    assert not any(n.op == "call_function" and "transpose" in str(n.target) for n in q2.graph.nodes)
+    assert _act_scales(q2) == _act_scales(q)
+    torch.testing.assert_close(q2(x), q(x), rtol=1e-5, atol=1e-6)
+    res, err = assert_streams_equal(q2, x, time_dim=entry.time_dim, batch_dim=entry.batch_dim, hops=entry.hops,
+                                    length_step=entry.length_step, n_random=1, gm=q2, dtype=None)
+    assert verify_equivalence(q, res, x, hops=[res.min_hop]) < 1e-5          # against the ORIGINAL quantized model
+    steady = res.export_steady(res.min_hop * max(1, 4 // res.min_hop)).export().module()
+    convs = [n for n in steady.graph.nodes if n.op == "call_function" and "conv" in str(n.target)]
+    assert quantized_conv_patterns(steady) == len(convs)
+
+
+def test_subpixel_after_convert_rearranges_the_integers():
+    """Per-channel: the sub-pixel weight holds the original int8 values, its scales are the original ones repeated
+    per phase, and the unused taps hold the zero point -- nonzero here, so the fill matters."""
+    import torch.ao.quantization.fx._decomposed  # noqa: F401
+    from streamization.rewrite import subpixel_convtranspose, subpixel_weights
+
+    qd, aten = torch.ops.quantized_decomposed, torch.ops.aten
+    g = torch.Generator().manual_seed(0)
+    root = torch.nn.Module()
+    root.w = torch.randint(-128, 128, (4, 6, 3), generator=g, dtype=torch.int8)     # (Cin, Cout, k)
+    root.s = torch.rand(6, generator=g) * 0.02 + 0.005
+    root.z = torch.randint(-5, 6, (6,), generator=g, dtype=torch.int64)             # asymmetric
+    root.b = torch.randn(6, generator=g)
+    root.float_dec = torch.nn.ConvTranspose1d(6, 3, 4, stride=2, padding=1)        # an unquantized one next to it
+    # the graph convert_pt2e leaves (built by hand: tracing would constant-fold a dequantize of constants)
+    graph = torch.fx.Graph()
+    x = graph.placeholder("x")
+    dq = graph.call_function(qd.dequantize_per_channel.default,
+                             (graph.get_attr("w"), graph.get_attr("s"), graph.get_attr("z"), 1, -128, 127, torch.int8))
+    y = graph.call_function(aten.conv_transpose1d.default, (x, dq, graph.get_attr("b"), [2], [1]))
+    y = graph.call_function(aten.relu.default, (y,))
+    graph.output(graph.call_module("float_dec", (y,)))
+    gm = torch.fx.GraphModule(root, graph)
+    x = torch.randn(2, 4, 20)
+
+    q2 = subpixel_convtranspose(gm)
+    assert not any(n.op == "call_function" and "transpose" in str(n.target) for n in q2.graph.nodes)
+    torch.testing.assert_close(q2(x), gm(x), rtol=1e-5, atol=1e-5)
+    dqs = [n for n in q2.graph.nodes if str(n.target).startswith("quantized_decomposed.dequantize_per_channel")]
+    assert len(dqs) == 1 and dqs[0].args[3] == 0
+    ints, scales = getattr(q2, dqs[0].args[0].target), getattr(q2, dqs[0].args[1].target)
+    want, _, _ = subpixel_weights(root.w, None, 2, 1, 1, fill=root.z)
+    assert ints.dtype == torch.int8 and torch.equal(ints, want)
+    assert torch.equal(scales, root.s.repeat(2))
+    # k=3, s=2: phase 1 has one unused tap per channel, which must hold that channel's zero point
+    assert torch.equal(ints[6:, :, 0], root.z.view(6, 1).expand(6, 4).to(torch.int8))
+    assert_streams_equal(q2, x, gm=q2, dtype=None)

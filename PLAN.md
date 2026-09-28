@@ -191,6 +191,10 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     max_pool1d 以等價的 max_pool2d export（torch.export 會把 max_pool1d 的長度寫死）。13 個 convT zoo 模型（含 dns48）
     串流等於原模型；量化後每個 conv 可融合；XNNPACK 上 6 個 convT 模型與 lower 後的 offline 模型逐 bit 相同。
 
+17. ✅ **[新增]** convert_pt2e 之後的 sub-pixel 改寫（2026-09-28）：`subpixel_convtranspose` 認得 `dequantize(int8 get_attr)` 的 weight / bias，
+    重排 int 值（未使用的 tap 填 zero point）、per-channel scale / zp 依相位重複，並把後面的 relu / quantize 移到交錯之前；
+    activation qparams 不變。per-tensor 與 per-channel 在 XNNPACK 上都與原本 `dq → convT → q` 模型逐 bit 相同（offline 與串流）。
+
 ## 驗證方式
 
 - `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。

@@ -75,3 +75,60 @@ def test_lowered_stream_equals_lowered_offline(name, subpixel):
     n = y.shape[t_out] - first
     assert n >= 10 * (st.hop / out.S)             # ten calls' worth of output frames are compared
     assert torch.equal(y.narrow(t_out, first, n), y_off.narrow(t_out, first, n))
+
+
+class _EncDec(torch.nn.Module):
+    """conv down, two transposed convs up (one with k not a multiple of s), relu between."""
+
+    def __init__(self):
+        super().__init__()
+        nn = torch.nn
+        self.e = nn.Conv1d(8, 16, 4, stride=2, padding=1)
+        self.d1 = nn.ConvTranspose1d(16, 16, 4, stride=2, padding=1)
+        self.d2 = nn.ConvTranspose1d(16, 8, 3, stride=2, padding=1, output_padding=1)
+
+    def forward(self, x):
+        return self.d2(torch.relu(self.d1(torch.relu(self.e(x)))))
+
+
+@pytest.mark.parametrize("per_channel", [False, True], ids=["per_tensor", "per_channel"])
+def test_subpixel_after_convert_equals_the_original_on_xnnpack(per_channel):
+    """Rewritten after convert_pt2e, the model does the transposed convs' integer arithmetic: on XNNPACK it equals
+    the ORIGINAL quantized model (dq -> convT -> q) bit for bit, offline and -- after warm-up -- streamed."""
+    import warnings
+    from executorch.backends.xnnpack.quantizer.xnnpack_quantizer import (XNNPACKQuantizer,
+                                                                         get_symmetric_quantization_config)
+    from torchao.quantization.pt2e.quantize_pt2e import convert_pt2e, prepare_pt2e
+
+    from streamization import export_for_streaming
+    from streamization.rewrite import SubpixelCostWarning, subpixel_convtranspose
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 8, 32)
+    p = prepare_pt2e(export_for_streaming(_EncDec().eval(), x),
+                     XNNPACKQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=per_channel)))
+    for _ in range(4):
+        p(torch.randn_like(x))
+    q = convert_pt2e(p)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SubpixelCostWarning)      # d2 has k=3, s=2
+        q2 = subpixel_convtranspose(q)
+
+    xx = torch.randn(2, 8, 64)
+    _, original = _lower(torch.export.export(q, (xx,)))
+    _, rewritten = _lower(torch.export.export(q2, (xx,)))
+    assert torch.equal(original(xx)[0], rewritten(xx)[0])
+
+    res = streamize(q2, x)
+    st = res.export_steady(4 * res.min_hop)
+    _, program = _lower(st.export())
+    out = res.analysis.analysis.output_infos[0]
+    rf = math.ceil(out.rf)
+    xs = torch.randn(2, 8, (st.warmup_calls + 10 + -(-rf // st.hop)) * st.hop)
+    y_off = original(xs)[0] if xs.shape == xx.shape else _lower(torch.export.export(q, (xs,)))[1](xs)[0]
+    run = SteadyRunner(res, st, program=program)
+    outs = [run.feed(c) for c in torch.split(xs, st.hop, dim=-1)]
+    y = torch.cat(outs, dim=-1)
+    first = sum(o.shape[-1] for o in outs[:st.warmup_calls]) + math.ceil(rf / out.S)
+    n = y.shape[-1] - first
+    assert n > 0 and torch.equal(y.narrow(-1, first, n), y_off.narrow(-1, first, n))

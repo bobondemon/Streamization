@@ -83,38 +83,61 @@ def fusable(gm) -> tuple:
 
 
 def encoder_decoder():
-    """Transposed convs: streamed as they are they overlap-add in float; rewritten to sub-pixel form they fuse."""
+    """Transposed convs, three ways:
+    as they are (float overlap-add, not fusable); rewritten to sub-pixel form before prepare_pt2e
+    (the quantizer picks per-phase scales); rewritten after convert_pt2e (the same int8 weights and
+    scales, so the same integer arithmetic as the original quantized model)."""
+    from streamization.rewrite import subpixel_convtranspose
+
     torch.manual_seed(0)
     model = EncDec().eval()
     x = torch.randn(2, 40, 64)
-    print("\n== encoder-decoder with ConvTranspose1d")
-    for subpixel in (False, True):
-        gm = export_for_streaming(model, x, subpixel_convtranspose=subpixel)
-        prepared = prepare_pt2e(gm, XNNPACKQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=True)))
-        for _ in range(8):
-            prepared(torch.randn(2, 40, 64))
-        quantized = convert_pt2e(prepared)
-        result = streamize(quantized, x)
+    calib = [torch.randn(2, 40, 64) for _ in range(8)]
+    quantizer = lambda: XNNPACKQuantizer().set_global(get_symmetric_quantization_config(is_per_channel=True))
+
+    def quantize(gm):
+        prepared = prepare_pt2e(gm, quantizer())
+        for c in calib:
+            prepared(c)
+        return convert_pt2e(prepared)
+
+    original = quantize(export_for_streaming(model, x))
+    variants = {"as is": original,
+                "rewrite before prepare_pt2e": quantize(export_for_streaming(model, x, subpixel_convtranspose=True)),
+                "rewrite after convert_pt2e": subpixel_convtranspose(original)}
+
+    def lowered(gm, xx):
+        prog = Runtime.get().load_program(to_edge_transform_and_lower(
+            torch.export.export(gm, (xx,)), partitioner=[XnnpackPartitioner()]).to_executorch().buffer)
+        method = prog.load_method("forward")
+        return prog, method
+
+    xx = torch.randn(2, 40, 400)
+    keep = [lowered(original, xx)]
+    y_original = keep[0][1].execute([xx])[0]          # the original quantized model on XNNPACK, whole sequence
+    print("\n== encoder-decoder with ConvTranspose1d (per-channel int8, XNNPACK)")
+    for name, q in variants.items():
+        result = streamize(q, x)
         steady = result.export_steady(hop=4 * result.min_hop)
         ok, total = fusable(steady.export().module())
         roles = collections.Counter(f"{st.role}:{str(st.dtype).split('.')[-1]}" for st in result.state_specs)
-        print(f"subpixel_convtranspose={subpixel!s:5s}: {ok}/{total} convs fusable; states {dict(roles)}")
-        if not subpixel:
-            continue
-        lowered = to_edge_transform_and_lower(steady.export(), partitioner=[XnnpackPartitioner()])
-        program = Runtime.get().load_program(lowered.to_executorch().buffer)
-        method = program.load_method("forward")
-        xx = torch.randn(2, 40, 400)
-        run = SteadyRunner(result, steady, program=lambda *a: tuple(method.execute(list(a))))
-        outs = [run.feed(c) for c in torch.split(xx, steady.hop, dim=-1)]
-        off = Runtime.get().load_program(to_edge_transform_and_lower(
-            torch.export.export(quantized, (xx,)), partitioner=[XnnpackPartitioner()]).to_executorch().buffer)
-        y_off = off.load_method("forward").execute([xx])[0]
-        first = sum(o.shape[-1] for o in outs[:steady.warmup_calls]) + int(result.analysis.analysis.output_infos[0].rf)
-        y = torch.cat(outs, dim=-1)
-        n = y.shape[-1] - first
-        print(f"  on XNNPACK, frames {first}..{first + n - 1} == the offline model on XNNPACK: "
-              f"{torch.equal(y.narrow(-1, first, n), y_off.narrow(-1, first, n))}")
+        line = f"{name:28s}: {ok}/{total} convs fusable; states {dict(roles)}"
+        if name != "as is":
+            keep.append(lowered(q, xx))
+            offline_same = torch.equal(keep[-1][1].execute([xx])[0], y_original)
+            prog = Runtime.get().load_program(to_edge_transform_and_lower(
+                steady.export(), partitioner=[XnnpackPartitioner()]).to_executorch().buffer)
+            method = prog.load_method("forward")
+            keep.append((prog, method))
+            run = SteadyRunner(result, steady, program=lambda *a, m=method: tuple(m.execute([t.contiguous() for t in a])))
+            outs = [run.feed(c) for c in torch.split(xx, steady.hop, dim=-1)]
+            first = sum(o.shape[-1] for o in outs[:steady.warmup_calls]) + int(result.analysis.analysis.output_infos[0].rf)
+            y = torch.cat(outs, dim=-1)
+            n = y.shape[-1] - first
+            stream_same = torch.equal(y.narrow(-1, first, n), y_original.narrow(-1, first, n))
+            line += (f"\n{'':30s}on XNNPACK == the ORIGINAL quantized model on XNNPACK: offline {offline_same}, "
+                     f"streamed (frames {first}..) {stream_same}")
+        print(line)
 
 
 def main():

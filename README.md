@@ -242,7 +242,10 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
   instead of `k` -- equal when `k` is a multiple of `s` (and `d` coprime to it); otherwise a `SubpixelCostWarning`
   says how much more and why. Quantization: with per-tensor weights the quantized model is the same (one scale, the
   same int8 weights, rearranged); with per-channel weights each phase gets its own scales (`s·Cout` channels instead
-  of `Cout`), a slightly different, finer model.
+  of `Cout`), a slightly different, finer model. To keep a model already quantized, apply
+  `rewrite.subpixel_convtranspose` **after** `convert_pt2e`: it rearranges the int8 weights, repeats their scales per
+  phase and moves the `relu` / `quantize` in front of the interleave -- the same integer arithmetic, equal to the
+  original quantized model on XNNPACK bit for bit.
 * Limits: fixed hop and batch; warm-up and flush stay eager.
 
 ## Streamizing your own backbone

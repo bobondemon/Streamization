@@ -10,6 +10,7 @@ pattern `convert_pt2e` produces for the model zoo.
 whose observers are chunk-invariant (MinMax) or not (moving average, histogram).
 `backend_like=True` also quantizes the output of relu and pooling, as a backend quantizer
 does -- then every buffered input is a dequantize, which is what integer state needs.
+`convt_per_channel=True` quantizes transposed-conv weights per output channel (axis 1).
 """
 from __future__ import annotations
 
@@ -32,8 +33,11 @@ def act_spec(observer=MinMaxObserver) -> QuantizationSpec:
                             observer_or_fake_quant_ctr=observer)
 
 
-def weight_spec(ch_axis) -> QuantizationSpec:
-    if ch_axis is None:                     # transposed conv: output channels are dim 1, keep it per tensor
+def weight_spec(ch_axis, convt_per_channel: bool = False) -> QuantizationSpec:
+    if ch_axis is None:                     # transposed conv: output channels are dim 1
+        if convt_per_channel:
+            return QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_channel_symmetric,
+                                    ch_axis=1, observer_or_fake_quant_ctr=PerChannelMinMaxObserver)
         return QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_tensor_symmetric,
                                 observer_or_fake_quant_ctr=MinMaxObserver)
     return QuantizationSpec(dtype=torch.int8, quant_min=-127, quant_max=127, qscheme=torch.per_channel_symmetric,
@@ -54,10 +58,12 @@ def qat_specs():
 class StaticInt8Quantizer(Quantizer):
     """`qat=True` annotates with FakeQuantize (per-channel weights) for prepare_qat_pt2e."""
 
-    def __init__(self, observer=MinMaxObserver, qat: bool = False, backend_like: bool = False):
+    def __init__(self, observer=MinMaxObserver, qat: bool = False, backend_like: bool = False,
+                 convt_per_channel: bool = False):
         super().__init__()
         self.observer = observer
         self.qat = qat
+        self.convt_per_channel = convt_per_channel
         self.output_only = _OUTPUT_ONLY | (_BACKEND_OUTPUTS if backend_like else set())
 
     def annotate(self, model: torch.fx.GraphModule) -> torch.fx.GraphModule:
@@ -69,7 +75,8 @@ class StaticInt8Quantizer(Quantizer):
                 continue
             if n.target in _WEIGHTED:
                 x, w = n.args[0], n.args[1]
-                wspec = qat_w if self.qat and _WEIGHTED[n.target] == 0 else weight_spec(_WEIGHTED[n.target])
+                wspec = qat_w if self.qat and _WEIGHTED[n.target] == 0 else \
+                    weight_spec(_WEIGHTED[n.target], self.convt_per_channel)
                 n.meta["quantization_annotation"] = QuantizationAnnotation(
                     input_qspec_map={x: act, w: wspec}, output_qspec=act, _annotated=True)
             elif n.target in self.output_only and all(isinstance(a, torch.fx.Node) for a in n.args[:1]):

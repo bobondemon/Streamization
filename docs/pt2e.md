@@ -228,11 +228,37 @@ Costs:
   and outputs within 1e-7. With per-channel weights the conv has `s·Cout` output channels,
   one per (phase, channel), so each phase gets its own scale -- finer than the transposed
   conv's per-`Cout` scale, so a slightly different model (1 output step apart on the example).
-  Keeping the per-`Cout` scales would need the rewrite after `convert_pt2e`, on the int8
-  weights (repeat each scale `s` times), which is not implemented.
+  To keep the model you quantized, rewrite after `convert_pt2e` instead (below).
 * **Memory.** In float the keeping buffer can grow (an input FIFO plus a crop hold instead
   of the tail; 64 -> 96 B for `convt_basic`, 383 -> 308 KB for dns48); in int8 it is a
   quarter of that.
+
+### Rewriting after `convert_pt2e`
+
+`subpixel_convtranspose(q)` on a converted graph recognises a weight that is
+`dequantize(int8 get_attr)` and keeps it quantized:
+
+* the int8 values are only rearranged into the sub-pixel layout; the taps no phase uses hold
+  the zero point (so they dequantize to 0, asymmetric weights included);
+* per-channel scales and zero points (one per `Cout`, along axis 1 of the transposed conv's
+  weight) are repeated for each phase along axis 0 of the conv's; per-tensor ones are kept;
+* the `relu` / `quantize` after the transposed conv move in front of the interleave, so the
+  graph keeps `dequantize -> conv [-> relu] -> quantize` and the interleave and crops move
+  int8 frames. Both commute with moving frames, so nothing changes numerically.
+
+The rewritten model therefore does the same integer arithmetic as the quantized transposed
+conv, and every activation qparam is untouched: the reference is the model you quantized.
+
+| | result |
+|---|---|
+| zoo transposed-conv models × {per-tensor, per-channel} | activation qparams unchanged; stream = the *original* quantized model; every conv fusable |
+| XNNPACK, per-tensor and per-channel (`tests/test_lowering.py`) | the rewritten model = the original `dq -> convT -> q` model, bit for bit, offline; the stream equals it after one receptive field |
+| `examples/pt2e_xnnpack.py`, per-channel | rewritten before `prepare_pt2e`: 4 / 4 fusable but a different model; after `convert_pt2e`: 4 / 4 fusable and identical to the original on XNNPACK |
+
+Which to use: before `prepare_pt2e` when you want the quantizer to see (and calibrate) plain
+convs; after `convert_pt2e` when a quantized model exists already and must not change. A
+dequantize of constants is folded by `torch.export` and by symbolic tracing, so this path
+needs the graph `convert_pt2e` returns, not a re-export of it.
 
 `export_for_streaming` also exports every 1d max-pool as the equal 2d one over a unit height
 (`rewrite.maxpool1d_as_2d`): torch.export specialises the time length of any `max_pool1d`

@@ -49,8 +49,14 @@ def _tup(v, nd: int) -> tuple:
     return v * nd if len(v) == 1 and nd > 1 else v
 
 
-def subpixel_weights(weight: torch.Tensor, bias: Optional[torch.Tensor], stride, dilation, groups: int):
-    """The sub-pixel conv's (weight, bias, Q per axis) for a transposed conv's weight (Cin, Cout/g, k...)."""
+def subpixel_weights(weight: torch.Tensor, bias: Optional[torch.Tensor], stride, dilation, groups: int,
+                     fill: Optional[torch.Tensor] = None):
+    """The sub-pixel conv's (weight, bias, Q per axis) for a transposed conv's weight (Cin, Cout/g, k...).
+
+    The taps no phase uses are 0; for an integer weight pass `fill`, the zero point per
+    output channel of the transposed conv (shape (Cout/g,) or a scalar), which is what an
+    integer weight must hold to dequantize to 0.
+    """
     nd = weight.dim() - 2
     Cin, Cg, *ks = weight.shape
     g = groups
@@ -59,6 +65,10 @@ def subpixel_weights(weight: torch.Tensor, bias: Optional[torch.Tensor], stride,
     Q = [d[a] * (ks[a] - 1) // s[a] for a in range(nd)]
     P = math.prod(s)
     W = weight.new_zeros((g * P * Cg, Cin_g, *[q + 1 for q in Q]))
+    if fill is not None:
+        rows = torch.as_tensor(fill, dtype=weight.dtype).reshape(-1)
+        rows = rows.repeat(g * P) if rows.numel() == Cg else rows.expand(g * P * Cg)
+        W += rows.view(-1, *[1] * (W.dim() - 1))
     for taps in itertools.product(*[range(k) for k in ks]):
         phase, pos = 0, []
         for a in range(nd):
@@ -86,8 +96,9 @@ def _conv_transpose_args(gm: fx.GraphModule, n: Node) -> Optional[dict]:
         if m.padding_mode != "zeros":
             return None
         nd = 1 if isinstance(m, nn.ConvTranspose1d) else 2
-        return dict(nd=nd, x=n.args[0], weight=m.weight, bias=m.bias, stride=m.stride, padding=m.padding,
-                    output_padding=m.output_padding, groups=m.groups, dilation=m.dilation, prefix=n.target)
+        return dict(nd=nd, x=n.args[0], weight=m.weight, bias=m.bias, wq=None, bq=None, stride=m.stride,
+                    padding=m.padding, output_padding=m.output_padding, groups=m.groups, dilation=m.dilation,
+                    prefix=n.target)
     if n.op == "call_function" and n.target in _FN_TARGETS:
         nd = _FN_TARGETS[n.target]
         names = ["input", "weight", "bias", "stride", "padding", "output_padding", "groups", "dilation"]
@@ -95,23 +106,71 @@ def _conv_transpose_args(gm: fx.GraphModule, n: Node) -> Optional[dict]:
         b.update({k: v for k, v in zip(names, n.args)})
         b.update({k: v for k, v in n.kwargs.items() if k in names})
 
-        def const(v):
-            if v is None or not isinstance(v, Node):
-                return v
-            if v.op != "get_attr":
-                raise LookupError
-            obj = gm
-            for part in v.target.split("."):
-                obj = getattr(obj, part)
-            return obj
         try:
-            weight, bias = const(b["weight"]), const(b["bias"])
-        except LookupError:
-            warnings.warn(f"{n.name}: transposed conv with a computed weight is left as it is")
+            weight, wq = _const_or_dequantized(gm, b["weight"], n.name, "weight", out_axis=1)
+            bias, bq = _const_or_dequantized(gm, b["bias"], n.name, "bias", out_axis=0)
+        except LookupError as e:
+            warnings.warn(f"{n.name}: transposed conv left as it is ({e})")
             return None
-        return dict(nd=nd, x=b["input"], weight=weight, bias=bias, stride=b["stride"], padding=b["padding"],
-                    output_padding=b["output_padding"], groups=b["groups"], dilation=b["dilation"], prefix=n.name)
+        return dict(nd=nd, x=b["input"], weight=weight, bias=bias, wq=wq, bq=bq, stride=b["stride"],
+                    padding=b["padding"], output_padding=b["output_padding"], groups=b["groups"],
+                    dilation=b["dilation"], prefix=n.name)
     return None
+
+
+try:
+    import torch.ao.quantization.fx._decomposed  # noqa: F401  registers torch.ops.quantized_decomposed
+    _QD = torch.ops.quantized_decomposed
+    # the overloads, and the packet itself (what a symbolically traced `qd.dequantize_per_channel(...)` calls)
+    _all = lambda p: tuple(getattr(p, o) for o in p.overloads()) + (p,)
+    _DQ_PER_TENSOR = _all(_QD.dequantize_per_tensor)
+    _DQ_PER_CHANNEL = _all(_QD.dequantize_per_channel)
+    _Q_PER_TENSOR = _all(_QD.quantize_per_tensor)
+except Exception:                                 # pragma: no cover - torch without quantized_decomposed
+    _DQ_PER_TENSOR = _DQ_PER_CHANNEL = _Q_PER_TENSOR = ()
+
+
+def _attr_value(gm: fx.GraphModule, v: Node):
+    obj = gm
+    for part in v.target.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+def _const_or_dequantized(gm: fx.GraphModule, v, name: str, what: str, out_axis: int):
+    """(tensor, quant) for a weight / bias argument.
+
+    A get_attr gives its tensor and quant None. A `dequantize(get_attr int tensor, ...)` --
+    what convert_pt2e leaves -- gives the integer tensor and a dict describing the
+    dequantize: its node, whether it is per channel, and its constant qparams. A per-channel
+    dequantize must run along the output-channel axis (`out_axis`), since that is the axis
+    the sub-pixel conv multiplies by the number of phases.
+    """
+    if v is None or not isinstance(v, Node):
+        return v, None
+    if v.op == "get_attr":
+        return _attr_value(gm, v), None
+    if v.op == "call_function" and v.target in _DQ_PER_TENSOR + _DQ_PER_CHANNEL and \
+            isinstance(v.args[0], Node) and v.args[0].op == "get_attr":
+        t = _attr_value(gm, v.args[0])
+        if t.is_floating_point():
+            raise LookupError(f"the {what}'s dequantize reads a float tensor")
+        per_channel = v.target in _DQ_PER_CHANNEL
+        if per_channel:
+            if v.args[3] % t.dim() != out_axis:
+                raise LookupError(f"per-channel {what} quantization along axis {v.args[3]}, not the output channels")
+            for a in v.args[1:3]:
+                if isinstance(a, Node) and a.op != "get_attr":
+                    raise LookupError(f"the {what}'s qparams are computed")
+            scales = _attr_value(gm, v.args[1])
+            zps = _attr_value(gm, v.args[2]) if isinstance(v.args[2], Node) else v.args[2]
+            return t, dict(node=v, per_channel=True, scales=scales, zps=zps)
+        zp = v.args[2]
+        zp = _attr_value(gm, zp) if isinstance(zp, Node) and zp.op == "get_attr" else zp
+        if isinstance(zp, Node):
+            raise LookupError(f"the {what}'s zero point is computed")
+        return t, dict(node=v, per_channel=False, zps=zp)
+    raise LookupError(f"the {what} is computed, not a constant")
 
 
 def _attr(gm: fx.GraphModule, new: dict, name: str, value: torch.Tensor) -> str:
@@ -121,7 +180,8 @@ def _attr(gm: fx.GraphModule, new: dict, name: str, value: torch.Tensor) -> str:
     while hasattr(gm, name) or name in new:
         i += 1
         name = f"{base}_{i}"
-    new[name] = nn.Parameter(value.detach().clone(), requires_grad=value.requires_grad)
+    value = value.detach().clone()
+    new[name] = nn.Parameter(value, requires_grad=value.requires_grad) if value.is_floating_point() else value
     return name
 
 
@@ -167,19 +227,89 @@ def _warn_cost(name: str, ks, s, d, Q) -> None:
         SubpixelCostWarning, stacklevel=4)
 
 
-def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict) -> Node:
+def _per_phase(t, g: int, P: int, Cg: int):
+    """A per-output-channel tensor of the transposed conv (Cg or g*Cg entries) for the g*P*Cg sub-pixel channels."""
+    t = torch.as_tensor(t).reshape(-1)
+    if t.numel() == Cg:                           # shared by the groups
+        return t.repeat(g * P)
+    return t.view(g, 1, Cg).expand(g, P, Cg).reshape(-1).clone()
+
+
+def _dequantized(gm, new, g: fx.Graph, env: dict, q: dict, data: torch.Tensor, tag: str, grow) -> Node:
+    """Re-emit a dequantize on a rearranged integer tensor; per-channel qparams follow the channels (`grow`)."""
+    dq = q["node"]
+    args = list(dq.args)
+    args[0] = g.get_attr(_attr(gm, new, f"{tag}_int", data))
+    if q["per_channel"]:
+        args[1] = g.get_attr(_attr(gm, new, f"{tag}_scales", grow(q["scales"])))
+        if isinstance(q["zps"], torch.Tensor):
+            args[2] = g.get_attr(_attr(gm, new, f"{tag}_zero_points", grow(q["zps"])))
+        args[3] = 0                               # the sub-pixel weight's output channels are dim 0
+    old = lambda v: v if v.graph is g else env[v]  # map only the original graph's nodes
+    args = [fx.node.map_arg(x, old) for x in args]
+    new_dq = g.create_node("call_function", dq.target, tuple(args), fx.node.map_arg(dict(dq.kwargs), old))
+    new_dq.meta = dict(dq.meta)
+    return new_dq
+
+
+# elementwise single-input ops that commute with the interleave and the crops (they only move frames)
+_ELEMENTWISE = {torch.relu, F.relu, F.relu6, F.hardtanh, torch.clamp, torch.ops.aten.relu.default,
+                torch.ops.aten.relu6.default if hasattr(torch.ops.aten, "relu6") else torch.relu,
+                torch.ops.aten.hardtanh.default, torch.ops.aten.clamp.default}
+
+
+def _sinkable_chain(n: Node, env: dict) -> list:
+    """The ops after `n` that can run before the interleave: single-user elementwise ops, up to and
+    including a per-tensor quantize. Moving them keeps `dequantize -> conv [-> relu] -> quantize`
+    adjacent, which is the pattern a backend fuses, and lets the frames be moved as int8."""
+    chain, cur = [], n
+    while len(cur.users) == 1:
+        u = next(iter(cur.users))
+        is_q = u.op == "call_function" and u.target in _Q_PER_TENSOR
+        is_elem = (u.op == "call_function" and u.target in _ELEMENTWISE) or \
+                  (u.op == "call_method" and u.target in ("relu", "clamp"))
+        if not (is_q or is_elem) or u.args[0] is not cur:
+            break
+        if any(isinstance(a, Node) and a is not cur and a not in env for a in u.all_input_nodes):
+            break                                 # an input defined later: stop here
+        chain.append(u)
+        cur = u
+        if is_q:
+            break
+    return chain
+
+
+def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict, env: dict) -> tuple:
+    """Emit the sub-pixel form of transposed conv `n`. Returns (value, the original nodes it replaces)."""
     nd = a["nd"]
     s, d = _tup(a["stride"], nd), _tup(a["dilation"], nd)
     p, op = _tup(a["padding"], nd), _tup(a["output_padding"], nd)
     ks = a["weight"].shape[2:]
     groups = a["groups"]
     Cg = a["weight"].shape[1]
-    W, bias, Q = subpixel_weights(a["weight"], a["bias"], s, d, groups)
+    P = math.prod(s)
+    wq, bq = a["wq"], a["bq"]
+    fill = None if wq is None else wq["zps"]
+    W, bias, Q = subpixel_weights(a["weight"], a["bias"], s, d, groups, fill=fill)
     _warn_cost(f"transposed conv '{a['prefix']}'", ks, s, d, Q)
     R = [math.ceil((d[i] * (ks[i] - 1) + 1 + op[i]) / s[i]) - 1 for i in range(nd)]
-    w_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_weight", W))
-    b_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_bias", bias)) if bias is not None else None
+    grow = lambda t: _per_phase(t, groups, P, Cg)
+    if wq is None:
+        w_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_weight", W))
+    else:                                         # convert_pt2e graph: the same integers, rearranged
+        w_node = _dequantized(gm, new, g, env, wq, W, f"{a['prefix']}_subpixel_weight", grow)
+    if bias is None:
+        b_node = None
+    elif bq is None:
+        b_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_bias", bias))
+    else:
+        b_node = _dequantized(gm, new, g, env, bq, bias, f"{a['prefix']}_subpixel_bias", grow)
     y = g.call_function(_CONV[nd], (a["x"], w_node, b_node, 1, tuple(R), 1, groups))
+    chain = _sinkable_chain(n, env)
+    prev = n
+    for u in chain:                               # relu / quantize before the interleave
+        y = g.node_copy(u, lambda v, y=y, prev=prev: y if v is prev else env[v])
+        prev = u
     # interleave: (B, g, s..., Cg, T...) -> (B, g, Cg, T1, s1, T2, s2 ...) -> (B, Cout, T1*s1, ...)
     # One axis at a time, last first: the channels are [g][r_1]..[r_nd][Cg], so interleaving
     # axis a is view (B, g*prod(s[:a]), s[a], Cg, *spatial) -> move the phase behind spatial
@@ -203,15 +333,22 @@ def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict) -> Node:
             y = g.call_function(operator.getitem, (y, lead + (slice(head, None),)))
         if tail:
             y = g.call_function(operator.getitem, (y, lead + (slice(None, -tail),)))
-    return y
+    return y, [n] + chain
 
 
 def subpixel_convtranspose(model) -> fx.GraphModule:
     """A copy of `model` with every transposed conv in its sub-pixel form (see the module docstring).
 
     `model` is an nn.Module (symbolically traced) or an fx.GraphModule, including a
-    torch.export `ep.module()` graph. Rewrite before `prepare_pt2e`, so the quantizer sees
-    plain convs -- or use `export_for_streaming(..., subpixel_convtranspose=True)`.
+    torch.export `ep.module()` graph. Two moments to apply it:
+
+    * before `prepare_pt2e` (`export_for_streaming(..., subpixel_convtranspose=True)`): the
+      quantizer sees plain convs and picks their granularity -- per-channel weights then get
+      one scale per (phase, channel);
+    * after `convert_pt2e`: a weight that is `dequantize(int tensor)` keeps its integers
+      (rearranged, the unused taps at the zero point) and its scales (repeated per phase),
+      so the model does the same integer arithmetic as the quantized transposed conv. The
+      relu / quantize after it move in front of the interleave, which then moves int8 frames.
     """
     gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     g = fx.Graph()
@@ -219,12 +356,17 @@ def subpixel_convtranspose(model) -> fx.GraphModule:
     new: dict = {}                               # the sub-pixel weights / biases, by attribute name
     count = 0
     for n in gm.graph.nodes:
+        if n in env:                             # an op moved in front of an interleave (_sinkable_chain)
+            continue
         a = _conv_transpose_args(gm, n)
         if a is None:
             env[n] = g.node_copy(n, env.__getitem__)
             continue
         a["x"] = env[a["x"]]
-        env[n] = _emit(gm, new, g, n, a)
+        y, replaced = _emit(gm, new, g, n, a, env)
+        for r in replaced[:-1]:
+            env[r] = None                        # only read by the next op of the chain, which is replaced too
+        env[replaced[-1]] = y
         count += 1
     if count == 0:
         return gm
