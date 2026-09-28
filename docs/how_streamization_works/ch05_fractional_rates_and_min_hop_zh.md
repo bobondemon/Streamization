@@ -7,6 +7,7 @@
 * 把第 3 章的正向規則延伸到 Distill 文章之外的層：transposed convolution（轉置卷積）、nearest upsampling（最近鄰上採樣）、時間軸的 crop（裁切），以及 RNN。
 * 理解為什麼 $S$ 是 `Fraction`（分數）、$\mathrm{rate} = 1/S$ 的意義，以及為什麼 **最小 hop** 是所有 $S$ 分子的 $\operatorname{lcm}$。
 * 大致知道 transposed conv 串流時要多記住的三件事（`tail` / `drop` / `hold`，常數 $\tau, D, h$），細節留給第 11、13 章。
+* 認識 transposed conv 的兩種算法 — overlap-add 與 sub-pixel — 以及為什麼前者串流時要帶部分和、後者只要帶輸入幀。
 * 知道分數路徑唯一的注意事項：$[a, b]$ 界限是 superset（超集合）。
 
 先備知識：[第 3 章](ch03_receptive_field_single_path_zh.md)（$S, a, b$ 與正向規則）。不需要第 4 章。
@@ -58,6 +59,45 @@ $$S' = \frac{S}{s}, \qquad a' = a + \frac{p - k_{\mathrm{eff}} + 1}{s} \cdot S, 
 $$\tau = \max(k_{\mathrm{eff}} - s,\ 0), \qquad D = p + \max(0,\ s - k_{\mathrm{eff}}), \qquad h = \max(0,\ D - \tau - \mathrm{op})$$
 
 三個 state 的大小怎麼模擬出來在第 11 章 §1.4，產生它們的 graph 程式碼在第 13 章 §1.3；本章接下來只用到上面的 $S, a, b$ 規則。
+
+#### 兩種算法：overlap-add 與 sub-pixel
+
+同一個輸出可以用兩種方式算。兩者數值完全相同，差別在於串流時每次呼叫之間要帶著什麼。取 $k = 4,\ s = 2$（無 dilation、無 padding），把上圖 overlap-add 的前幾個輸出寫開：
+
+```
+y0 = x0·w0
+y1 = x0·w1
+y2 = x0·w2 + x1·w0
+y3 = x0·w3 + x1·w1
+y4 =         x1·w2 + x2·w0
+y5 =         x1·w3 + x2·w1
+```
+
+**Overlap-add** 是一列一列、以*輸入*幀為單位讀這張表：$x_0$ 乘上 kernel 落在 $y_0 \dots y_3$，$x_1$ 乘上 kernel 落在 $y_2 \dots y_5$，被兩個輸入幀都碰到的位置就相加。這就是上圖，也是前面那些串流 state 的由來。一個 chunk 結束時，最後 $\tau$ 個位置只拿到部分的和（這裡 $y_4, y_5$ 還在等 $x_2$），所以 state 是輸出的 **部分和** 組成的 tail。這些是還沒算完的輸出端數值；在量化模型裡它們還不能量化，因為部分和不是一個輸出值。
+
+**Sub-pixel**（多相分解，polyphase decomposition，多速率訊號處理的經典手法）則是以*輸出*幀為單位讀同一張表，並注意到偶數輸出只用到 $w_0, w_2$，奇數輸出只用到 $w_1, w_3$：
+
+$$y_{2t} = x_t\, w_0 + x_{t-1}\, w_2, \qquad y_{2t+1} = x_t\, w_1 + x_{t-1}\, w_3$$
+
+每一行都是對*輸入*做一個 2-tap kernel 的一般 stride-1 卷積。換個角度看原因：transposed conv 等於在輸入幀之間插入 $s - 1$ 個零（$x_0, 0, x_1, 0, x_2, \dots$）再做 stride-1 卷積。插入的零永遠對到同一組 tap，所以每個輸出相位只會用到 kernel 的其中一組。做法是：
+
+1. **拆 kernel**：拆成 $s$ 個子 kernel，tap $m$ 分到相位 $r = m \bmod s$、輸入偏移 $\lfloor m/s \rfloor$（有 dilation $d$ 時：相位 $(m d) \bmod s$、偏移 $\lfloor m d / s \rfloor$）。
+2. **一個一般的 conv** 一次算出所有相位：輸出 channel 變成 $s \cdot C_{\mathrm{out}}$，每個相位一組。（深度學習的 conv layer 算的是 cross-correlation，所以子 kernel 放進 weight 時是反轉的，例如 $[w_2, w_0]$，運算是一樣的。）
+3. **交錯（interleave）**：沿時間交錯各相位，相位 $r$ 的第 $t$ 幀放到輸出位置 $t \cdot s + r$（2D 時每個空間軸各做一次，共 $s_1 s_2$ 個相位，即 "pixel shuffle"）。
+4. **裁切**：兩端照 offline transposed conv 的方式裁掉（開頭 $p$ 幀，結尾扣掉 output padding 之外多出來的部分）。
+
+串流時 sub-pixel 改變的是 state。$x_t$ 一到，輸出 $y_{2t}, y_{2t+1}$ 就算完了，不會有算到一半的和。要記住的只有最後 $Q = \lfloor d(k-1)/s \rfloor$ 個**輸入**幀，也就是一般 conv 的 FIFO（第 6 章）。交錯本身沒有 state，它和 nearest upsampling（§1.3）一樣只是改變 rate，輸出幀 $o$ 來自相位的第 $\lfloor o/s \rfloor$ 幀。裁切就是 §1.4 的頭尾裁切。既然是同一個函數，$S$、$a$、$b$、lookahead 與最小 hop 都完全相同。
+
+| | overlap-add | sub-pixel |
+|---|---|---|
+| 呼叫之間的 state | $\tau$ 個輸出位置的**部分和** | $Q$ 個**輸入**幀，原樣保存 |
+| 輸出幀何時算完 | 等後面的 chunk 把它的和補齊 | 對應的輸入幀一到就算完（lookahead 相同） |
+| 量化模型中 | 部分和在呼叫之間只能是 float，沒有量化 kernel 能算「conv + 上一次的部分和」 | 一個一般的量化 conv，state 是整數 |
+| 每個輸入幀的乘加數 | $k$ | $s \cdot (Q + 1)$ |
+
+最後一列是 sub-pixel 唯一的代價。一個 conv 的所有相位只能共用一個 kernel 長度，所以各相位分到的 tap 數**不一樣**時，較短的要補零 tap。$k = 3,\ s = 2$ 時相位 0 分到 $\{w_0, w_2\}$，相位 1 只有 $\{w_1\}$，於是乘加數是 4 而不是 3。$d$ 與 $s$ 有公因數時，某些相位一個 tap 都沒有，它們的輸出只有 bias。兩者相等的條件恰好是每個相位分到一樣多的 tap：$k$ 是 $s$ 的倍數，且 $d$ 與 $s$ 互質。這也是避免 transposed conv 棋盤狀假影（checkerboard artifacts）的常見建議。
+
+常見說法是 sub-pixel「省掉了乘以插入零的運算」。這只有對照真的插零的天真實作才成立，實際的 transposed conv kernel 不會那樣做。對串流而言，真正重要的差別是 state：一個是輸出的部分和，一個是輸入的幀。這個差別決定了量化模型的 transposed conv 能不能留在整數 kernel 裡。Streamization 對 float 的 transposed conv 用 overlap-add 串流，對量化的則預設用 sub-pixel 形式（`docs/pt2e.md`）。本章其餘內容兩種都適用。
 
 ### 1.3 Nearest upsampling
 

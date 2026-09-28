@@ -40,6 +40,8 @@ RNN 是這四個 emitter 裡**唯一沒有 recipe 的**（第 9 章 §2.11）。
 
 ### 1.3 `emit_convt`：帶 tail、drop、hold 的 overlap-add
 
+本節建構的是 overlap-add 形式；另一種 sub-pixel 算法見第 5 章 §1.2（「兩種算法」）。量化的 transposed conv 預設以 sub-pixel 形式串流，它不需要專屬的 emitter — 就是一個一般 conv、一次交錯（UPSAMPLE，§1.4）與兩個裁切（§1.5）。
+
 `emit_convt`（`builder.py:344-397`）就是第 11 章 §1.4 的圖畫成 graph。令 `n = nfr`，`tau, D, h` 來自 `_convt_consts`：
 
 ```

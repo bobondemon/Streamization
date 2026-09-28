@@ -43,6 +43,8 @@ With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_i
 
 ### 1.3 `emit_convt`: overlap-add with tail, drop and hold
 
+This section builds the overlap-add form; ch05 §1.2 ("Two ways to compute it") explains the sub-pixel alternative, which quantized transposed convs are streamed in by default and which needs no emitter of its own — it is an ordinary conv, an interleave (an UPSAMPLE, §1.4) and two crops (§1.5).
+
 `emit_convt` (`builder.py:344-397`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
 
 ```
