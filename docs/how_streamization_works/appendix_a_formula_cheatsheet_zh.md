@@ -139,8 +139,8 @@ window 鏈的封閉式（`tests/test_analysis.py:33-46`；[ch06 §1.2](ch06_exac
 
 | 檢查 | 值 | 程式碼 | 章節 |
 |---|---|---|---|
-| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:129-158` `verify_equivalence`（`:107`）、`README.md:230` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
-| 長度 | 完全相等：shape 不符是 `AssertionError`，不是數值誤差 | `runner.py:154` | [ch14 §1.3](ch14_runner_and_report_zh.md) |
+| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:148-177` `verify_equivalence`（`:107`）、`README.md:230` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
+| 長度 | 完全相等：shape 不符是 `AssertionError`，不是數值誤差 | `runner.py:173` | [ch14 §1.3](ch14_runner_and_report_zh.md) |
 | 測試用的 hop 集合 | $1, H, 2H, H + 1, \lfloor L/3 \rfloor, L$，加上長度 $0, \dots, 3H + 2$ 的隨機切塊 | `tests/conftest.py:12-47` | [ch15 §1.3](ch15_model_zoo_and_tests_zh.md) |
 | receptive-field 界限 | 整數 stride 路徑上是緊的；跨分數幀率時是 superset（`d ⊆ expected`） | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
 | 參考 backbone | 8 / 8 個模型的 `rf / S / −a` 與 `google-research/receptive_field` 相同 | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones_zh.md) |

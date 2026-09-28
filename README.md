@@ -232,7 +232,9 @@ On a real model -- `examples/gtcrn_pt2e.py`: GTCRN with its VoiceBank-DEMAND che
 
 "mixed" keeps the linear-spectrum input / output stages and the first encoder layers float: all-int8 cannot hold a
 spectrum's dynamic range. Every stream scores as its offline model; per waveform the q/dq graph's float convs
-round a quantize differently now and then (docs/pt2e.md, "A real model").
+round a quantize differently now and then (docs/pt2e.md, "A real model"). On XNNPACK, with the warm-up call lowered
+too (`static_warmup=True`), the stream equals the offline model on XNNPACK bit for bit: 640 / 640 frames for both
+int8 and mixed (`examples/gtcrn_xnnpack.py`).
 
 ### Steady-state graph and lowering to an integer backend
 
@@ -244,6 +246,9 @@ steady = result.export_steady(hop=4)             # lengths folded to constants, 
 ep = steady.export()                             # a static ExportedProgram: hand it to any PT2E backend
 lowered = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])     # ExecuTorch + XNNPACK
 runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush eager, then steady calls on device
+
+steady = result.export_steady(hop=4, static_warmup=True)  # + one static graph per warm-up call (steady.warmup)
+runner = SteadyRunner(result, steady, program=on_device, warmup_programs=warmup_on_device)   # every call on device
 ```
 
 * The steady graph runs the same ops on the same values as `forward_gm`, so the stream is bit-identical; states that
@@ -253,7 +258,10 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
 * Lowered with ExecuTorch + XNNPACK (`executorch` extra, `tests/test_lowering.py`), every conv runs in an integer
   delegate and the stream equals the offline model lowered to the same backend, bit for bit, from one receptive
   field after warm-up on (the warm-up calls run on the q/dq graph, whose rounding can differ from the backend's by a
-  step, and the FIFOs carry those frames that long). `examples/pt2e_xnnpack.py` runs the chain on a TCN and on an encoder-decoder.
+  step, and the FIFOs carry those frames that long -- an RNN, indefinitely). With `static_warmup=True` the warm-up
+  calls are static graphs too and run on the backend: then the stream equals the lowered offline model from its
+  first frame (TCN, residual, CRNN with a GRU, sub-pixel encoder-decoder). `examples/pt2e_xnnpack.py` runs the chain
+  on a TCN and on an encoder-decoder.
 * Transposed convs: streamed as they are, a transposed conv is a bias-free conv plus a float overlap-add into its tail,
   which no quantized kernel computes. Its **sub-pixel** form is the same function without the overlap-add -- a conv with
   `s·Cout` channels, an interleave of the `s` phases along time, and constant crops (`streamization/rewrite.py`) -- so
@@ -271,7 +279,7 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
   * In the example's encoder-decoder, 2 / 4 convs fuse as is and 4 / 4 either way. Cost: `s·(⌊d(k-1)/s⌋+1)` taps per
     input frame instead of `k` -- equal when `k` is a multiple of `s` (and `d` coprime to it); otherwise a
     `SubpixelCostWarning` says how much more and why.
-* Limits: fixed hop and batch; warm-up and flush stay eager.
+* Limits: fixed hop and batch; the flush stays eager (the warm-up too, unless `static_warmup=True`).
 
 ## Streamizing your own backbone
 
@@ -339,6 +347,8 @@ offline model; see `examples/crnn.py` for an end-to-end walk-through.
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # needs the optional packages from Setup and network for the weights / clip
 .venv/bin/python examples/gtcrn_dns3.py     # network for the GTCRN code / checkpoint and the clip
+.venv/bin/python examples/gtcrn_pt2e.py     # PTQ / QAT on VoiceBank-DEMAND, offline vs streamed (about an hour)
+.venv/bin/python examples/gtcrn_xnnpack.py  # the same int8 models on XNNPACK, stream vs offline bit for bit (~55 min)
 .venv/bin/python examples/rf_backbones.py
 ```
 
@@ -394,9 +404,9 @@ ported yet.
 
 ## Roadmap / TODO
 
-* ~~**Static-shape steady-state graph**~~ (done: `export_steady`, see above). Still open around it: static warm-up
-  graphs (one per warm-up call), so the warm-up can run on the device too and the stream matches the lowered offline
-  model from the first frame.
+* ~~**Static-shape steady-state graph**~~ (done: `export_steady`, see above), ~~with static warm-up graphs~~ (done:
+  `static_warmup=True`, the stream matches the lowered offline model from the first frame). Still open: a static
+  flush graph.
 * Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
 * Block-wise / causal attention with a KV cache (currently rejected).
 * Conv / pool over frames folded into the batch dim (a per-frame CNN over frequency): frame-wise like the folded

@@ -162,7 +162,7 @@ result = streamize(quantized, x)                          # q/dq op 是 pointwis
 | PTQ mixed，offline / 串流 | 2.439 / 2.440 | 0.9256 | 18.11 |
 | QAT mixed，offline = 串流 | 2.759 | 0.9324 | 18.48 |
 
-「mixed」把線性頻譜的輸入 / 輸出階段與 encoder 前幾層留在 float：全 int8 裝不下頻譜的動態範圍。每個串流模型的分數都與它的 offline 模型相同；逐波形看，q/dq 圖裡以 float 計算的 conv 偶爾會讓某個 quantize 捨入到不同的值（docs/pt2e.md，"A real model"）。
+「mixed」把線性頻譜的輸入 / 輸出階段與 encoder 前幾層留在 float：全 int8 裝不下頻譜的動態範圍。每個串流模型的分數都與它的 offline 模型相同；逐波形看，q/dq 圖裡以 float 計算的 conv 偶爾會讓某個 quantize 捨入到不同的值（docs/pt2e.md，"A real model"）。在 XNNPACK 上，把暖機呼叫也 lower（`static_warmup=True`）後，串流結果與 XNNPACK 上的 offline 模型逐 bit 相同：int8 與 mixed 都是 640 / 640 幀（`examples/gtcrn_xnnpack.py`）。
 
 ### Steady-state graph 與 lower 到整數 backend
 
@@ -173,16 +173,19 @@ steady = result.export_steady(hop=4)             # 長度摺成常數，移除 n
 ep = steady.export()                             # 靜態的 ExportedProgram：交給任何 PT2E backend
 lowered = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])     # ExecuTorch + XNNPACK
 runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走 eager，之後 steady 呼叫在裝置上
+
+steady = result.export_steady(hop=4, static_warmup=True)  # 另外每個暖機呼叫一個靜態 graph（steady.warmup）
+runner = SteadyRunner(result, steady, program=on_device, warmup_programs=warmup_on_device)   # 每次呼叫都在裝置上
 ```
 
 * steady graph 以相同的值跑相同的 op，所以串流結果逐 bit 相同；steady 時為空的 state 會移出它的 signature（`steady.state_names`）。
 * 對量化 graph 而言，關鍵是移除 no-op：每個 conv 後的 `narrow` 與前面補 0 的 `pad`，原本把 backend 會融合的 `dequantize -> conv -> quantize` pattern 全部遮住；steady graph 裡的數量與 offline graph 相同。
-* 以 ExecuTorch + XNNPACK lower（`executorch` extra，`tests/test_lowering.py`）時，每個 conv 都在整數 delegate 裡執行；從暖機之後一個 receptive field 起，串流結果與 lower 到同一 backend 的 offline 模型逐 bit 相同（暖機呼叫跑的是 q/dq graph，捨入可能和 backend 差一個量化步階，FIFO 會把那些幀保留這麼久）。`examples/pt2e_xnnpack.py` 在一個 TCN 與一個 encoder-decoder 上跑完整流程。
+* 以 ExecuTorch + XNNPACK lower（`executorch` extra，`tests/test_lowering.py`）時，每個 conv 都在整數 delegate 裡執行；從暖機之後一個 receptive field 起，串流結果與 lower 到同一 backend 的 offline 模型逐 bit 相同（暖機呼叫跑的是 q/dq graph，捨入可能和 backend 差一個量化步階，FIFO 會把那些幀保留這麼久 — RNN 則是無限久）。使用 `static_warmup=True` 時，暖機呼叫也是靜態 graph、在 backend 上執行：串流結果從第一幀起就與 lower 後的 offline 模型相同（TCN、residual、含 GRU 的 CRNN、sub-pixel encoder-decoder）。`examples/pt2e_xnnpack.py` 在一個 TCN 與一個 encoder-decoder 上跑完整流程。
 * Transposed conv：原樣串流時，它是不含 bias 的 conv 加上 float 的 overlap-add（累加進 tail），沒有量化 kernel 能算這個。它的 **sub-pixel** 形式是同一個函數但沒有 overlap-add — 一個 `s·Cout` channel 的 conv、沿時間交錯 `s` 個相位、再做固定裁切（`streamization/rewrite.py`）— 所以 state 是 int8 的輸入 FIFO，backend 也能融合。完全等價（在 k / s / d / p / output_padding / groups 全網格、1d 與 2d 上 float64 誤差 1e-15），`min_hop`、lookahead 與輸出 rate 不變，含 pretrained Demucs dns48。
   * **預設：** 對 `convert_pt2e` 的 graph 呼叫 `streamize` 時，每個*已量化*的 transposed conv 都以 sub-pixel 形式串流：int8 weight 只重新排列、scale 依相位重複、後面的 `relu` / `quantize` 移到交錯之前 — 整數運算相同，所以串流結果等於你做出的量化模型，在 XNNPACK 上也與該模型 lower 後逐 bit 相同。float 的 transposed conv 維持原樣。`streamize(..., subpixel_convtranspose=False)` 可關閉，`True` 則連 float 的也改寫。
   * 另一種做法是 `export_for_streaming(..., subpixel_convtranspose=True)`，在 `prepare_pt2e` **之前**改寫，quantizer 看到的是一般 conv 並自己決定粒度：per-tensor weight 得到同一個模型，per-channel 則每個（相位, channel）一個 scale — 一個略有不同、更細的模型。
   * 範例中的 encoder-decoder：原樣時 4 個 conv 只有 2 個可融合，兩種改寫都是 4 / 4。代價：每個輸入幀 `s·(⌊d(k-1)/s⌋+1)` 個 tap（原本 `k`）— `k` 為 `s` 的倍數（且 `d` 與 `s` 互質）時相同，否則會發出 `SubpixelCostWarning` 說明多多少與原因。
-* 限制：hop 與 batch 固定；暖機與 flush 仍走 eager。
+* 限制：hop 與 batch 固定；flush 仍走 eager（暖機也是，除非 `static_warmup=True`）。
 
 ## 串流化你自己的 backbone
 
@@ -226,6 +229,8 @@ runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # 需要安裝章節的選用套件，以及下載權重 / 音檔的網路
 .venv/bin/python examples/gtcrn_dns3.py     # 需要下載 GTCRN 程式碼 / checkpoint 與音檔的網路
+.venv/bin/python examples/gtcrn_pt2e.py     # 在 VoiceBank-DEMAND 上做 PTQ / QAT，比較 offline 與串流（約一小時）
+.venv/bin/python examples/gtcrn_xnnpack.py  # 同樣的 int8 模型在 XNNPACK 上，串流與 offline 逐 bit 比較（約 55 分鐘）
 .venv/bin/python examples/rf_backbones.py
 ```
 
@@ -266,7 +271,7 @@ runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走
 
 ## Roadmap / TODO
 
-* ~~**靜態 shape 的 steady-state graph**~~（已完成：`export_steady`，見上）。相關的待辦：靜態的暖機 graph（每個暖機呼叫一個），讓暖機也能在裝置上跑，串流結果從第一幀起就與 lower 後的 offline 模型相同。
+* ~~**靜態 shape 的 steady-state graph**~~（已完成：`export_steady`，見上），~~以及靜態的暖機 graph~~（已完成：`static_warmup=True`，串流結果從第一幀起就與 lower 後的 offline 模型相同）。待辦：靜態的 flush graph。
 * linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
 * 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
 * 對摺進 batch 維的幀做 conv / pool（沿頻率的逐幀 CNN）：和摺疊的 RNN 一樣是逐幀的，但目前會被拒絕，因為 window handler 只在空間軸上找時間。

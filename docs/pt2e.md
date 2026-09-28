@@ -203,6 +203,11 @@ program = Runtime.get().load_program(lowered.to_executorch().buffer)
 method = program.load_method("forward")                 # keep `program` alive as long as `method`
 runner = SteadyRunner(result, steady, program=lambda *a: tuple(method.execute(list(a))))
 y = runner.run(x)                                       # W eager calls, then XNNPACK, then an eager flush
+
+# every call on XNNPACK: one more static graph (and lowered program) per warm-up call
+steady = result.export_steady(hop=4, static_warmup=True)
+warm = [lower(w.export()) for w in steady.warmup]      # `lower`: the three lines above, as a function
+runner = SteadyRunner(result, steady, program=lower(steady.export()), warmup_programs=warm)
 ```
 
 What was measured (`tests/test_steady.py`, `tests/test_lowering.py`, `examples/pt2e_xnnpack.py`):
@@ -212,13 +217,18 @@ What was measured (`tests/test_steady.py`, `tests/test_lowering.py`, `examples/p
 | steady graph vs `forward_gm` (every non-error zoo model, float64) | steady calls bit-identical; across the flush 1e-16 (a state is a view where eager had a copy, so the flush kernel rounds differently) |
 | fusable quantized convs, backend-like quantizer | offline 4 / 4 / 14 / 17; `forward_gm` exported 0; steady graph 4 / 4 / 14 / 17 |
 | XNNPACK | every conv inside a delegate; the state's int8 `cat` / `slice_copy` run outside, one partition per conv |
-| XNNPACK stream vs the offline model on XNNPACK | bit-identical from one receptive field after warm-up |
+| XNNPACK stream vs the offline model on XNNPACK | bit-identical from one receptive field after warm-up; with `static_warmup=True`, from the first frame |
 | XNNPACK stream vs the q/dq reference | up to one output quantization step on ~1-5 % of values: the backend's integer rounding |
 
 The one-receptive-field caveat is the warm-up: its calls run eagerly on the q/dq graph, whose
 rounding can differ from XNNPACK's by a step, and the FIFOs carry those frames until they
-leave the receptive field. Static warm-up graphs (one per warm-up call) would close it; that
-is on the roadmap. Two zoo models do not lower even offline: `tasnet_like_separator`
+leave the receptive field -- an RNN carries them indefinitely. `export_steady(...,
+static_warmup=True)` closes it: each warm-up call is `forward_gm` frozen at the states before
+that call (`steady.WarmupGraph`), with the states empty at that call dropped from its inputs
+and every state kept among its outputs (a warm-up call fills them). `SteadyRunner(...,
+warmup_programs=...)` runs them, so every call of the stream is the backend's.
+`tests/test_lowering.py` checks the result from the first frame (TCN, residual, a CRNN with
+a GRU, a sub-pixel encoder-decoder). Two zoo models do not lower even offline: `tasnet_like_separator`
 (XNNPACK: "Attempting to convert non-NHWC compatible node to NHWC") and `unet_convt` (the
 program fails to load, "error 0x1").
 
@@ -356,9 +366,26 @@ Two things the model needed that are not streamization's:
 * `XNNPACKQuantizer.set_module_name(name, None)` asserts, so the example leaves modules float by removing the
   annotations of every node whose `nn_module_stack` passes through them (`quantizer(..., float_modules)`).
 
-On XNNPACK: the steady-state stream graph (hop 1 frame) lowers with every conv inside a delegate (106
-delegates). The bit-exact comparison against the offline model lowered to XNNPACK was not completed: lowering
-the offline graph unrolls its GRUs over the whole utterance and had not finished after an hour.
+**On XNNPACK the stream is bit-exact** (`examples/gtcrn_xnnpack.py`). Both PTQ models are lowered twice:
+the stream (steady graph at hop 1 frame, plus its one static warm-up graph; 105-106 delegates) and the offline
+graph at T = 32 frames (336 delegates; every conv inside one in both). 20 test utterances, their first 32 frames:
+
+| model | warm-up | utterances equal in all 32 frames | frames identical | max \|stream - offline\| |
+|---|---|---|---|---|
+| PTQ int8 | eager (PyTorch, q/dq graph) | 3 / 20 | 293 / 640 | 0.58 |
+| PTQ int8 | static (XNNPACK) | **20 / 20** | **640 / 640** | **0** |
+| PTQ mixed | eager (PyTorch, q/dq graph) | 2 / 20 | 117 / 640 | 0.63 |
+| PTQ mixed | static (XNNPACK) | **20 / 20** | **640 / 640** | **0** |
+
+For scale, XNNPACK's integer rounding itself puts the offline model up to 1.43 (int8) / 0.70 (mixed) away from the
+q/dq graph (output peaks 5.6 / 11.8). With the default eager warm-up, the one call that runs on the q/dq graph
+writes states -- int8 FIFO frames, GRU hidden states -- that differ from XNNPACK's by such a step, and GTCRN's GRUs
+carry that forever: the "one receptive field" after which a conv model is exact never comes. With
+`static_warmup=True` every call is XNNPACK's and the stream is the lowered offline model exactly, float ops (GRUs,
+LayerNorm, the float layers of the mixed model) included.
+
+Lowering the offline graph is the slow part: it unrolls the GRUs over all T frames (about 175 s + 22 s per frame
+here), which is why the comparison uses 32 frames rather than whole utterances.
 
 ## Testing
 
@@ -387,7 +414,8 @@ the offline graph unrolls its GRUs over the whole utterance and had not finished
 * A graph with `streamization::` RNN ops lowers only after `rnn_ops_to_aten` (done by
   `SteadyGraph.export()`, by hand for an offline graph).
 * The q/dq reference graph computes convs in float, so a stream of it can round a quantize differently from
-  the offline graph now and then (GTCRN above); bit-exactness needs integer accumulation, i.e. a backend.
+  the offline graph now and then (GTCRN above); bit-exactness needs integer accumulation, i.e. a backend -- and,
+  for a model with an RNN, `static_warmup=True`.
 * Integer state needs the dequantize to feed the buffered op directly; it is not pushed through
   an unquantized `relu`, a layout op or a pad in between (README roadmap).
 * Windowed statistics -- an observer or dynamic scale over a bounded window of frames -- are

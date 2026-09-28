@@ -78,6 +78,33 @@ def test_lowered_stream_equals_lowered_offline(name, subpixel):
     assert torch.equal(y.narrow(t_out, first, n), y_off.narrow(t_out, first, n))
 
 
+@pytest.mark.parametrize("name, subpixel", [("conv_causal_tcn", False), ("residual_causal_and_noncausal", False),
+                                           ("crnn", False), ("convt_basic", True)],
+                         ids=lambda v: v if isinstance(v, str) else ("subpixel" if v else ""))
+def test_static_warmup_on_xnnpack_equals_lowered_offline_from_the_first_frame(name, subpixel):
+    """With the warm-up calls lowered too (export_steady(static_warmup=True)), every call of the stream is XNNPACK's:
+    the stream equals the offline model on XNNPACK from its first output frame -- no eager q/dq frames, which an
+    RNN would otherwise carry indefinitely."""
+    entry, q, x = quantized(name, subpixel=subpixel)
+    res = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim)
+    st = res.export_steady(4 * res.min_hop, static_warmup=True)
+    _, program = _lower(st.export())
+    warm = [_lower(w.export())[1] for w in st.warmup]
+
+    t = entry.time_dim
+    shape = list(x.shape)
+    shape[t] = (st.warmup_calls + 10) * st.hop
+    xx = torch.randn(shape, generator=torch.Generator().manual_seed(2))
+    _, offline = _lower(torch.export.export(rnn_ops_to_aten(copy.deepcopy(q)), (xx,)))
+    y_off = offline(xx)[0]
+
+    run = SteadyRunner(res, st, program=program, warmup_programs=warm)
+    t_out = res.output_time_dims
+    y = torch.cat([run.feed(c) for c in torch.split(xx, st.hop, dim=t)], dim=t_out)
+    n = y.shape[t_out]
+    assert n > 0 and torch.equal(y, y_off.narrow(t_out, 0, n))
+
+
 class _EncDec(torch.nn.Module):
     """conv down, two transposed convs up (one with k not a multiple of s), relu between."""
 

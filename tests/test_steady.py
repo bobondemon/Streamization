@@ -62,6 +62,23 @@ def test_steady_graph_matches_the_stream(entry):
         assert len(a) == len(b) and all(torch.allclose(u, v, rtol=1e-12, atol=1e-12) for u, v in zip(a, b))
 
 
+@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e.name)
+def test_static_warmup_graphs_match_the_stream(entry):
+    """static_warmup: every call -- warm-up included -- runs a static graph, bit for bit the eager stream."""
+    res, x = _streamized(entry)
+    t = res.time_dim
+    st = res.export_steady(res.min_hop, static_warmup=True)
+    assert len(st.warmup) == st.warmup_calls
+    xx = _long_input(x, t, (st.warmup_calls + 4) * st.hop)
+    ref = res.runner(batch_size=st.batch_size)
+    run = SteadyRunner(res, st, warmup_programs=[w.gm for w in st.warmup])
+    for k in range(xx.shape[t] // st.hop):
+        c = xx.narrow(t, k * st.hop, st.hop)
+        a, b = tree_flatten(ref.feed(c))[0], tree_flatten(run.feed(c))[0]
+        assert all(torch.equal(u, v) for u, v in zip(a, b)), k
+    assert all(torch.equal(u, v) for u, v in zip(ref.states, run.states))
+
+
 @pytest.mark.parametrize("name", ["conv_causal_tcn", "residual_causal_and_noncausal", "crnn", "convt_big_padding",
                                   "layout_crop_head_and_tail_chain", "multi_rate_fusion"])
 def test_steady_graph_is_static(name):
@@ -175,6 +192,6 @@ def test_steady_graph_restores_the_quantized_patterns(name):
     assert quantized_conv_patterns(steady) == len(convs) >= offline
     # the unspecialised forward graph, exported at the same steady inputs, hides every one of them
     from streamization.steady import warm_up
-    _, states, shape = warm_up(res, st.hop, st.batch_size)
-    raw = torch.export.export(res.forward_gm, (torch.zeros(shape), *states)).module()
+    W, snapshots, shape = warm_up(res, st.hop, st.batch_size)
+    raw = torch.export.export(res.forward_gm, (torch.zeros(shape), *snapshots[W])).module()
     assert quantized_conv_patterns(raw) == 0
