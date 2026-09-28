@@ -85,8 +85,8 @@ def fusable(gm) -> tuple:
 def encoder_decoder():
     """Transposed convs, three ways:
     as they are (float overlap-add, not fusable); rewritten to sub-pixel form before prepare_pt2e
-    (the quantizer picks per-phase scales); rewritten after convert_pt2e (the same int8 weights and
-    scales, so the same integer arithmetic as the original quantized model)."""
+    (the quantizer picks per-phase scales); rewritten after convert_pt2e -- what streamize does by
+    default -- with the same int8 weights and scales, the original quantized model's arithmetic."""
     from streamization.rewrite import subpixel_convtranspose
 
     torch.manual_seed(0)
@@ -102,9 +102,10 @@ def encoder_decoder():
         return convert_pt2e(prepared)
 
     original = quantize(export_for_streaming(model, x))
-    variants = {"as is": original,
-                "rewrite before prepare_pt2e": quantize(export_for_streaming(model, x, subpixel_convtranspose=True)),
-                "rewrite after convert_pt2e": subpixel_convtranspose(original)}
+    # (graph, streamize options): streamize rewrites the quantized transposed convs by default
+    variants = {"as is": (original, {"subpixel_convtranspose": False}),
+                "rewrite before prepare_pt2e": (quantize(export_for_streaming(model, x, subpixel_convtranspose=True)), {}),
+                "after convert (the default)": (original, {})}
 
     def lowered(gm, xx):
         prog = Runtime.get().load_program(to_edge_transform_and_lower(
@@ -116,13 +117,15 @@ def encoder_decoder():
     keep = [lowered(original, xx)]
     y_original = keep[0][1].execute([xx])[0]          # the original quantized model on XNNPACK, whole sequence
     print("\n== encoder-decoder with ConvTranspose1d (per-channel int8, XNNPACK)")
-    for name, q in variants.items():
-        result = streamize(q, x)
+    for name, (q, options) in variants.items():
+        result = streamize(q, x, **options)
         steady = result.export_steady(hop=4 * result.min_hop)
         ok, total = fusable(steady.export().module())
         roles = collections.Counter(f"{st.role}:{str(st.dtype).split('.')[-1]}" for st in result.state_specs)
         line = f"{name:28s}: {ok}/{total} convs fusable; states {dict(roles)}"
         if name != "as is":
+            if q is original:                         # what streamize streamed: the rewritten graph
+                q = subpixel_convtranspose(original, only_quantized=True)
             keep.append(lowered(q, xx))
             offline_same = torch.equal(keep[-1][1].execute([xx])[0], y_original)
             prog = Runtime.get().load_program(to_edge_transform_and_lower(

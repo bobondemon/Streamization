@@ -167,8 +167,12 @@ def test_steady_graph_restores_the_quantized_patterns(name):
     offline = quantized_conv_patterns(torch.export.export(q, (x,)).module())
     res = streamize(q, x, entry.time_dim, batch_dim=entry.batch_dim)
     st = res.export_steady(4 * res.min_hop)
+    steady = st.export().module()
     assert offline > 0
-    assert quantized_conv_patterns(st.export().module()) == offline
+    # every conv of the offline graph is fusable again -- and by default streamize also rewrote the
+    # quantized transposed convs to sub-pixel form, which the offline count leaves out, so all are
+    convs = [n for n in steady.graph.nodes if n.op == "call_function" and "conv" in str(n.target)]
+    assert quantized_conv_patterns(steady) == len(convs) >= offline
     # the unspecialised forward graph, exported at the same steady inputs, hides every one of them
     from streamization.steady import warm_up
     _, states, shape = warm_up(res, st.hop, st.batch_size)

@@ -233,10 +233,13 @@ Costs:
   of the tail; 64 -> 96 B for `convt_basic`, 383 -> 308 KB for dns48); in int8 it is a
   quarter of that.
 
-### Rewriting after `convert_pt2e`
+### Rewriting after `convert_pt2e` (the default)
 
-`subpixel_convtranspose(q)` on a converted graph recognises a weight that is
-`dequantize(int8 get_attr)` and keeps it quantized:
+`streamize(q, x)` does this by default for every quantized transposed conv of a converted
+graph (`subpixel_convtranspose=None`; `False` keeps the overlap-add, `True` rewrites float
+transposed convs too); `rewrite.subpixel_convtranspose(q, only_quantized=True)` is the same
+step on its own. It recognises a weight that is `dequantize(int8 get_attr)` and keeps it
+quantized:
 
 * the int8 values are only rearranged into the sub-pixel layout; the taps no phase uses hold
   the zero point (so they dequantize to 0, asymmetric weights included);
@@ -255,8 +258,9 @@ conv, and every activation qparam is untouched: the reference is the model you q
 | XNNPACK, per-tensor and per-channel (`tests/test_lowering.py`) | the rewritten model = the original `dq -> convT -> q` model, bit for bit, offline; the stream equals it after one receptive field |
 | `examples/pt2e_xnnpack.py`, per-channel | rewritten before `prepare_pt2e`: 4 / 4 fusable but a different model; after `convert_pt2e`: 4 / 4 fusable and identical to the original on XNNPACK |
 
-Which to use: before `prepare_pt2e` when you want the quantizer to see (and calibrate) plain
-convs; after `convert_pt2e` when a quantized model exists already and must not change. A
+Which to use: the default (after `convert_pt2e`) keeps the model you quantized; rewriting
+before `prepare_pt2e` lets the quantizer see and calibrate plain convs, at the price of a
+different model when weights are per channel. A
 dequantize of constants is folded by `torch.export` and by symbolic tracing, so this path
 needs the graph `convert_pt2e` returns, not a re-export of it.
 

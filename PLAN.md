@@ -194,6 +194,7 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 17. ✅ **[新增]** convert_pt2e 之後的 sub-pixel 改寫（2026-09-28）：`subpixel_convtranspose` 認得 `dequantize(int8 get_attr)` 的 weight / bias，
     重排 int 值（未使用的 tap 填 zero point）、per-channel scale / zp 依相位重複，並把後面的 relu / quantize 移到交錯之前；
     activation qparams 不變。per-tensor 與 per-channel 在 XNNPACK 上都與原本 `dq → convT → q` 模型逐 bit 相同（offline 與串流）。
+    `streamize` 預設對量化的 transposed conv 套用（`subpixel_convtranspose=None`；`False` 關閉、`True` 連 float 的也改寫）。
 
 ## 驗證方式
 

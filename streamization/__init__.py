@@ -15,7 +15,8 @@ from .temporal import Kind, NodeInfo, StateSpec, StreamizeResult, TemporalSpec
 
 
 def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = None, batch_dim: Optional[int] = 0,
-              length_step: Optional[int] = None, int_state: bool = True) -> StreamizeResult:
+              length_step: Optional[int] = None, int_state: bool = True,
+              subpixel_convtranspose: Optional[bool] = None) -> StreamizeResult:
     """Analyse `model` and build its streaming / flush GraphModules.
 
     `model` is an nn.Module (symbolically traced), an fx.GraphModule, or a torch.export
@@ -28,6 +29,12 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     `int_state`: in a quantized graph, a FIFO / delay line whose input is a `dequantize` holds the
     dequantize's integer input and decodes after the concat -- the same values bit for bit, a
     quarter of the bytes for int8, and the dequantize stays adjacent to the op it feeds.
+
+    `subpixel_convtranspose`: stream transposed convs in their sub-pixel form
+    (`streamization.rewrite`) instead of as an overlap-add into a float tail. The default
+    (None) does it for the *quantized* ones of a convert_pt2e graph -- same int8 weights, same
+    scales, the same integer arithmetic, but fusable by a backend and with an int8 state --
+    and leaves float ones as they are. True rewrites every transposed conv; False none.
     """
     from .analysis import analyze
     from .axis import classify_graph
@@ -39,6 +46,9 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
         model = exported_module(model)
     gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     gm = normalize_exported(gm)
+    if subpixel_convtranspose is not False:
+        from .rewrite import subpixel_convtranspose as subpixel
+        gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
     with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
         infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
         an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)

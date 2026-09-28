@@ -53,42 +53,46 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 進入點 | `streamization/__init__.py:17-58` `streamize` | 走完所有階段 |
+| 進入點 | `streamization/__init__.py:17-68` `streamize` | 走完所有階段 |
 | Kind | `streamization/temporal.py:14-24` `Kind` | 10 個值 |
 | 每個 node 的時間行為 | `temporal.py:27-51` `TemporalSpec` | 由 `registry.py` 的 handler 填入（第 9 章） |
 | `k_fwd` | `temporal.py:48-51` | `max(k_eff, s)`；`analysis.py:218` 與 `builder.py:40` 使用 |
 | 攜帶的 tensor | `temporal.py:54-104` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
 | 每個 node 的紀錄 | `temporal.py:107-149` `NodeInfo` | 在 `axis.py:308-310` 建立 |
 | 結果 | `temporal.py:152-181` `StreamizeResult` | `init_state`、`runner` |
-| 結果的額外屬性 | `__init__.py:56-58` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
+| 結果的額外屬性 | `__init__.py:62-65` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
 | 例外 | `streamization/errors.py:5-33` | 基底 + 3 個子類別，都帶 `(node, reason)` |
 
 ### 2.1 逐行讀 `streamize()`
 
-主體是每個階段一行，另加兩行給來自 `torch.export` 的 graph 做準備：
+主體是每個階段一行，另加幾行給來自 `torch.export` 與量化的 graph 做準備：
 
 ```python
-# streamization/__init__.py:38-45
+# streamization/__init__.py:45-55
 if isinstance(model, torch.export.ExportedProgram):
     model = exported_module(model)
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
 with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
     infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)
     an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)
     fwd, fls = build_graphs(gm, an)
 ```
 
-* 第 38-41 行，階段 0：`ExportedProgram` 先取出它的 module，`nn.Module` 先 trace（第 2 章），已經是 `GraphModule` 就直接用。接著 `normalize_exported` 移除 `torch.export` 在 op 周圍加上的東西 — 執行期的 shape guard、assert node、pytree 輸出 codegen — 其他 graph 則原樣回傳（`docs/pt2e.md`）。
-* 第 42 行：接下來三個階段會把模型跑好幾次（第 8 章的 shape probe）；`_buffers_preserved` 事後把每個 buffer 放回去，所以 graph 裡的量化 observer 不會被 probe 的輸入校正。
-* 第 43 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
-* 第 48 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。`int_state` 讓由 `dequantize` 餵入的 state 存整數幀（第 11 章）。
-* 第 49 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
+* 第 45-48 行，階段 0：`ExportedProgram` 先取出它的 module，`nn.Module` 先 trace（第 2 章），已經是 `GraphModule` 就直接用。接著 `normalize_exported` 移除 `torch.export` 在 op 周圍加上的東西 — 執行期的 shape guard、assert node、pytree 輸出 codegen — 其他 graph 則原樣回傳（`docs/pt2e.md`）。
+* 第 49-51 行：在量化（`convert_pt2e`）的 graph 裡，weight 是 dequantize 過的 int8 常數的 transposed conv，會被改寫成 sub-pixel 形式 — 一個 conv 加上交錯，整數運算相同但沒有 overlap-add（`streamization/rewrite.py`、`docs/pt2e.md`）。float 的 graph 不受影響。
+* 第 62 行：接下來三個階段會把模型跑好幾次（第 8 章的 shape probe）；`_buffers_preserved` 事後把每個 buffer 放回去，所以 graph 裡的量化 observer 不會被 probe 的輸入校正。
+* 第 63 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
+* 第 64 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。`int_state` 讓由 `dequantize` 餵入的 state 存整數幀（第 11 章）。
+* 第 65 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
 
 接著找出 graph 每個「輸出」的時間維。`out_node.args[0]` 可能是一個 tensor、一個 tuple 或更深的巢狀結構，所以用 `tree_map` 走訪它，把每個 `Node` 換成它的 `out_time_dim`，不是 node 的換成 `None`：
 
 ```python
-# streamization/__init__.py:50-53
+# streamization/__init__.py:56-59
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
@@ -100,14 +104,15 @@ CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, Non
 最後組裝結果。它分兩步：報表 `Report.from_analysis(an, res)` 會實際跑串流 graph 來量 working buffer（第 6、14 章），所以需要一個已經建好的結果物件 — 因此先用 `analysis=None` 建出 `res`，最後再補上報表：
 
 ```python
-# streamization/__init__.py:35-41
+# streamization/__init__.py:60-67
 res = StreamizeResult(forward_gm=fwd, flush_gm=fls, state_specs=an.state_specs, hop=an.hop, min_hop=an.min_hop,
                       analysis=None, example_batch=an.example_batch, time_dim=t)
 res.input_shape = tuple(x.shape)
 res.input_dtype = x.dtype
 res.batch_dim = infos[an.input_name].batch_dim
 res.output_time_dims = out_tds
-res.analysis = Report.from_analysis(an, res)
+with _buffers_preserved(gm):
+    res.analysis = Report.from_analysis(an, res)
 ```
 
 `input_shape`、`input_dtype`、`batch_dim` 是之後建立「空 chunk」與「測試用 chunk」時需要的：`StreamRunner.flush()` 沒拿到最後一個 chunk 時，用它們建一個長度 0 的輸入（`runner.py:12-19`）；`measure_working_buffer` 用它們建一個 hop 長度的隨機輸入（`report.py:44-46`）。
@@ -426,7 +431,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>參考解答</summary>
 
-`(1, None)`：`__init__.py:53` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:120-125`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
+`(1, None)`：`__init__.py:59` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:120-125`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
 </details>
 
 **E3.** 給一個帶常數初始 state 的模型：`self.g(x, self.h0)`，`h0 = nn.Parameter(torch.randn(1, 2, 4))`，然後呼叫 `result.init_state(5)`。state 的 shape 是什麼？哪個 `StateSpec` 欄位解釋了它？

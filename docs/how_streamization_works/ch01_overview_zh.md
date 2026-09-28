@@ -65,7 +65,7 @@ y_tail = runner.flush()         # 串流結尾：吐出剩下的幀
 
 ### 1.4 六階段 pipeline
 
-tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:27-41`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
+tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:45-68`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
 
 ```
 nn.Module
@@ -112,8 +112,8 @@ StreamizeResult（streamize() 回傳）
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
 | 進入點 | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
-| 呼叫各階段 | `__init__.py:35-38` | `classify_graph` → `analyze` → `build_graphs` |
-| 組裝結果 | `__init__.py:35-41` | `StreamizeResult(...)`，再 `Report.from_analysis` |
+| 呼叫各階段 | `__init__.py:53-55` | `classify_graph` → `analyze` → `build_graphs` |
+| 組裝結果 | `__init__.py:60-67` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:129-158` `verify_equivalence` | 所有測試都用它 |
@@ -121,11 +121,16 @@ StreamizeResult（streamize() 回傳）
 `streamize()` 的核心：
 
 ```python
-# streamization/__init__.py:35-38
+# streamization/__init__.py:47-55
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)   # 階段 1
-an = analyze(gm, infos, hop=hop, time_dim=time_dim)                           # 階段 2
-fwd, fls = build_graphs(gm, an)                                               # 階段 3
+gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)          # stage 1
+    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)             # stage 2
+    fwd, fls = build_graphs(gm, an)                                                      # stage 3
 ```
 
 runner 刻意寫得很簡單，因為產生的 graph 是「純函數」：

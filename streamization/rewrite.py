@@ -84,8 +84,23 @@ def subpixel_weights(weight: torch.Tensor, bias: Optional[torch.Tensor], stride,
     return W, b, Q
 
 
-def _conv_transpose_args(gm: fx.GraphModule, n: Node) -> Optional[dict]:
-    """The transposed conv's parameters, or None (with a warning) when it cannot be rewritten."""
+def _is_dequantized_constant(v) -> bool:
+    return isinstance(v, Node) and v.op == "call_function" and v.target in _DQ_PER_TENSOR + _DQ_PER_CHANNEL and \
+        isinstance(v.args[0], Node) and v.args[0].op == "get_attr"
+
+
+def _conv_transpose_args(gm: fx.GraphModule, n: Node, only_quantized: bool = False) -> Optional[dict]:
+    """The transposed conv's parameters, or None (with a warning) when it cannot be rewritten.
+
+    `only_quantized`: consider only a transposed conv whose weight is a dequantized integer
+    constant (a convert_pt2e graph), and skip every other one silently.
+    """
+    if only_quantized:
+        if n.op != "call_function" or n.target not in _FN_TARGETS:
+            return None
+        w = n.args[1] if len(n.args) > 1 else n.kwargs.get("weight")
+        if not _is_dequantized_constant(w):
+            return None
     if n.op == "call_module":
         m = gm.get_submodule(n.target)
         if not isinstance(m, (nn.ConvTranspose1d, nn.ConvTranspose2d)):
@@ -336,7 +351,7 @@ def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict, env: dic
     return y, [n] + chain
 
 
-def subpixel_convtranspose(model) -> fx.GraphModule:
+def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModule:
     """A copy of `model` with every transposed conv in its sub-pixel form (see the module docstring).
 
     `model` is an nn.Module (symbolically traced) or an fx.GraphModule, including a
@@ -349,6 +364,9 @@ def subpixel_convtranspose(model) -> fx.GraphModule:
       (rearranged, the unused taps at the zero point) and its scales (repeated per phase),
       so the model does the same integer arithmetic as the quantized transposed conv. The
       relu / quantize after it move in front of the interleave, which then moves int8 frames.
+
+    `only_quantized=True` rewrites only the transposed convs of the second kind and leaves
+    every other one, without a warning -- what `streamize` does by default.
     """
     gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     g = fx.Graph()
@@ -358,7 +376,7 @@ def subpixel_convtranspose(model) -> fx.GraphModule:
     for n in gm.graph.nodes:
         if n in env:                             # an op moved in front of an interleave (_sinkable_chain)
             continue
-        a = _conv_transpose_args(gm, n)
+        a = _conv_transpose_args(gm, n, only_quantized)
         if a is None:
             env[n] = g.node_copy(n, env.__getitem__)
             continue

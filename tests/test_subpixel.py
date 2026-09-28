@@ -199,3 +199,18 @@ def test_subpixel_cost_warning(k, s, d, extra, cause):
         assert not msgs
     else:
         assert len(msgs) == 1 and extra in msgs[0] and cause in msgs[0] and "still exact" in msgs[0]
+
+
+def test_streamize_leaves_float_transposed_convs_by_default():
+    """Default: only quantized transposed convs are rewritten; a float model streams as before, silently."""
+    import warnings
+
+    m, x = _Wrap(nn.ConvTranspose1d(3, 4, 3, stride=2, padding=1)).eval(), torch.randn(2, 3, 20)   # k=3, s=2
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = streamize(m, x)
+    assert any(s.role == "tail" for s in res.state_specs)
+    assert not [w for w in caught if "sub-pixel" in str(w.message)]
+    forced = streamize(m, x, subpixel_convtranspose=True)
+    assert not any(s.role == "tail" for s in forced.state_specs)
+    assert verify_equivalence(m, forced, x, hops=[1, 3]) < 1e-5

@@ -340,3 +340,21 @@ def test_subpixel_after_convert_rearranges_the_integers():
     # k=3, s=2: phase 1 has one unused tap per channel, which must hold that channel's zero point
     assert torch.equal(ints[6:, :, 0], root.z.view(6, 1).expand(6, 4).to(torch.int8))
     assert_streams_equal(q2, x, gm=q2, dtype=None)
+
+
+@pytest.mark.parametrize("per_channel", [False, True], ids=["per_tensor", "per_channel"])
+def test_streamize_rewrites_quantized_transposed_convs_by_default(per_channel):
+    """streamize(convert_pt2e graph) streams its quantized transposed convs in sub-pixel form by default;
+    subpixel_convtranspose=False keeps the overlap-add. Both equal the quantized model."""
+    entry = by_name("convt_basic")
+    x = torch.cat([entry.example_input()] * 2)
+    p = prepare_pt2e(export_for_streaming(entry.build(), x), StaticInt8Quantizer(backend_like=True,
+                                                                                 convt_per_channel=per_channel))
+    for xi in _calibration(x):
+        p(xi)
+    q = convert_pt2e(p)
+    default, off = streamize(q, x), streamize(q, x, subpixel_convtranspose=False)
+    assert not any(s.role == "tail" for s in default.state_specs)
+    assert any(s.role == "tail" and s.dtype == torch.float32 for s in off.state_specs)
+    for res in (default, off):
+        assert verify_equivalence(q, res, x, hops=[1, res.min_hop, 3]) < 1e-5

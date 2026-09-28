@@ -89,7 +89,7 @@ Apart from writing into `meta`, this repo never modifies the user's graph; whene
 
 | `torch.fx` tool | where this repo uses it | see |
 |---|---|---|
-| `symbolic_trace` | `streamization/__init__.py:40`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
+| `symbolic_trace` | `streamization/__init__.py:47`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
 | topological walk over `graph.nodes` | `streamization/analysis.py:347-348, 380-381`: one `for` loop per analysis pass | chapters 10–11 |
 | dispatch on `op` / `target` | `streamization/registry/core.py:129-158`: `call_function` uses `reg.lookup_function(n.target)`, `call_method` `reg.lookup_method(n.target)` | chapter 9 |
 | `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:26-54` `_Prop`; `axis.py:127-156` runs it three times | chapter 8 |

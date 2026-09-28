@@ -233,19 +233,22 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
   field after warm-up on (the warm-up calls run on the q/dq graph, whose rounding can differ from the backend's by a
   step, and the FIFOs carry those frames that long). `examples/pt2e_xnnpack.py` runs the chain on a TCN and on an encoder-decoder.
 * Transposed convs: streamed as they are, a transposed conv is a bias-free conv plus a float overlap-add into its tail,
-  which no quantized kernel computes. `export_for_streaming(..., subpixel_convtranspose=True)` rewrites each one first
-  into the equal **sub-pixel** form -- a conv with `s·Cout` channels, an interleave of the `s` phases along time, and
-  constant crops (`streamization/rewrite.py`) -- so the quantizer sees a plain conv, the state is an int8 input FIFO
-  and the backend fuses it. Exact (float64 1e-15 over the full k / s / d / p / output_padding / groups grid, 1d and
-  2d), same `min_hop`, lookahead and output rate as the original, the pretrained Demucs dns48 included. In the example's
-  encoder-decoder, 2 / 4 convs fuse without it and 4 / 4 with it. Costs: `s·(⌊d(k-1)/s⌋+1)` taps per input frame
-  instead of `k` -- equal when `k` is a multiple of `s` (and `d` coprime to it); otherwise a `SubpixelCostWarning`
-  says how much more and why. Quantization: with per-tensor weights the quantized model is the same (one scale, the
-  same int8 weights, rearranged); with per-channel weights each phase gets its own scales (`s·Cout` channels instead
-  of `Cout`), a slightly different, finer model. To keep a model already quantized, apply
-  `rewrite.subpixel_convtranspose` **after** `convert_pt2e`: it rearranges the int8 weights, repeats their scales per
-  phase and moves the `relu` / `quantize` in front of the interleave -- the same integer arithmetic, equal to the
-  original quantized model on XNNPACK bit for bit.
+  which no quantized kernel computes. Its **sub-pixel** form is the same function without the overlap-add -- a conv with
+  `s·Cout` channels, an interleave of the `s` phases along time, and constant crops (`streamization/rewrite.py`) -- so
+  its state is an int8 input FIFO and a backend fuses it. Exact (float64 1e-15 over the full k / s / d / p /
+  output_padding / groups grid, 1d and 2d), same `min_hop`, lookahead and output rate, the pretrained Demucs dns48
+  included.
+  * **Default:** `streamize` of a `convert_pt2e` graph streams every *quantized* transposed conv in sub-pixel form: the
+    int8 weights are only rearranged, their scales repeated per phase, and the `relu` / `quantize` after it move in front
+    of the interleave -- the same integer arithmetic, so the stream equals the quantized model you made, and on XNNPACK
+    it equals that model lowered, bit for bit. Float transposed convs stay as they were.
+    `streamize(..., subpixel_convtranspose=False)` turns it off, `True` rewrites float ones too.
+  * Alternatively `export_for_streaming(..., subpixel_convtranspose=True)` rewrites **before** `prepare_pt2e`, so the
+    quantizer sees plain convs and picks their granularity: per-tensor weights give the same model, per-channel ones one
+    scale per (phase, channel) -- a slightly finer, different model.
+  * In the example's encoder-decoder, 2 / 4 convs fuse as is and 4 / 4 either way. Cost: `s·(⌊d(k-1)/s⌋+1)` taps per
+    input frame instead of `k` -- equal when `k` is a multiple of `s` (and `d` coprime to it); otherwise a
+    `SubpixelCostWarning` says how much more and why.
 * Limits: fixed hop and batch; warm-up and flush stay eager.
 
 ## Streamizing your own backbone

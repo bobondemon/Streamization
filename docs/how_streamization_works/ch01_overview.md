@@ -65,7 +65,7 @@ y_tail = runner.flush()         # end of stream: emits the remaining frames
 
 ### 1.4 The six-stage pipeline
 
-Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:27-41`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
+Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:45-68`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
 
 ```
 nn.Module
@@ -112,8 +112,8 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | concept | code | note |
 |---|---|---|
 | entry point | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
-| stage calls | `__init__.py:35-38` | `classify_graph` → `analyze` → `build_graphs` |
-| result assembly | `__init__.py:35-41` | `StreamizeResult(...)`, then `Report.from_analysis` |
+| stage calls | `__init__.py:53-55` | `classify_graph` → `analyze` → `build_graphs` |
+| result assembly | `__init__.py:60-67` | `StreamizeResult(...)`, then `Report.from_analysis` |
 | result type | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
 | equivalence check | `streamization/runner.py:129-158` `verify_equivalence` | used by every test |
@@ -121,11 +121,16 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 The heart of `streamize()`:
 
 ```python
-# streamization/__init__.py:35-38
+# streamization/__init__.py:47-55
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)   # stage 1
-an = analyze(gm, infos, hop=hop, time_dim=time_dim)                           # stage 2
-fwd, fls = build_graphs(gm, an)                                               # stage 3
+gm = normalize_exported(gm)
+if subpixel_convtranspose is not False:
+    from .rewrite import subpixel_convtranspose as subpixel
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
+    infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)          # stage 1
+    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)             # stage 2
+    fwd, fls = build_graphs(gm, an)                                                      # stage 3
 ```
 
 and the runner is deliberately trivial, because the generated graphs are *functional*:
