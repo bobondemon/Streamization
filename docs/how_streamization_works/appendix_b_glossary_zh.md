@@ -58,7 +58,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| delay line（延遲線）/ sync surplus | `SYNC` node 上逐分支的 FIFO，存放較快的分支已吐出、但最慢的分支還沒吐出的幀：`surplus_i(T) = N_i(T) − min_j N_j(T)`，以分支 `i` 自己的幀為單位。只有 surplus 曾經為正時才會建立 `sync` state。`analysis.py:207-216`、`builder.py:239-263` `emit_sync`。 | [ch04 §1.3](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
+| delay line（延遲線）/ sync surplus | `SYNC` node 上逐分支的 FIFO，存放較快的分支已吐出、但最慢的分支還沒吐出的幀：`surplus_i(T) = N_i(T) − min_j N_j(T)`，以分支 `i` 自己的幀為單位。只有 surplus 曾經為正時才會建立 `sync` state。`analysis.py:207-216`、`builder.py:252-276` `emit_sync`。 | [ch04 §1.3](ch04_multipath_alignment_zh.md)、[ch12 §1.8](ch12_builder_window_and_sync_zh.md) |
 | dilation（擴張）/ `k_eff` | 大小 `k`、dilation `d` 的 kernel 等同於大小 `k_eff = d·(k − 1) + 1` 的稠密 kernel；所有公式都用 `k_eff`。`temporal.py:33`、`registry/handlers/window.py:15-16`。 | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | drop state | 一個 shape `('T',)` 的 `int8` 張量，用它的 *長度* 記錄串流開頭還要丟掉幾幀：transposed conv 為 `max(0, p − s·N_in)`，`CROP_HEAD` 為 `max(0, c − N_in)`；steady state 時 0 bytes。`analysis.py:234-236, 242-245`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.3](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 
@@ -81,7 +81,7 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:312-354` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
+| `h` / `c` states | `RNN` node 的 hidden state（LSTM 再加 cell state）：固定 shape、`time_dim=None`，初始為零或常數 `h0`（`init_tensor`）；只在 chunk 非空時更新（空 chunk 的 gate）。`analysis.py:250-268`、`builder.py:325-367` `emit_rnn`。 | [ch11 §1.3](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.2](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hold state | 已經算出、但仍可能被 offline 的右側裁切移除的幀，forward 路徑先扣住：transposed conv 為 `min(N2, h)` 幀，`CROP_TAIL` 為 `min(N_in, c)`。由 `flush` 釋放。`analysis.py:237-239, 246-249`。 | [ch11 §1.4](ch11_analysis_counts_and_states_zh.md)、[ch13 §1.5](ch13_builder_rnn_convt_upsample_crop_zh.md) |
 | hop | 每次 `feed()` 呼叫的網路輸入幀數。`result.hop` 是使用者給的值或最小 hop；在 `min_hop` 的倍數處，warm-up 後每次呼叫的 shape 都固定，否則為週期性（並警告）。`analysis.py:397-399`。 | [ch05 §1.6](ch05_fractional_rates_and_min_hop_zh.md)、[ch06 §1.6](ch06_exact_fifo_semantics_zh.md) |
 
@@ -114,7 +114,7 @@
 |---|---|---|
 | `N(T)` | 網路看過 `T` 個網路輸入幀後，某個 node 已吐出的幀數；由 `_pass_counts` 以 NumPy 向量在 `T = 0 .. T_max` 上模擬。window 鏈的封閉式為 `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`。`analysis.py:189-271`。 | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.1](ch11_analysis_counts_and_states_zh.md) |
 | net-input frames（網路輸入幀） | 網路輸入（placeholder）的幀。`S`、`a`、`b`、`hop`、`T`、`rf`、`lookahead` 全都以這個單位計量。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:185, 231`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`：把原圖的一個 node 複製到串流圖，並用 `lookup`（`env`）轉換它的引數 node。所有不需改動的 node 以及 `_copy_with` 內部都用它。`builder.py:187, 233`。 | [ch02 §1.5](ch02_torch_fx_primer_zh.md)、[ch12 §1.5](ch12_builder_window_and_sync_zh.md) |
 | `NodeInfo` | 逐 node 的分析紀錄：`time_dim`、`shape`、`dtype`、`spec`、`batch_dim`、`S`、`a`、`b`、`counts`（`N(T)`）、每次呼叫的幀數、`needs_sync`、`sync_surplus`、`states`，以及屬性 `rate`、`rf`、`lookahead`。`temporal.py:116-158`。 | [ch07 §2.4](ch07_pipeline_and_data_structures_zh.md) |
 
 ### P

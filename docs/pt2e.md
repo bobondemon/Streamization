@@ -28,6 +28,7 @@ result = streamize(convert_pt2e(prepared), x)
 | an empty `dim` list means "reduce over every dim" (`aten.amax(x, [])`) | `_dim_op` reads `[]` as `None`, which rejects a reduction over time |
 | `x.size(t)` becomes `aten.sym_size.int`, and its uses `aten.view` / `aten.reshape` / `aten.expand` | `shape._size` / `shape._view`, and the dynamic-length allowlist in `axis.py` |
 | `nn.LSTM` becomes `aten.lstm.input(x, [h0, c0], params, ...)` with flat outputs `(out, h, c)`; an omitted `hx` becomes `aten.zeros(...)` | `recurrent._rnn_fn` (`flat_outputs`), a functional branch in `builder.emit_rnn`, the state shapes in `analysis` |
+| ... but with the sequence length specialised and the weights lifted as constant copies, so `export_for_streaming` exports every `nn.GRU / LSTM / RNN` as a `streamization::` op with the same schema (below) | `rnn_ops.py`; the same `_rnn_fn` handles both |
 | `_guards_fn` call_module, `aten._assert_*` nodes, dead nodes, pytree codegen | `export.normalize_exported`, run first by `streamize()` on a copy |
 | no `call_module` / `call_method` except observers | nothing: the functional handlers were already there |
 
@@ -41,6 +42,41 @@ Two things `normalize_exported` has to get right:
   exported module returns a bare tensor while its graph's output node holds a 1-tuple.
   The builder writes a plain graph, so the output node is rebuilt from the `out_spec`
   and both graphs return the same structure.
+
+## RNNs: keeping the length dynamic
+
+torch.export (torch 2.13, strict or not) runs `aten.gru.input` / `aten.lstm.input` through their
+CompositeImplicitAutograd decomposition while it traces -- functionalization decomposes them even in a
+pre-dispatch export -- and that decomposition unrolls the recurrence one frame at a time. The sequence
+length is specialised to the example's, and every size derived from it becomes a literal: the input
+placeholder, and any `reshape(B * T, ...)` after the RNN. Such a graph runs at no other length, so neither
+the second shape probe nor a stream can use it. (A Python meta kernel does not help: torch refuses one for
+an op with a CompositeImplicitAutograd kernel in core, and replacing the entry in the decomposition table
+does not reach the functionalization path.) Export also lifts `nn.RNNBase._flat_weights`, a cached list, as
+constant *copies* of the parameters, so a QAT graph would never update its RNN weights.
+
+`export_for_streaming` therefore exports under `rnn_ops.opaque_rnns(model)`, which swaps each RNN module's
+forward for one that calls `streamization::gru` / `lstm` / `rnn_tanh` / `rnn_relu`:
+
+* the schema is the ATen op's, so the registry handles both with `recurrent._rnn_fn` and the builder emits
+  either the same way;
+* the kernel is the ATen op; the fake kernel only computes the output shapes, so the length stays symbolic;
+* the backward re-runs the ATen op under autograd, so `prepare_qat_pt2e` graphs train through it, with
+  nn.RNNBase's gradients (`tests/test_rnn_ops.py`, GRU / LSTM / RNN, uni- and bidirectional);
+* the weights are read by parameter name, so they are the parameters, not copies;
+* an omitted `hx` becomes `aten.zeros(layers * dirs, batch, hidden)`, as export writes it.
+
+A backend does not know the custom ops. `SteadyGraph.export()` turns them back into the ATen ops
+(`rnn_ops_to_aten`) -- at fixed shapes nothing is lost when export then specialises the length. To lower the
+*offline* graph, do the same yourself: `torch.export.export(rnn_ops_to_aten(copy.deepcopy(q)), (x,))`.
+
+This also fixed the one export xfail of the zoo (`enhancement_encoder_decoder`: the reshape after its
+`nn.GRU` had a literal `40`).
+
+A frame-wise RNN -- one whose batch holds the time axis folded into it, the intra-frame path of a dual-path
+RNN -- gets its zeros h0 sized by the folded length as export wrote it, from the graph *input*. Behind a
+window with lookahead the RNN's own input has fewer frames per call, so the builder re-sizes that h0 from
+the input it actually gets (`builder.emit_framewise_rnn`).
 
 ## Quantization
 
@@ -268,12 +304,71 @@ needs the graph `convert_pt2e` returns, not a re-export of it.
 (`rewrite.maxpool1d_as_2d`): torch.export specialises the time length of any `max_pool1d`
 (torch 2.13), which a rewritten graph would then bake into the interleave's sizes.
 
+## A real model: GTCRN on VoiceBank-DEMAND
+
+`examples/gtcrn_pt2e.py` takes GTCRN (ICASSP 2024; `model_zoo/pretrained_gtcrn.py`) with its official
+VoiceBank-DEMAND checkpoint through the whole chain -- `export_for_streaming` -> `prepare_pt2e` /
+`prepare_qat_pt2e` with ExecuTorch's `XNNPACKQuantizer` (int8, per-channel weights) -> calibrate or fine-tune
+-> `convert_pt2e` -> `streamize` -> stream one STFT frame (16 ms) at a time -- and scores every model on the
+824 test pairs (the 16 kHz copy on Hugging Face, `JacobLinCool/VoiceBank-DEMAND-16k`). PTQ is calibrated on
+200 train utterances; QAT fine-tunes 600 steps (batch 16, 2 s crops, GTCRN's own loss) on one train shard
+(2314 pairs). About an hour on a laptop CPU.
+
+| model | PESQ (wb) | STOI | SI-SNR (dB) |
+|---|---|---|---|
+| paper | 2.87 | 0.940 | 18.83 |
+| noisy input | 1.971 | 0.9210 | 8.45 |
+| float, official checkpoint | 2.872 | 0.9404 | 18.81 |
+| PTQ int8 -- offline / streamed | 1.479 / 1.479 | 0.8374 / 0.8374 | 9.38 / 9.38 |
+| PTQ mixed -- offline / streamed | 2.439 / 2.440 | 0.9256 / 0.9256 | 18.11 / 18.11 |
+| QAT int8 -- offline / streamed | 1.646 / 1.646 | 0.8972 / 0.8972 | 10.96 / 10.96 |
+| QAT mixed -- offline / streamed | **2.759 / 2.759** | 0.9324 / 0.9324 | 18.48 / 18.48 |
+
+"mixed" leaves the input features, the ERB band merge / split, the output mask and the first three encoder
+layers float; everything else is int8. What it shows:
+
+* **The float row reproduces the paper**, and the noisy row matches it too, so the data and metrics are right.
+* **All-int8 does not work for GTCRN**, and QAT alone does not rescue it. The model's inputs are *linear*
+  |X|, Re, Im spectra and its output multiplies the spectrum by a mask: one int8 scale per tensor cannot hold a
+  speech spectrum's dynamic range there. A per-module sensitivity sweep (48 utterances) puts the loss at the
+  input end: the decoder and the dual-path RNNs quantize almost for free, the first encoder layers do not.
+  Mixed precision + QAT ends 0.11 PESQ below float.
+* **Every quantized model streams** (min hop 1 frame, lookahead 0, 48 states of which 16-28 int8, 92-98 KiB),
+  **and its scores equal the offline model's.** Waveform by waveform, 242-612 of 824 utterances are
+  bit-identical; the rest differ by rounding flips (median SNR stream vs offline 52-321 dB, worst 15-37 dB).
+
+Those flips are a property of the q/dq reference graph, not of the streaming. `convert_pt2e` computes every
+conv in float between a dequantize and a quantize; a conv over a 1-frame chunk sums in a different order from
+the conv over the whole sequence (oneDNN, ~1e-6), and now and then that puts a value on the other side of the
+next quantize's rounding boundary -- one int8 step, which the GRUs then carry. Tracing the stream against the
+offline graph node by node shows exactly that: the first difference is a float conv at 1e-6, the next node a
+quantize off by 1. `use_reference_representation=True` does not avoid it (its conv still runs on scaled float
+values); an integer accumulation does -- a conv of integer-valued tensors chunks exactly -- which is what a
+backend's int8 kernel computes. At hops of 4 or more frames the stream happened to be bit-identical on the
+example checked; that is luck, not a guarantee.
+
+Two things the model needed that are not streamization's:
+
+* `prepare_pt2e`'s conv-BN fusion (`torch.nn.utils.fusion.fuse_conv_bn_weights`, torch 2.13) reshapes the BN
+  scale of a *grouped* transposed conv as if it had one group and fails on GTCRN's
+  `ConvTranspose2d(16, 16, groups=2)`. `pretrained_gtcrn.fold_batchnorms` folds every BatchNorm first,
+  exactly (4e-15 in float64).
+* `XNNPACKQuantizer.set_module_name(name, None)` asserts, so the example leaves modules float by removing the
+  annotations of every node whose `nn_module_stack` passes through them (`quantizer(..., float_modules)`).
+
+On XNNPACK: the steady-state stream graph (hop 1 frame) lowers with every conv inside a delegate (106
+delegates). The bit-exact comparison against the offline model lowered to XNNPACK was not completed: lowering
+the offline graph unrolls its GRUs over the whole utterance and had not finished after an hour.
+
 ## Testing
 
 * `tests/test_export.py` (torch only): every non-error zoo model is exported *in float64* and
   streamed at the usual float64 tolerance; every error model still raises its error; plus
   the ATen argument forms and hand-built q/dq graphs. Exporting in float64 rather than
   converting afterwards matters: export bakes dtypes into the graph (an RNN's zero `h0`).
+* `tests/test_rnn_ops.py` (torch only): the `streamization::` RNN ops keep an exported GRU / LSTM / RNN
+  (uni- and bidirectional, both layouts) runnable at another length with the module's values, train with its
+  gradients, and turn back into ATen. `tests/test_pretrained_gtcrn.py` streams GTCRN's exported graph.
 * `tests/test_pt2e.py` (torchao, `pt2e` extra): every zoo model through
   export -> prepare -> calibrate -> convert -> streamize, against the quantized offline
   model; streaming calibration against offline calibration; the observer rejections. The
@@ -285,10 +380,14 @@ needs the graph `convert_pt2e` returns, not a re-export of it.
 * Only the pre-dispatch graph. After `run_decompositions()` conv and transposed conv
   merge into `aten.convolution` (a `transposed` flag at argument 6) and BatchNorm becomes a
   tuple-returning `_native_batch_norm_legit_no_training`; neither is handled.
-* The time axis must be exported dynamic. torch.export sometimes bakes a length in anyway:
-  in `enhancement_encoder_decoder` the reshape after `nn.GRU` gets a literal `40`, and the
-  second shape probe fails on it. Size-1 axes are always specialised, so give an example
-  batch of at least 2 to keep the batch dynamic.
+* The time axis must be exported dynamic. torch.export bakes the length into an RNN, which
+  `export_for_streaming` avoids with the `streamization::` RNN ops (above); a graph exported some
+  other way keeps that problem. Size-1 axes are always specialised, so give an example batch of at
+  least 2 to keep the batch dynamic.
+* A graph with `streamization::` RNN ops lowers only after `rnn_ops_to_aten` (done by
+  `SteadyGraph.export()`, by hand for an offline graph).
+* The q/dq reference graph computes convs in float, so a stream of it can round a quantize differently from
+  the offline graph now and then (GTCRN above); bit-exactness needs integer accumulation, i.e. a backend.
 * Integer state needs the dequantize to feed the buffered op directly; it is not pushed through
   an unquantized `relu`, a layout op or a pad in between (README roadmap).
 * Windowed statistics -- an observer or dynamic scale over a bounded window of frames -- are

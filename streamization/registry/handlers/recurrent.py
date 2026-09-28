@@ -67,7 +67,8 @@ def _is_zero_state(v) -> bool:
 
 
 def _rnn_fn(lstm: bool):
-    """aten.lstm.input / gru.input / rnn_tanh.input / rnn_relu.input, the export form of nn.RNNBase.
+    """aten.lstm.input / gru.input / rnn_tanh.input / rnn_relu.input, the export form of nn.RNNBase -- and
+    the streamization:: ops with the same schema that `export_for_streaming` writes instead (rnn_ops.py).
 
     Args: (input, hx, params, has_biases, num_layers, dropout, train, bidirectional, batch_first),
     where `hx` is a list [h0, c0] for the LSTM. The outputs are flat -- (out, h, c) -- rather
@@ -89,6 +90,9 @@ def _rnn_fn(lstm: bool):
                 raise ctx.err("RNN runs along a time axis that is folded into the batch dim")
             spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=t, extra={"folded": True})
             spec.extra["outputs"] = [t, 1, 1] if lstm else [t, 1]      # flat (out, h[, c]); h: (layers*dirs, B*T, H)
+            # the zeros are sized by the folded length as export wrote it -- from the graph input, which a delayed
+            # stream does not share with this op's input; the builder re-sizes them from the input it gets
+            spec.extra["resize_h0"] = [l.name for l in leaves]
             return spec
         if bidirectional:
             raise ctx.err("bidirectional RNN is not streamable")
@@ -123,8 +127,9 @@ def framewise_zero_h0(node: Node) -> bool:
     that is fine: `_rnn_fn` streams such an RNN frame-wise (or rejects it), and the copy re-sizes per call."""
     global _ATEN_RNNS
     if _ATEN_RNNS is None:
+        from ...rnn_ops import OPAQUE_RNN_OPS
         aten = torch.ops.aten
-        _ATEN_RNNS = {aten.lstm.input, aten.gru.input, aten.rnn_tanh.input, aten.rnn_relu.input}
+        _ATEN_RNNS = {aten.lstm.input, aten.gru.input, aten.rnn_tanh.input, aten.rnn_relu.input} | OPAQUE_RNN_OPS
     if not _is_zero_state(node) or not node.users:
         return False
     for u in node.users:
@@ -141,3 +146,6 @@ def install(reg) -> None:
     reg.function(aten.lstm.input, _rnn_fn(True))
     for packet in (aten.gru, aten.rnn_tanh, aten.rnn_relu):
         reg.function(packet.input, _rnn_fn(False))
+    from ...rnn_ops import LSTM_OPS, OPAQUE_RNN_OPS       # what export_for_streaming exports them as: same schema
+    for op in OPAQUE_RNN_OPS:
+        reg.function(op, _rnn_fn(op in LSTM_OPS))

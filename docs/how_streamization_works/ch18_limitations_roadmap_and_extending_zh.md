@@ -55,7 +55,7 @@
 
 ### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:304-322`）
 
-* **靜態 shape 的 steady-state graph** — 已實作。`specialize`（`steady.py:128-212`）用 `fx.Interpreter` 在 steady state 跑一次 forward graph，把每個 python 整數節點換成它的值，移除變成 no-op 的 `narrow` / `pad` / `cat` 成員與為空的 state；`warm_up`（`steady.py:69-97`）找出到達這個狀態前的呼叫次數。`SteadyRunner`（`runner.py:64`）先用動態 graph 跑暖機再切換。尚未處理的是暖機本身：為每個暖機呼叫各做一個靜態 graph，讓 lower 後的部署完全不需要 eager graph。
+* **靜態 shape 的 steady-state graph** — 已實作。`specialize`（`steady.py:136-220`）用 `fx.Interpreter` 在 steady state 跑一次 forward graph，把每個 python 整數節點換成它的值，移除變成 no-op 的 `narrow` / `pad` / `cat` 成員與為空的 state；`warm_up`（`steady.py:77-105`）找出到達這個狀態前的呼叫次數。`SteadyRunner`（`runner.py:64`）先用動態 graph 跑暖機再切換。尚未處理的是暖機本身：為每個暖機呼叫各做一個靜態 graph，讓 lower 後的部署完全不需要 eager graph。
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `upsample_spec`（`registry/handlers/resample.py:58-59`）的 mode 檢查。
 * **Reflect / replicate / circular padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的 WINDOW；今天由 `_pad_spec`（`registry/handlers/window.py:166-167`）拒絕。`circular` 需要 *整條* 序列，留在 (a) 組。
 * **帶 KV cache 的 causal / block-wise attention。** 新的 `Kind`（例如 `ATTN`），state 是一個不斷成長的 key/value tensor：`S' = S`、`a = −inf`（像 RNN，`analysis.py:151`）、causal mask 時 `b` 不變，block 大小 `B` 時 `b + B−1`。Registry 必須檢查 mask；builder 發出 cache 的 concat 與切片後的 attention。照 §3.4 的清單做。
@@ -85,7 +85,7 @@
 | linear / matmul / norms | `registry/handlers/pointwise.py:69-70` `_linear`、`registry/handlers/pointwise.py:82-90` `_matmul`、`registry/handlers/pointwise.py:99-100` `_batchnorm`、`registry/handlers/pointwise.py:122-123`、`registry/handlers/pointwise.py:134-135` `_layernorm_*`、`registry/handlers/pointwise.py:145-146` `_softmax_module`、`registry/handlers/pointwise.py:155-156` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
 | elementwise | `registry/handlers/helpers.py:58`、`registry/handlers/helpers.py:63`、`registry/handlers/helpers.py:73` `elementwise_spec`；`registry/handlers/helpers.py:40` `single_time_input`；`registry/handlers/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
-| rate / builder | `analysis.py:123-126`；`builder.py:176`、`builder.py:181`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
+| rate / builder | `analysis.py:123-126`；`builder.py:178`、`builder.py:183`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
 拒絕語料庫 `model_zoo/unsupported.py`（23 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 

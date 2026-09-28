@@ -73,3 +73,28 @@ def test_streaming_matches_authors_streaming_model(gtcrn, upstream, spec):
         theirs = torch.cat(frames, dim=2)
         ours = streamize(fx.symbolic_trace(gtcrn), x, time_dim=2).runner().run(x, hop=1)
     assert torch.allclose(ours, theirs, atol=1e-5), (ours - theirs).abs().max()
+
+
+@pytest.mark.parametrize("checkpoint", ["dns3", "vctk"])
+def test_fold_batchnorms_is_exact(checkpoint, gtcrn):
+    """Folding BatchNorm into the (grouped, transposed) convs -- what prepare_pt2e's own fusion gets wrong -- is exact."""
+    import copy
+    from model_zoo.pretrained_gtcrn import fold_batchnorms
+    m = load_gtcrn(checkpoint).double()
+    folded = fold_batchnorms(copy.deepcopy(m))
+    assert not any(isinstance(k, nn.BatchNorm2d) for k in folded.modules())
+    x = stft(0.1 * torch.randn(2, 8000, dtype=torch.float64))
+    with torch.no_grad():
+        assert torch.allclose(folded(x), m(x), atol=1e-12)
+
+
+def test_exported_gtcrn_streams(gtcrn, spec):
+    """The torch.export graph PT2E starts from: its GRUs keep a dynamic length (rnn_ops), and it streams exactly."""
+    import copy
+    from model_zoo.pretrained_gtcrn import fold_batchnorms
+    from streamization import export_for_streaming
+    m = fold_batchnorms(copy.deepcopy(gtcrn)).double()
+    x = spec.double()
+    gm = export_for_streaming(m, x, time_dim=2)
+    res, err = assert_streams_equal(gm, x, time_dim=2, hops=[1, 5, x.shape[2]], n_random=1, gm=gm, dtype=None)
+    assert res.min_hop == 1 and err < 1e-12

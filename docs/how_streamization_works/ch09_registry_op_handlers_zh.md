@@ -196,7 +196,7 @@ def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: 
 
 `layout_spec`（`registry/handlers/helpers.py:81-88`）處理 `transpose`、`permute`、`unsqueeze`、`flatten` 這類只搬動維度、不改變數值的 op：要求單一帶時間的輸入，輸出的時間維直接取自 shape run — op 可以把時間軸搬到任何位置，只要它還是獨立的一維。如果時間軸和別的維合併了（`flatten(1)` 把 `(B, C, T)` 變成 `(B, C·T)`），shape run 仍然只看到一維在變，`layout_spec` 分辨不出來；是第 8 章的 `_check` 發現輸出長度不是 `L` 而抓到它（第 7 章練習 E4）。
 
-`_view`（`registry/handlers/shape.py:181-187`）是 `layout_spec` 再加上 `extra["rewrite_time_size"] = True`。原因是 `x.view(B, C, T)` 裡的 `T` 通常是 offline 時從 `x.shape` 取出的整數，甚至是寫死的常數；串流時每次呼叫的長度都不同，所以 builder 會把 shape 裡的時間項換成這次實際的長度 `x.size(t)`（`builder.py:205-217`，第 12 章 §1.5）。
+`_view`（`registry/handlers/shape.py:181-187`）是 `layout_spec` 再加上 `extra["rewrite_time_size"] = True`。原因是 `x.view(B, C, T)` 裡的 `T` 通常是 offline 時從 `x.shape` 取出的整數，甚至是寫死的常數；串流時每次呼叫的長度都不同，所以 builder 會把 shape 裡的時間項換成這次實際的長度 `x.size(t)`（`builder.py:207-219`，第 12 章 §1.5）。
 
 有一種 reshape 不是 layout op：把時間軸與它*內側*的維度合併的，`(…, T, s) → (…, T·s)`。在 row-major 下，輸入幀 `j` 的 `s` 個元素變成輸出幀 `j·s … j·s+s−1`，所以長度乘上 `s`，輸出幀 `o` 只依賴輸入幀 `o // s` — 正是 nearest upsample 的規則。`time_merge_factor`（`registry/handlers/shape.py:145-165`）辨認這種情況（時間外側的維度乘積必須不變，合併區塊之後的維度乘積也是），`_view` / `_flatten` 隨即回傳 `f = s` 的 `Kind.UPSAMPLE` spec 與 `interleave` recipe，重發 reshape 時把時間項設為 chunk 長度乘 `s`。把時間與*外側*維度合併（`(B, C, T)` 的 `flatten(1)`）仍然報錯。這就是 transposed conv 改寫成 sub-pixel 形式後的交錯（`streamization/rewrite.py`、`docs/pt2e.md`）。
 
@@ -344,7 +344,7 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:438-442`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:52-56`、`registry/handlers/shape.py:84-85`）。
+時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:451-455`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:52-56`、`registry/handlers/shape.py:84-85`）。
 
 `_getattr`（`registry/handlers/shape.py:105-115`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:118-127`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:244-246`）也帶 `dyn_time`，因為元素個數含有時間長度。
 

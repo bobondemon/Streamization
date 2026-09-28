@@ -65,7 +65,7 @@ y_tail = runner.flush()         # 串流結尾：吐出剩下的幀
 
 ### 1.4 六階段 pipeline
 
-tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:45-68`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
+tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:46-69`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
 
 ```
 nn.Module
@@ -111,9 +111,9 @@ StreamizeResult（streamize() 回傳）
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 進入點 | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
-| 呼叫各階段 | `__init__.py:53-55` | `classify_graph` → `analyze` → `build_graphs` |
-| 組裝結果 | `__init__.py:60-67` | `StreamizeResult(...)`，再 `Report.from_analysis` |
+| 進入點 | `streamization/__init__.py:18` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
+| 呼叫各階段 | `__init__.py:54-56` | `classify_graph` → `analyze` → `build_graphs` |
+| 組裝結果 | `__init__.py:61-68` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:161-190` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:129-158` `verify_equivalence` | 所有測試都用它 |
@@ -121,7 +121,7 @@ StreamizeResult（streamize() 回傳）
 `streamize()` 的核心：
 
 ```python
-# streamization/__init__.py:47-55
+# streamization/__init__.py:48-56
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
 if subpixel_convtranspose is not False:

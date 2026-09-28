@@ -58,7 +58,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| delay line / sync surplus | Per-branch FIFO at a `SYNC` node holding the frames a faster branch has already emitted but the slowest branch has not: `surplus_i(T) = N_i(T) − min_j N_j(T)`, measured in frames of branch `i`. A `sync` state exists only if the surplus is ever positive. `analysis.py:207-216`, `builder.py:239-263` `emit_sync`. | [ch04 §1.3](ch04_multipath_alignment.md), [ch12 §1.8](ch12_builder_window_and_sync.md) |
+| delay line / sync surplus | Per-branch FIFO at a `SYNC` node holding the frames a faster branch has already emitted but the slowest branch has not: `surplus_i(T) = N_i(T) − min_j N_j(T)`, measured in frames of branch `i`. A `sync` state exists only if the surplus is ever positive. `analysis.py:207-216`, `builder.py:252-276` `emit_sync`. | [ch04 §1.3](ch04_multipath_alignment.md), [ch12 §1.8](ch12_builder_window_and_sync.md) |
 | dilation / `k_eff` | A kernel of size `k` with dilation `d` behaves like a dense kernel of size `k_eff = d·(k − 1) + 1`; every formula uses `k_eff`. `temporal.py:33`, `registry/handlers/window.py:15-16`. | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | drop state | An `int8` tensor of shape `('T',)` whose *length* counts the frames still to be discarded at the start of the stream: `max(0, p − s·N_in)` for a transposed conv, `max(0, c − N_in)` for `CROP_HEAD`; 0 bytes at steady state. `analysis.py:234-236, 242-245`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.3](ch13_builder_rnn_convt_upsample_crop.md) |
 
@@ -81,7 +81,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `builder.py:312-354` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
+| `h` / `c` states | The hidden (and, for LSTM, cell) state of an `RNN` node: fixed shape with `time_dim=None`, initialised to zeros or to a constant `h0` (`init_tensor`); updated only when the chunk is non-empty (the empty-chunk gate). `analysis.py:250-268`, `builder.py:325-367` `emit_rnn`. | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
 | hold state | Frames that are already computed but may still be removed by the offline right crop, so the forward path keeps them back: `min(N2, h)` frames for a transposed conv, `min(N_in, c)` for `CROP_TAIL`. Released by `flush`. `analysis.py:237-239, 246-249`. | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.5](ch13_builder_rnn_convt_upsample_crop.md) |
 | hop | Net-input frames per `feed()` call. `result.hop` is the user's value or the minimal hop; at a multiple of `min_hop` every per-call shape is constant after warm-up, otherwise periodic (with a warning). `analysis.py:397-399`. | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md), [ch06 §1.6](ch06_exact_fifo_semantics.md) |
 
@@ -114,7 +114,7 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 |---|---|---|
 | `N(T)` | Frames a node has emitted after the network has seen `T` net-input frames; simulated by `_pass_counts` as a NumPy vector over `T = 0 .. T_max`. For a chain of windows `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)`. `analysis.py:189-271`. | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.1](ch11_analysis_counts_and_states.md) |
 | net-input frames | Frames of the network input (the placeholder). All of `S`, `a`, `b`, `hop`, `T`, `rf` and `lookahead` are measured in this unit. | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:185, 231`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
+| `node_copy` | `fx.Graph.node_copy(node, lookup)`: copies a node of the original graph into the streaming graph, translating its argument nodes through `lookup` (`env`). Used for every untouched node and inside `_copy_with`. `builder.py:187, 233`. | [ch02 §1.5](ch02_torch_fx_primer.md), [ch12 §1.5](ch12_builder_window_and_sync.md) |
 | `NodeInfo` | Per-node analysis record: `time_dim`, `shape`, `dtype`, `spec`, `batch_dim`, `S`, `a`, `b`, `counts` (`N(T)`), per-call frames, `needs_sync`, `sync_surplus`, `states`, plus the properties `rate`, `rf`, `lookahead`. `temporal.py:116-158`. | [ch07 §2.4](ch07_pipeline_and_data_structures.md) |
 
 ### P

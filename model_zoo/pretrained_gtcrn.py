@@ -29,8 +29,10 @@ from . import ZooUnavailable, register
 
 GTCRN_COMMIT = "502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73"
 GTCRN_URL = f"https://raw.githubusercontent.com/Xiaobin-Rong/gtcrn/{GTCRN_COMMIT}/"
-GTCRN_FILES = ("gtcrn.py", "checkpoints/model_trained_on_dns3.tar", "stream/gtcrn_stream.py",
-               "stream/modules/__init__.py", "stream/modules/convolution.py", "stream/modules/convert.py")
+GTCRN_FILES = ("gtcrn.py", "checkpoints/model_trained_on_dns3.tar", "checkpoints/model_trained_on_vctk.tar",
+               "stream/gtcrn_stream.py", "stream/modules/__init__.py", "stream/modules/convolution.py",
+               "stream/modules/convert.py")
+CHECKPOINTS = {"dns3": "model_trained_on_dns3.tar", "vctk": "model_trained_on_vctk.tar"}
 N_FFT, HOP = 512, 256           # the STFT the checkpoint was trained with (16 kHz)
 N_FREQ = N_FFT // 2 + 1
 
@@ -265,11 +267,22 @@ class Mask(nn.Module):
         return torch.stack([s_real, s_imag], dim=1)  # (B,2,T,F)
 
 
+class Features(nn.Module):
+    """(B, F, T, 2) spectrum -> (B, 3, T, F) = (|X|, Re, Im). Its own module so a quantizer can address it by name."""
+
+    def forward(self, spec):
+        spec_real = spec[..., 0].permute(0, 2, 1)
+        spec_imag = spec[..., 1].permute(0, 2, 1)
+        spec_mag = torch.sqrt(spec_real ** 2 + spec_imag ** 2 + 1e-12)
+        return torch.stack([spec_mag, spec_real, spec_imag], dim=1)  # (B,3,T,257)
+
+
 class GTCRNStreamable(nn.Module):
     """GTCRN on an STFT: (B, 257, T, 2) -> (B, 257, T, 2), time on dim 2. == the official GTCRN.forward."""
 
     def __init__(self):
         super().__init__()
+        self.feat = Features()
         self.erb = ERB(65, 64)
         self.sfe = SFE(3, 3)
         self.encoder = Encoder()
@@ -280,11 +293,7 @@ class GTCRNStreamable(nn.Module):
 
     def forward(self, spec):
         """spec: (B, F, T, 2)"""
-        spec_real = spec[..., 0].permute(0, 2, 1)
-        spec_imag = spec[..., 1].permute(0, 2, 1)
-        spec_mag = torch.sqrt(spec_real ** 2 + spec_imag ** 2 + 1e-12)
-        feat = torch.stack([spec_mag, spec_real, spec_imag], dim=1)  # (B,3,T,257)
-
+        feat = self.feat(spec)    # (B,3,T,257)
         feat = self.erb.bm(feat)  # (B,3,T,129)
         feat = self.sfe(feat)     # (B,9,T,129)
 
@@ -317,14 +326,49 @@ def gtcrn_dir() -> str:
     return root
 
 
-def load_state_dict() -> dict:
-    return torch.load(os.path.join(gtcrn_dir(), "checkpoints", "model_trained_on_dns3.tar"), map_location="cpu")["model"]
+def load_state_dict(checkpoint: str = "dns3") -> dict:
+    """The official weights: "dns3" (DNS Challenge 3) or "vctk" (VoiceBank-DEMAND)."""
+    return torch.load(os.path.join(gtcrn_dir(), "checkpoints", CHECKPOINTS[checkpoint]), map_location="cpu")["model"]
 
 
-def load_gtcrn() -> nn.Module:
+def load_gtcrn(checkpoint: str = "dns3") -> nn.Module:
     m = GTCRNStreamable()
-    m.load_state_dict(load_state_dict())
+    m.load_state_dict(load_state_dict(checkpoint))
     return m.eval()
+
+
+@torch.no_grad()
+def _fold_bn(conv: nn.Module, bn: nn.BatchNorm2d) -> None:
+    """conv <- bn(conv(.)) in eval mode, for Conv2d and (grouped) ConvTranspose2d alike."""
+    scale = bn.weight / torch.sqrt(bn.running_var + bn.eps)              # per output channel
+    w = conv.weight
+    if isinstance(conv, nn.ConvTranspose2d):                             # (Cin, Cout/g, kh, kw): out channel g*Cout/g + j
+        g = conv.groups
+        cin, cog = w.shape[0], w.shape[1]
+        w.copy_((w.view(g, cin // g, cog, *w.shape[2:]) * scale.view(g, 1, cog, 1, 1)).view_as(w))
+    else:                                                                # (Cout, Cin/g, kh, kw)
+        w.mul_(scale.view(-1, 1, 1, 1))
+    bias = conv.bias if conv.bias is not None else torch.zeros_like(bn.running_mean)
+    conv.bias = nn.Parameter((bias - bn.running_mean) * scale + bn.bias)
+
+
+def fold_batchnorms(model: nn.Module) -> nn.Module:
+    """Fold every BatchNorm2d of a GTCRNStreamable into the conv before it, in place (exact in eval mode).
+
+    What a deployment does anyway -- and what PT2E would do in prepare_pt2e, except that its conv-BN fusion
+    (torch.nn.utils.fusion.fuse_conv_bn_weights, torch 2.13) reshapes the BN scale for a *grouped*
+    transposed conv as if it had one group, and GTCRN's decoder has ConvTranspose2d(16, 16, groups=2) + BN.
+    """
+    pairs = []
+    for m in model.modules():
+        if isinstance(m, ConvBlock):
+            pairs.append((m, "conv", "bn"))
+        elif isinstance(m, GTConvBlock):
+            pairs += [(m, "point_conv1", "point_bn1"), (m, "depth_conv", "depth_bn"), (m, "point_conv2", "point_bn2")]
+    for owner, conv, bn in pairs:
+        _fold_bn(getattr(owner, conv), getattr(owner, bn))
+        setattr(owner, bn, nn.Identity())
+    return model
 
 
 def import_upstream(relpath: str, name: str):

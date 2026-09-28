@@ -141,7 +141,8 @@ quantized = convert_pt2e(prepared)
 result = streamize(quantized, x)                          # q/dq op 是 pointwise；conv FIFO、RNN state 照常
 ```
 
-* 上面表格裡每一類 op 都有對應的 ATen 形式（`aten.conv1d.default`、`aten.slice.Tensor`、`aten.lstm.input`…）；74 個非報錯的 zoo 模型 export 後都能串流（一個 xfail：torch.export 自己把長度寫死在 `nn.GRU` 之後的 reshape 裡），其中 71 個量化後與量化的 offline 模型在 float32 捨入誤差內一致，大多數完全相同（`tests/test_export.py`、`tests/test_pt2e.py`）。
+* 上面表格裡每一類 op 都有對應的 ATen 形式（`aten.conv1d.default`、`aten.slice.Tensor`、`aten.lstm.input`…）；74 個非報錯的 zoo 模型 export 後都能串流，其中 71 個量化後與量化的 offline 模型在 float32 捨入誤差內一致，大多數完全相同（`tests/test_export.py`、`tests/test_pt2e.py`）。
+* RNN：torch.export 會把每個 `nn.GRU / LSTM` 的序列長度寫死，並把權重匯出成常數副本，所以 `export_for_streaming` 把它們匯出成與 ATen 同 schema 的 `streamization::gru / lstm / ...` op — 長度保持動態，數值與梯度相同（QAT 可以訓練）。`SteadyGraph.export()` 會把它們轉回 ATen 給 backend；offline 圖請自己呼叫 `rnn_ops_to_aten`（`streamization/rnn_ops.py`）。
 * export 的鷹架 — 執行期的 shape guard、`aten._assert_*`、pytree codegen、dead node — 會被移除；不會修改 export 出來的模組本身。
 * 靜態量化沿時間是 pointwise：`convert_pt2e` 之後每個 scale / zero point 都是常數。per-channel 只要 channel 軸不是時間軸就沒問題。動態 per-tensor 量化（`choose_qparams`）會被拒絕 — 它的 scale 來自整條序列；per-token 動態量化在時間軸不是最後一維時可以串流。
 * *prepared* graph 也能串流化，所以可以 **用串流做校正**：min/max observer 與切塊方式無關，最後得到的 qparams 與 offline 相同。moving-average 與 histogram observer，以及 observer 仍啟用的 FakeQuantize，都與切塊方式有關，會被拒絕。`streamize()` 在自己的 shape probe 之後會還原所有 buffer，所以它自己不會去校正 observer。
@@ -150,6 +151,18 @@ result = streamize(quantized, x)                          # q/dq op 是 pointwis
 * torch.export 會把大小為 1 的軸 specialize：要讓 batch 軸保持動態，範例的 batch 至少給 2。
 
 `examples/pt2e_crnn.py` 以 `examples/crnn.py` 的 CRNN 跑完整個流程（需要 `pt2e` extra：`uv pip install --python .venv/bin/python -e ".[pt2e]"`）。ATen / 量化的 handler 在 `streamization/registry/handlers/aten.py` 與 `quant.py`；細節見 `docs/pt2e.md`。
+
+真實模型 — `examples/gtcrn_pt2e.py`：GTCRN 與它的 VoiceBank-DEMAND checkpoint，用 ExecuTorch 的 `XNNPACKQuantizer` 量化（PTQ 與 QAT），以一個 STFT 幀為單位串流，在 824 對測試集上評分：
+
+| 模型 | PESQ | STOI | SI-SNR (dB) |
+|---|---|---|---|
+| float（論文：2.87 / 0.940 / 18.83） | 2.872 | 0.9404 | 18.81 |
+| PTQ int8，offline = 串流 | 1.479 | 0.8374 | 9.38 |
+| QAT int8，offline = 串流 | 1.646 | 0.8972 | 10.96 |
+| PTQ mixed，offline / 串流 | 2.439 / 2.440 | 0.9256 | 18.11 |
+| QAT mixed，offline = 串流 | 2.759 | 0.9324 | 18.48 |
+
+「mixed」把線性頻譜的輸入 / 輸出階段與 encoder 前幾層留在 float：全 int8 裝不下頻譜的動態範圍。每個串流模型的分數都與它的 offline 模型相同；逐波形看，q/dq 圖裡以 float 計算的 conv 偶爾會讓某個 quantize 捨入到不同的值（docs/pt2e.md，"A real model"）。
 
 ### Steady-state graph 與 lower 到整數 backend
 

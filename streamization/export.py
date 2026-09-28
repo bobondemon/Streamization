@@ -99,9 +99,11 @@ def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = 
     float overlap-add. Use it before `prepare_pt2e` when the model will be quantized.
 
     1d max-pools are exported as the equal 2d ones (`rewrite.maxpool1d_as_2d`): torch.export
-    specialises the time length of a max_pool1d.
+    specialises the time length of a max_pool1d. For the same reason every nn.GRU / LSTM / RNN
+    is exported as a `streamization::` op with the ATen schema (`rnn_ops.opaque_rnns`).
     """
     from .rewrite import maxpool1d_as_2d, subpixel_convtranspose as subpixel
+    from .rnn_ops import opaque_rnns
     try:                                          # both rewrites need an fx graph of the model
         gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     except Exception:
@@ -118,5 +120,6 @@ def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = 
     if batch_dim is not None and batch_dim % x.dim() not in dims:
         dims[batch_dim % x.dim()] = torch.export.Dim.AUTO
     dynamic = (dims,) + (None,) * (len(args) - 1)
-    ep = torch.export.export(model, args, dynamic_shapes=dynamic, strict=strict)
+    with opaque_rnns(model):                      # torch.export would specialise an RNN's sequence length
+        ep = torch.export.export(model, args, dynamic_shapes=dynamic, strict=strict)
     return exported_module(ep)

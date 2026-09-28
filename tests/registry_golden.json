@@ -846,6 +846,10 @@
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor2": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_token": "pertoken",
+  "torch._ops.streamization.streamization::gru": "rnnfn(lstm=False)",
+  "torch._ops.streamization.streamization::lstm": "rnnfn(lstm=True)",
+  "torch._ops.streamization.streamization::rnn_relu": "rnnfn(lstm=False)",
+  "torch._ops.streamization.streamization::rnn_tanh": "rnnfn(lstm=False)",
   "torch.abs": "elementwisespec",
   "torch.adaptive_avg_pool1d|torch.nn.functional.adaptive_avg_pool1d": "forbidden(reason='adaptive pooling is not streamable')",
   "torch.add": "elementwisespec",
@@ -2262,6 +2266,7 @@
     "RNN initial state must be zeros or a constant attribute",
     "RNN runs along a time axis that is folded into the batch dim",
     "_rnn_fn.<locals>.h.<locals>.<genexpr>",
+    "_rnn_fn.<locals>.h.<locals>.<listcomp>",
     "an RNN over frames folded into the batch dim takes no initial state (one per frame)",
     "bidirectional RNN is not streamable",
     "final_state_outputs",
@@ -2269,6 +2274,7 @@
     "folded",
     "h0",
     "outputs",
+    "resize_h0",
     "rnn",
     "time axis must be on the RNN input"
    ]
@@ -2289,6 +2295,7 @@
     "RNN initial state must be zeros or a constant attribute",
     "RNN runs along a time axis that is folded into the batch dim",
     "_rnn_fn.<locals>.h.<locals>.<genexpr>",
+    "_rnn_fn.<locals>.h.<locals>.<listcomp>",
     "an RNN over frames folded into the batch dim takes no initial state (one per frame)",
     "bidirectional RNN is not streamable",
     "final_state_outputs",
@@ -2296,6 +2303,7 @@
     "folded",
     "h0",
     "outputs",
+    "resize_h0",
     "rnn",
     "time axis must be on the RNN input"
    ]

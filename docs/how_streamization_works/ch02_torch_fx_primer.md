@@ -94,7 +94,7 @@ Apart from writing into `meta`, this repo never modifies the user's graph; whene
 | dispatch on `op` / `target` | `streamization/registry/core.py:129-158`: `call_function` uses `reg.lookup_function(n.target)`, `call_method` `reg.lookup_method(n.target)` | chapter 9 |
 | `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:27-55` `_Prop`; `axis.py:128-157` runs it three times | chapter 8 |
 | `Interpreter` subclass | `streamization/report.py:18-34` `_LiveTracker`: records the storages each node's output owns | chapter 14 |
-| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:185, 231` (`node_copy`), `:195, 208` (`create_node`), `:215` (`map_arg`), `:428-439` (`lint`, `GraphModule`) | chapters 12–13 |
+| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:187, 233` (`node_copy`), `:195, 208` (`create_node`), `:215` (`map_arg`), `:428-439` (`lint`, `GraphModule`) | chapters 12–13 |
 | `int`-valued nodes | `streamization/registry/handlers/shape.py:118-135` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
 
 ## 3. Worked example

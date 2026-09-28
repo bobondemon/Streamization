@@ -156,7 +156,9 @@ class _Builder:
             if n.op == "call_function" and n.target is operator.getitem and isinstance(self.env.get(n.args[0]), (tuple, list)):
                 self.env[n] = self.env[n.args[0]][n.args[1]]
                 return
-            if kind in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT) or (kind is Kind.SYNC and not info.needs_sync):
+            if spec.extra.get("resize_h0"):
+                self.emit_framewise_rnn(n, info)
+            elif kind in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT) or (kind is Kind.SYNC and not info.needs_sync):
                 self.emit_copy(n, info)
             elif kind is Kind.SYNC:
                 self.emit_sync(n, info)
@@ -229,6 +231,17 @@ class _Builder:
             self.env[n] = new
             return
         self.env[n] = self._copy_with(n, {})
+
+    def emit_framewise_rnn(self, n: Node, info: NodeInfo):
+        """An ATen-form RNN over frames folded into its batch: a copy whose zero h0 has the live batch (= rows)."""
+        x = self.lookup(n.args[0])
+        rows = self.size(x, 0 if n.args[8] else 1)            # batch_first
+        local = {}
+        for z in (a for a in n.all_input_nodes if a.name in info.spec.extra["resize_h0"]):
+            shape = list(z.args[0])
+            shape[1] = rows                                     # (layers * dirs, batch, hidden)
+            local[z] = self.g.call_function(z.target, (shape,), dict(z.kwargs))
+        self.env[n] = self._copy_with(n, local)
 
     def emit_output(self, n: Node):
         out = map_arg(n.args[0], self.lookup)

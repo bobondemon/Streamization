@@ -53,8 +53,16 @@ class SteadyGraph:
         return (x, *(torch.zeros(s, dtype=d) for s, d in zip(self.state_shapes, self.state_dtypes)))
 
     def export(self) -> torch.export.ExportedProgram:
-        """A static `ExportedProgram` of `gm`, the input a PT2E backend lowering expects."""
-        return torch.export.export(self.gm, self.example_inputs())
+        """A static `ExportedProgram` of `gm`, the input a PT2E backend lowering expects.
+
+        The streamization:: RNN ops become ATen ones again (`rnn_ops.rnn_ops_to_aten`): a backend knows those,
+        and at fixed shapes nothing is lost when export specialises the sequence length."""
+        import copy
+        from .rnn_ops import OPAQUE_RNN_OPS, rnn_ops_to_aten
+        gm = self.gm
+        if any(n.op == "call_function" and n.target in OPAQUE_RNN_OPS for n in gm.graph.nodes):
+            gm = rnn_ops_to_aten(copy.deepcopy(gm))
+        return torch.export.export(gm, self.example_inputs())
 
 
 # --------------------------------------------------------------------------------------

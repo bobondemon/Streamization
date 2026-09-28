@@ -10,6 +10,7 @@ from torch.fx import Node
 from torch.utils._pytree import tree_map
 
 from .export import export_for_streaming
+from .rnn_ops import rnn_ops_to_aten
 from .errors import AlignmentError, AxisTrackingError, StreamizationError, UnsupportedOpError
 from .temporal import Kind, NodeInfo, StateSpec, StreamizeResult, TemporalSpec
 
@@ -86,6 +87,6 @@ def _buffers_preserved(gm: torch.nn.Module):
 
 
 __all__ = [
-    "streamize", "export_for_streaming", "AlignmentError", "AxisTrackingError", "StreamizationError", "UnsupportedOpError",
+    "streamize", "export_for_streaming", "rnn_ops_to_aten", "AlignmentError", "AxisTrackingError", "StreamizationError", "UnsupportedOpError",
     "Kind", "NodeInfo", "StateSpec", "StreamizeResult", "TemporalSpec",
 ]

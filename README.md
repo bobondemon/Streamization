@@ -190,9 +190,12 @@ result = streamize(quantized, x)                          # q/dq ops are pointwi
 ```
 
 * Every op family of the table above has its ATen form (`aten.conv1d.default`, `aten.slice.Tensor`,
-  `aten.lstm.input`, ...); all 74 non-error zoo models stream after export (one xfail: torch.export itself bakes the
-  length into a reshape after `nn.GRU`), and all 71 of those, quantized, match the quantized offline model to
-  float32 rounding -- most of them exactly (`tests/test_export.py`, `tests/test_pt2e.py`).
+  `aten.lstm.input`, ...); all 74 non-error zoo models stream after export, and all 71 of those, quantized, match the
+  quantized offline model to float32 rounding -- most of them exactly (`tests/test_export.py`, `tests/test_pt2e.py`).
+* RNNs: torch.export bakes the sequence length into every `nn.GRU / LSTM` and lifts their weights as constant
+  copies, so `export_for_streaming` exports them as `streamization::gru / lstm / ...` ops with the ATen schema --
+  dynamic length, the same values and gradients (QAT trains through them). `SteadyGraph.export()` turns them back
+  into ATen for a backend; for an offline graph call `rnn_ops_to_aten` (`streamization/rnn_ops.py`).
 * The export scaffolding -- the runtime shape guard, `aten._assert_*`, the pytree codegen, dead nodes -- is
   stripped; the exported module itself is not modified.
 * Static quantization is pointwise along time: after `convert_pt2e` every scale / zero point is a constant.
@@ -215,6 +218,21 @@ result = streamize(quantized, x)                          # q/dq ops are pointwi
 `examples/pt2e_crnn.py` runs the whole chain on the CRNN of `examples/crnn.py` (needs the `pt2e` extra:
 `uv pip install --python .venv/bin/python -e ".[pt2e]"`). The ATen / quantization handlers are in
 `streamization/registry/handlers/aten.py` and `quant.py`; `docs/pt2e.md` has the details.
+
+On a real model -- `examples/gtcrn_pt2e.py`: GTCRN with its VoiceBank-DEMAND checkpoint, quantized by ExecuTorch's
+`XNNPACKQuantizer` (PTQ and QAT), streamized one STFT frame at a time, scored on the 824 test pairs:
+
+| model | PESQ | STOI | SI-SNR (dB) |
+|---|---|---|---|
+| float (paper: 2.87 / 0.940 / 18.83) | 2.872 | 0.9404 | 18.81 |
+| PTQ int8, offline = streamed | 1.479 | 0.8374 | 9.38 |
+| QAT int8, offline = streamed | 1.646 | 0.8972 | 10.96 |
+| PTQ mixed, offline / streamed | 2.439 / 2.440 | 0.9256 | 18.11 |
+| QAT mixed, offline = streamed | 2.759 | 0.9324 | 18.48 |
+
+"mixed" keeps the linear-spectrum input / output stages and the first encoder layers float: all-int8 cannot hold a
+spectrum's dynamic range. Every stream scores as its offline model; per waveform the q/dq graph's float convs
+round a quantize differently now and then (docs/pt2e.md, "A real model").
 
 ### Steady-state graph and lowering to an integer backend
 

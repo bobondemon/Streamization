@@ -5,6 +5,7 @@ strong one: once the eager warm-up has left the receptive field, every frame com
 XNNPACK's integer kernels equals the same frame of the *offline* quantized model lowered to
 the same backend, bit for bit.
 """
+import copy
 import math
 
 import pytest
@@ -17,7 +18,7 @@ from executorch.backends.xnnpack.partition.xnnpack_partitioner import XnnpackPar
 from executorch.exir import to_edge_transform_and_lower  # noqa: E402
 from executorch.runtime import Runtime  # noqa: E402
 
-from streamization import streamize  # noqa: E402
+from streamization import rnn_ops_to_aten, streamize  # noqa: E402
 from streamization.runner import SteadyRunner  # noqa: E402
 from test_steady import quantized  # noqa: E402
 
@@ -60,7 +61,7 @@ def test_lowered_stream_equals_lowered_offline(name, subpixel):
     shape = list(x.shape)
     shape[t] = (st.warmup_calls + 10 + -(-rf // st.hop)) * st.hop   # warm-up, one receptive field, then 10 calls
     xx = torch.randn(shape, generator=torch.Generator().manual_seed(2))
-    _, offline = _lower(torch.export.export(q, (xx,)))
+    _, offline = _lower(torch.export.export(rnn_ops_to_aten(copy.deepcopy(q)), (xx,)))   # ExecuTorch knows aten.gru
     y_off = offline(xx)[0]
 
     run = SteadyRunner(res, st, program=program)

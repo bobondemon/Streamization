@@ -262,7 +262,7 @@ info.states = [s for s in states if s.owner == node.name]
 
 * RNN 每個輸入幀吐一個輸出幀，所以 `counts` 就是 `N_in`。
 * hidden state 的大小不隨 `T` 改變，所以不用 `_mk_state`，直接建 `StateSpec`：`time_dim=None`、`frame_numel=0`，幀數欄位都留在預設的 0。
-* shape 從哪來？RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），第 8 章的 shape run 對 tuple 的每個元素分別記錄了 shape、dtype 與 batch 維（`ShapeRuns` 的 `base`、`dtype`、`batch_dim` 也是 tuple）。第 260-262 行取出第二個元素，也就是 `h` 或 `(h, c)` 的那一份。RNN 的 ATen 形式（`aten.lstm.input`，來自 `torch.export`；見 `docs/pt2e.md`）改回傳扁平的 `(y, h, c)`，並以 `extra["flat_outputs"]` 標明；這時第 254-258 行取 `y` 之後的全部元素，得到同樣的 `h` 或 `(h, c)`。LSTM 分支對 `h`、`c` 各建一個 state。
+* shape 從哪來？RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），第 8 章的 shape run 對 tuple 的每個元素分別記錄了 shape、dtype 與 batch 維（`ShapeRuns` 的 `base`、`dtype`、`batch_dim` 也是 tuple）。第 260-262 行取出第二個元素，也就是 `h` 或 `(h, c)` 的那一份。RNN 的 ATen 形式（來自 `torch.export` 的 `aten.lstm.input`，或 `export_for_streaming` 寫出的同 schema `streamization::lstm` op；見 `docs/pt2e.md`）改回傳扁平的 `(y, h, c)`，並以 `extra["flat_outputs"]` 標明；這時第 254-258 行取 `y` 之後的全部元素，得到同樣的 `h` 或 `(h, c)`。LSTM 分支對 `h`、`c` 各建一個 state。
 * `init_tensor`：若模型給了常數初始 state，`_rnn_h0`（`:280-287`）從第 10 章 §2.3 存的 `extra["h0_value"]` 取出對應的 tensor（LSTM 用索引 0、1 分別取 `h0`、`c0`）；否則是 `None`，表示從全零開始。
 * 最後一行把這個 node 擁有的 state 記進 `info.states`，給 builder 與報表使用。
 

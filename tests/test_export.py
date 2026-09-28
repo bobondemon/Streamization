@@ -20,9 +20,8 @@ import torch.ao.quantization.fx._decomposed  # noqa: F401  registers torch.ops.q
 qd = torch.ops.quantized_decomposed
 
 # torch.export writes these with the sequence length baked in, so no streaming is possible
-_EXPORT_BAKES_LENGTH = {
-    "enhancement_encoder_decoder": "torch.export bakes T into the reshape after nn.GRU ([1, 40, 8, 4])",
-}
+# (an nn.GRU / LSTM used to be one: export_for_streaming now exports it as an opaque op, rnn_ops.py)
+_EXPORT_BAKES_LENGTH = {}
 
 
 def _entries(errors: bool):
