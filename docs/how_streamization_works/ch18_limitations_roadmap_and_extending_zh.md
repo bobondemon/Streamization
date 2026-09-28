@@ -46,14 +46,14 @@
 
 `GroupNorm` / `InstanceNorm` 在禁止表裡與 (c) 的項目排在一起，但其實屬於 (a)：它們沿 `(C, T)` / `T` 做 normalise。
 
-### 1.2 「Notes / limitations」解讀（`README.md:295-302`）
+### 1.2 「Notes / limitations」解讀（`README.md:317-323`）
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`StreamConv`、`StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
 3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:383`）。
 4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
-### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:304-322`）
+### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:325-334`；PT2E 相關項目在 `docs/pt2e_zh.md` 的「Roadmap」）
 
 * **靜態 shape 的 steady-state graph** — 已實作。`specialize`（`steady.py:166-254`）用 `fx.Interpreter` 在 steady state 跑一次 forward graph，把每個 python 整數節點換成它的值，移除變成 no-op 的 `narrow` / `pad` / `cat` 成員與為空的 state；`warm_up`（`steady.py:107-135`）找出到達這個狀態前的呼叫次數。`SteadyRunner`（`runner.py:64`）先用動態 graph 跑暖機再切換。暖機本身也已實作（`static_warmup=True`）：`specialize` 把每個暖機呼叫凍結在它之前的 state（`WarmupGraph`，`steady.py:38`），並保留所有 state 作為輸出，因為暖機呼叫會把一開始為空的 state 填滿；lower 後的部署除了 flush 以外不再需要 eager graph。尚未處理的是靜態的 flush graph。
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `upsample_spec`（`registry/handlers/resample.py:58-59`）的 mode 檢查。

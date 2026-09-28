@@ -45,7 +45,7 @@
 | $k_{\mathrm{eff}}$ | $d (k - 1) + 1$（dilation $d$） | 擴張後的 kernel | `temporal.py:33`、`registry/handlers/window.py:15-16` `window_spec` | [ch03 §1.2](ch03_receptive_field_single_path_zh.md) |
 | $k_{\mathrm{fwd}}$ | $\max(k_{\mathrm{eff}}, s)$ — forward 呼叫中用來 *計數* 的 kernel | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics_zh.md)、[ch11 §1.3](ch11_analysis_counts_and_states_zh.md) |
 | 輸出摘要 | `S_out`、`receptive_field`、`lookahead` 讀 `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass_zh.md) |
-| 界限品質 | 整數 stride 路徑上是緊的；跨過 `CONVT` / `UPSAMPLE` 只保證真正的依賴 $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$（superset） | — | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
+| 界限品質 | 整數 stride 路徑上是緊的；跨過 `CONVT` / `UPSAMPLE` 只保證真正的依賴 $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$（superset） | — | `README.md:323`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
 
 ## A.3 各 `Kind` 的正向 receptive-field 規則（`_pass_rf`，`streamization/analysis.py:108-153`）
 
@@ -139,12 +139,12 @@ window 鏈的封閉式（`tests/test_analysis.py:33-46`；[ch06 §1.2](ch06_exac
 
 | 檢查 | 值 | 程式碼 | 章節 |
 |---|---|---|---|
-| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:148-177` `verify_equivalence`（`:107`）、`README.md:230` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
+| 串流 vs offline | fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對 **任何** 切塊方式（含空 chunk）都成立 | `runner.py:148-177` `verify_equivalence`（`:107`）、`README.md:319` | [ch01 §1.1](ch01_overview_zh.md)、[ch14 §1.3](ch14_runner_and_report_zh.md) |
 | 長度 | 完全相等：shape 不符是 `AssertionError`，不是數值誤差 | `runner.py:173` | [ch14 §1.3](ch14_runner_and_report_zh.md) |
 | 測試用的 hop 集合 | $1, H, 2H, H + 1, \lfloor L/3 \rfloor, L$，加上長度 $0, \dots, 3H + 2$ 的隨機切塊 | `tests/conftest.py:12-47` | [ch15 §1.3](ch15_model_zoo_and_tests_zh.md) |
-| receptive-field 界限 | 整數 stride 路徑上是緊的；跨分數幀率時是 superset（`d ⊆ expected`） | `README.md:233`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
+| receptive-field 界限 | 整數 stride 路徑上是緊的；跨分數幀率時是 superset（`d ⊆ expected`） | `README.md:323`、`tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop_zh.md) |
 | 參考 backbone | 8 / 8 個模型的 `rf / S / −a` 與 `google-research/receptive_field` 相同 | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones_zh.md) |
-| Demucs adapter | sinc 重取樣器 vs `denoiser` 原版 `atol=1e-5`；adapter vs 原版 `forward` 在 valid length 上 `atol=1e-4`；串流 vs offline 最大絕對差 `7e-8`、SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`、`README.md:168` | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
+| Demucs adapter | sinc 重取樣器 vs `denoiser` 原版 `atol=1e-5`；adapter vs 原版 `forward` 在 valid length 上 `atol=1e-4`；串流 vs offline 最大絕對差 `7e-8`、SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`、`README.md:233` | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
 
 ## 下一頁
 

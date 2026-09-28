@@ -127,65 +127,28 @@ def causal_avg_emit(ec: EmitCtx):
 
 ## torch.export 與 PT2E 量化
 
-`streamize()` 也接受 `torch.export` 產生的 graph — `ExportedProgram`、`ep.module()`，或 PT2E 量化之後的結果 — 並以 **量化後的** offline 模型作為串流結果的驗證基準：
+`streamize()` 也接受 `torch.export` 產生的 graph，包含 PT2E 量化後的模型（PTQ 或 QAT），並以**量化後的** offline 模型驗證串流結果。串流模型還可以凍結成靜態 graph，lower 到整數 backend，例如 ExecuTorch + XNNPACK。
 
 ```python
 from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
 from streamization import export_for_streaming, streamize
 
-gm = export_for_streaming(model.eval(), x, time_dim=-1)   # 以動態的時間（與 batch）軸做 torch.export
-prepared = prepare_pt2e(gm, quantizer)
-for utt in calibration_set:                               # 也可以串流校正 — 見下
+gm = export_for_streaming(model.eval(), x, time_dim=-1)   # 以動態時間軸做 torch.export
+prepared = prepare_pt2e(gm, quantizer)                    # 例如 ExecuTorch 的 XNNPACKQuantizer
+for utt in calibration_set:
     prepared(utt)
-quantized = convert_pt2e(prepared)
-result = streamize(quantized, x)                          # q/dq op 是 pointwise；conv FIFO、RNN state 照常
+result = streamize(convert_pt2e(prepared), x)             # 串流化 int8 模型，用法同上
+
+steady = result.export_steady(hop=result.min_hop, static_warmup=True)   # 給 backend 的靜態 graph
+ep = steady.export()                                      # 暖機呼叫另有 steady.warmup[k].export()
 ```
 
-* 上面表格裡每一類 op 都有對應的 ATen 形式（`aten.conv1d.default`、`aten.slice.Tensor`、`aten.lstm.input`…）；74 個非報錯的 zoo 模型 export 後都能串流，其中 71 個量化後與量化的 offline 模型在 float32 捨入誤差內一致，大多數完全相同（`tests/test_export.py`、`tests/test_pt2e.py`）。
-* RNN：torch.export 會把每個 `nn.GRU / LSTM` 的序列長度寫死，並把權重匯出成常數副本，所以 `export_for_streaming` 把它們匯出成與 ATen 同 schema 的 `streamization::gru / lstm / ...` op — 長度保持動態，數值與梯度相同（QAT 可以訓練）。`SteadyGraph.export()` 會把它們轉回 ATen 給 backend；offline 圖請自己呼叫 `rnn_ops_to_aten`（`streamization/rnn_ops.py`）。
-* export 的鷹架 — 執行期的 shape guard、`aten._assert_*`、pytree codegen、dead node — 會被移除；不會修改 export 出來的模組本身。
-* 靜態量化沿時間是 pointwise：`convert_pt2e` 之後每個 scale / zero point 都是常數。per-channel 只要 channel 軸不是時間軸就沒問題。動態 per-tensor 量化（`choose_qparams`）會被拒絕 — 它的 scale 來自整條序列；per-token 動態量化在時間軸不是最後一維時可以串流。
-* *prepared* graph 也能串流化，所以可以 **用串流做校正**：min/max observer 與切塊方式無關，最後得到的 qparams 與 offline 相同。moving-average 與 histogram observer，以及 observer 仍啟用的 FakeQuantize，都與切塊方式有關，會被拒絕。`streamize()` 在自己的 shape probe 之後會還原所有 buffer，所以它自己不會去校正 observer。
-* **整數 state**（預設，`int_state=True`）：輸入是 `dequantize` 的 FIFO / delay line 改存 int8 幀、concat 之後才 decode — keeping buffer 降為四分之一，輸出逐 bit 相同，每個 conv 又直接讀 `dequantize` 的輸出。
-* QAT（`prepare_qat_pt2e`）：訓練完後以 `move_exported_model_to_eval` 與 `apply(disable_observer)` 讓每個 FakeQuantize 固定下來，graph 即可串流；它的 `convert_pt2e` graph（有無 `use_reference_representation=True` 皆可）也可以。串流 graph 仍保留 q/dq node；要 lower 時請用下面的 steady-state graph。
-* torch.export 會把大小為 1 的軸 specialize：要讓 batch 軸保持動態，範例的 batch 至少給 2。
+* PTQ 與 QAT 都支援，也可以用串流資料做校正。
+* 暫存的幀保持 int8；transposed conv 會改寫成和一般 conv 一樣能量化、能融合的形式；RNN 經過 `torch.export` 仍保持動態長度。
+* 在 XNNPACK 上，串流結果與 lower 到 XNNPACK 的 offline 模型逐 bit 相同。
+* 已在真實模型上驗證：GTCRN 在 VoiceBank-DEMAND 上，float 的 PESQ 為 2.87（與論文相同），mixed precision 的 QAT 為 2.76，而且每個量化模型串流後的分數都和它的 offline 模型完全相同。
 
-`examples/pt2e_crnn.py` 以 `examples/crnn.py` 的 CRNN 跑完整個流程（需要 `pt2e` extra：`uv pip install --python .venv/bin/python -e ".[pt2e]"`）。ATen / 量化的 handler 在 `streamization/registry/handlers/aten.py` 與 `quant.py`；細節見 `docs/pt2e.md`。
-
-真實模型 — `examples/gtcrn_pt2e.py`：GTCRN 與它的 VoiceBank-DEMAND checkpoint，用 ExecuTorch 的 `XNNPACKQuantizer` 量化（PTQ 與 QAT），以一個 STFT 幀為單位串流，在 824 對測試集上評分：
-
-| 模型 | PESQ | STOI | SI-SNR (dB) |
-|---|---|---|---|
-| float（論文：2.87 / 0.940 / 18.83） | 2.872 | 0.9404 | 18.81 |
-| PTQ int8，offline = 串流 | 1.479 | 0.8374 | 9.38 |
-| QAT int8，offline = 串流 | 1.646 | 0.8972 | 10.96 |
-| PTQ mixed，offline / 串流 | 2.439 / 2.440 | 0.9256 | 18.11 |
-| QAT mixed，offline = 串流 | 2.759 | 0.9324 | 18.48 |
-
-「mixed」把線性頻譜的輸入 / 輸出階段與 encoder 前幾層留在 float：全 int8 裝不下頻譜的動態範圍。每個串流模型的分數都與它的 offline 模型相同；逐波形看，q/dq 圖裡以 float 計算的 conv 偶爾會讓某個 quantize 捨入到不同的值（docs/pt2e.md，"A real model"）。在 XNNPACK 上，把暖機呼叫也 lower（`static_warmup=True`）後，串流結果與 XNNPACK 上的 offline 模型逐 bit 相同：int8 與 mixed 都是 640 / 640 幀（`examples/gtcrn_xnnpack.py`）。
-
-### Steady-state graph 與 lower 到整數 backend
-
-`forward_gm` 在執行期計算每個長度，因為暖機期間 FIFO 還在填。暖機之後、hop 為 `min_hop` 的倍數時，每個 shape 都固定，`export_steady` 就把 graph 特化到這個狀態：
-
-```python
-steady = result.export_steady(hop=4)             # 長度摺成常數，移除 no-op 的 narrow / pad
-ep = steady.export()                             # 靜態的 ExportedProgram：交給任何 PT2E backend
-lowered = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])     # ExecuTorch + XNNPACK
-runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走 eager，之後 steady 呼叫在裝置上
-
-steady = result.export_steady(hop=4, static_warmup=True)  # 另外每個暖機呼叫一個靜態 graph（steady.warmup）
-runner = SteadyRunner(result, steady, program=on_device, warmup_programs=warmup_on_device)   # 每次呼叫都在裝置上
-```
-
-* steady graph 以相同的值跑相同的 op，所以串流結果逐 bit 相同；steady 時為空的 state 會移出它的 signature（`steady.state_names`）。
-* 對量化 graph 而言，關鍵是移除 no-op：每個 conv 後的 `narrow` 與前面補 0 的 `pad`，原本把 backend 會融合的 `dequantize -> conv -> quantize` pattern 全部遮住；steady graph 裡的數量與 offline graph 相同。
-* 以 ExecuTorch + XNNPACK lower（`executorch` extra，`tests/test_lowering.py`）時，每個 conv 都在整數 delegate 裡執行；從暖機之後一個 receptive field 起，串流結果與 lower 到同一 backend 的 offline 模型逐 bit 相同（暖機呼叫跑的是 q/dq graph，捨入可能和 backend 差一個量化步階，FIFO 會把那些幀保留這麼久 — RNN 則是無限久）。使用 `static_warmup=True` 時，暖機呼叫也是靜態 graph、在 backend 上執行：串流結果從第一幀起就與 lower 後的 offline 模型相同（TCN、residual、含 GRU 的 CRNN、sub-pixel encoder-decoder）。`examples/pt2e_xnnpack.py` 在一個 TCN 與一個 encoder-decoder 上跑完整流程。
-* Transposed conv：原樣串流時，它是不含 bias 的 conv 加上 float 的 overlap-add（累加進 tail），沒有量化 kernel 能算這個。它的 **sub-pixel** 形式是同一個函數但沒有 overlap-add — 一個 `s·Cout` channel 的 conv、沿時間交錯 `s` 個相位、再做固定裁切（`streamization/rewrite.py`）— 所以 state 是 int8 的輸入 FIFO，backend 也能融合。完全等價（在 k / s / d / p / output_padding / groups 全網格、1d 與 2d 上 float64 誤差 1e-15），`min_hop`、lookahead 與輸出 rate 不變，含 pretrained Demucs dns48。
-  * **預設：** 對 `convert_pt2e` 的 graph 呼叫 `streamize` 時，每個*已量化*的 transposed conv 都以 sub-pixel 形式串流：int8 weight 只重新排列、scale 依相位重複、後面的 `relu` / `quantize` 移到交錯之前 — 整數運算相同，所以串流結果等於你做出的量化模型，在 XNNPACK 上也與該模型 lower 後逐 bit 相同。float 的 transposed conv 維持原樣。`streamize(..., subpixel_convtranspose=False)` 可關閉，`True` 則連 float 的也改寫。
-  * 另一種做法是 `export_for_streaming(..., subpixel_convtranspose=True)`，在 `prepare_pt2e` **之前**改寫，quantizer 看到的是一般 conv 並自己決定粒度：per-tensor weight 得到同一個模型，per-channel 則每個（相位, channel）一個 scale — 一個略有不同、更細的模型。
-  * 範例中的 encoder-decoder：原樣時 4 個 conv 只有 2 個可融合，兩種改寫都是 4 / 4。代價：每個輸入幀 `s·(⌊d(k-1)/s⌋+1)` 個 tap（原本 `k`）— `k` 為 `s` 的倍數（且 `d` 與 `s` 互質）時相同，否則會發出 `SubpixelCostWarning` 說明多多少與原因。
-* 限制：hop 與 batch 固定；flush 仍走 eager（暖機也是，除非 `static_warmup=True`）。
+運作原理、實測結果與限制：[docs/pt2e_zh.md](docs/pt2e_zh.md)（English: [docs/pt2e.md](docs/pt2e.md)）。需要 `pt2e` extra（lower 還需要 `executorch`）。
 
 ## 串流化你自己的 backbone
 
@@ -266,19 +229,14 @@ runner = SteadyRunner(result, steady, program=on_device, warmup_programs=warmup_
 * 「精確」指的是 fp32 下的 `torch.allclose(rtol=1e-5, atol=1e-6)`（不同 chunk 長度可能走到不同的 kernel）。
 * warm-up 期間 shape 會變；warm-up 之後且 hop 是 `min_hop` 的倍數時 shape 固定。
 * 只支援一個帶時間軸的 tensor 輸入；`init_state` 的 batch 大小預設為範例輸入的。
-* export 出來的 graph：只支援 pre-dispatch 形式（`ep.module()`，也就是 PT2E 用的），不支援 `run_decompositions()`；時間軸必須以動態方式 export。
+* export / 量化後的 graph 另有限制：見 [docs/pt2e_zh.md](docs/pt2e_zh.md#限制)。
 * receptive-field 的區間界限在整數 stride 的路徑上是緊的，跨分數 rate 時是超集合。
 
 ## Roadmap / TODO
 
-* ~~**靜態 shape 的 steady-state graph**~~（已完成：`export_steady`，見上），~~以及靜態的暖機 graph~~（已完成：`static_warmup=True`，串流結果從第一幀起就與 lower 後的 offline 模型相同）。待辦：靜態的 flush graph。
 * linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
 * 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
 * 對摺進 batch 維的幀做 conv / pool（沿頻率的逐幀 CNN）：和摺疊的 RNN 一樣是逐幀的，但目前會被拒絕，因為 window handler 只在空間軸上找時間。
 * 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
 * 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
-* ~~**PT2E 量化**~~（已完成，見上）。相關的待辦：
-  * ~~**整數 state**~~（已完成：由 `dequantize` 餵入的 FIFO / delay line 改存 int8 幀，bytes 為四分之一，輸出逐 bit 相同）。尚待處理：把 `dequantize` 往下推過與它精確可交換的 op（`relu`、layout op、常數 `pad`、max pooling），讓沒有標註這些 op 的 quantizer 也能用上。
-  * **window 統計量**：在 `W` 幀的有限 window 上計算的 observer 或動態量化 scale，本身就是一個 window op — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以 receptive field、lookahead 與 state 都能由現有公式得出。running 統計量（moving-average observer）則是因果的遞迴 state，和 RNN 一樣（`a = -inf`）。兩者目前都會被拒絕。
-  * **eager 的 torchao 量化**：經 `quantize_()` 轉換、帶 `AffineQuantizedTensor` 權重的模組（不是 PT2E graph）— 串流 wrapper（`StreamConv` 等）得改成重用量化後的權重。
-  * `run_decompositions()` 之後的 graph（core ATen：`aten.convolution`、`_native_batch_norm_legit_no_training`）。
+* ~~**PT2E 量化**~~（已完成，並提供給 backend 用的 steady-state 與靜態暖機 graph）。相關的待辦列在 [docs/pt2e_zh.md](docs/pt2e_zh.md#roadmap)。

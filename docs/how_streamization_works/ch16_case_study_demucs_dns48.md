@@ -63,7 +63,7 @@ Lookahead is a property of the *offline* model (`b` of the output node, ch06): t
 | second-length search | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
 | the example | `examples/demucs_dns48.py:63-156` `main` | clip → pad → normalise → streamize → 16 ms chunks → SNR → `DemucsStreamer` |
 | tests | `tests/test_pretrained_demucs_dns48.py:12`, `:28`, `:40` | resample equality, adapter == original, streams exactly |
-| README adapter recipe | `README.md:140-153` "Streamizing your own backbone" | the four kinds of glue |
+| README adapter recipe | `README.md:205-218` "Streamizing your own backbone" | the four kinds of glue |
 
 The docstring states the plan:
 

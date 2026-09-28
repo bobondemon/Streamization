@@ -265,7 +265,7 @@ The other window handlers differ only in where the numbers come from:
 
 `convt_spec` (`registry/handlers/resample.py:13-18`) stores `k_eff, s, p, op`, the four transposed-conv parameters of ch05. `_convt_module` rejects an explicit `output_size` at the call (`registry/handlers/resample.py:27-28`): it makes the output length depend on the caller rather than on the input length. `_convt_fn` (`registry/handlers/resample.py:39-52`) is the functional version.
 
-`upsample_spec` (`registry/handlers/resample.py:55-67`) accepts only: `mode` `"nearest"` or `"nearest-exact"`, a positive-integer `scale_factor` along time, and no `size`. Then output frame `j` is simply a copy of input frame `⌊j/f⌋`, which is ch05's `UPSAMPLE` rule. A linear-interpolation output frame blends two neighbouring input frames; it is on the README's TODO list (`README.md:240`).
+`upsample_spec` (`registry/handlers/resample.py:55-67`) accepts only: `mode` `"nearest"` or `"nearest-exact"`, a positive-integer `scale_factor` along time, and no `size`. Then output frame `j` is simply a copy of input frame `⌊j/f⌋`, which is ch05's `UPSAMPLE` rule. A linear-interpolation output frame blends two neighbouring input frames; it is on the README's TODO list (`README.md:327`).
 
 ### 2.7 RNN
 

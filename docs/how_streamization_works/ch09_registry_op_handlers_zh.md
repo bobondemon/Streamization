@@ -265,7 +265,7 @@ def _conv_module(nd: int):
 
 `convt_spec`（`registry/handlers/resample.py:13-18`）存下 `k_eff, s, p, op`，也就是第 5 章 transposed conv 的四個參數。`_convt_module` 拒絕呼叫時明確傳入的 `output_size`（`registry/handlers/resample.py:27-28`）：它讓輸出長度由呼叫端決定，而不是由輸入長度決定。`_convt_fn`（`registry/handlers/resample.py:39-52`）是 functional 版本。
 
-`upsample_spec`（`registry/handlers/resample.py:55-67`）只接受：`mode` 為 `"nearest"` 或 `"nearest-exact"`、沿時間的 `scale_factor` 是正整數、而且沒有指定 `size`。這時輸出幀 `j` 就是輸入幀 `⌊j/f⌋` 的複本，符合第 5 章的 `UPSAMPLE` 規則。線性插值的輸出幀要混合相鄰兩個輸入幀，目前列在 README 的待辦清單（`README.md:240`）。
+`upsample_spec`（`registry/handlers/resample.py:55-67`）只接受：`mode` 為 `"nearest"` 或 `"nearest-exact"`、沿時間的 `scale_factor` 是正整數、而且沒有指定 `size`。這時輸出幀 `j` 就是輸入幀 `⌊j/f⌋` 的複本，符合第 5 章的 `UPSAMPLE` 規則。線性插值的輸出幀要混合相鄰兩個輸入幀，目前列在 README 的待辦清單（`README.md:327`）。
 
 ### 2.7 RNN
 

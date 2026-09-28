@@ -36,7 +36,7 @@
 | `a`、`b`（receptive-field offsets，感受野偏移量） | 每個 node 的兩個 `Fraction`，使輸出幀 `j` 讀取網路輸入幀 `[j·S + a, j·S + b]`。純 conv 疊層時 `a ≤ 0 ≤ b`；RNN 之後 `a = −inf`。`−a` 是 Distill 的 effective padding，`b` 是 lookahead。`temporal.py:129-130`。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch10 §1.1](ch10_analysis_rf_pass_zh.md) |
 | adapter（轉接模組） | 一層薄薄的 `nn.Module`：保留 pre-trained 模型可串流的核心不動，把 utterance-level 的黏合碼（整段訊號的 normalisation、`valid_length` 的 padding / 裁切、strided 重取樣、動態 slice）移到外面或改寫成 convolution。`model_zoo/pretrained_demucs.py`。 | [ch16 §1.1](ch16_case_study_demucs_dns48_zh.md) |
 | `AlignmentError` | `_pass_rf` 發現 `SYNC` node 的帶時間軸輸入有不同的 `S`（Distill 式 11 不成立）時拋出。實務上幾乎碰不到：`S` 不同就代表長度不同，offline 模型早在 `ShapeProp` 就失敗了。`errors.py:27-33`、`analysis.py:123-126`。 | [ch04 §1.2](ch04_multipath_alignment_zh.md)、[ch07 §2.6](ch07_pipeline_and_data_structures_zh.md) |
-| allclose tolerance（容差） | 「exact」的定義：`torch.cat(outs + [flush])` 與 offline 輸出在 fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對任何切塊方式都成立；長度必須完全相等。`runner.py:148-177`、`README.md:230`。 | [ch14 §1.3](ch14_runner_and_report_zh.md) |
+| allclose tolerance（容差） | 「exact」的定義：`torch.cat(outs + [flush])` 與 offline 輸出在 fp32 下 `torch.allclose(rtol=1e-5, atol=1e-6)`，對任何切塊方式都成立；長度必須完全相等。`runner.py:148-177`、`README.md:319`。 | [ch14 §1.3](ch14_runner_and_report_zh.md) |
 | anchor（錨點）`j·S` | node 的輸出幀 `j` 所對應的網路輸入位置；receptive field `[j·S + a, j·S + b]` 就是相對於它表示的。相鄰錨點相距 `S`（Distill 式 10）。 | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | `AxisTrackingError` | 階段 1 無法追蹤時間軸穿過某個 node 時拋出：模型在第二個長度或 batch `B+1` 下跑不動、變動的維度不唯一、或各 `Kind` 的長度檢查（`_expected_out_len`）失敗。`errors.py:18-24`、`axis.py`。 | [ch08 §1.3](ch08_axis_tracking_zh.md)、[ch07 §2.6](ch07_pipeline_and_data_structures_zh.md) |
 

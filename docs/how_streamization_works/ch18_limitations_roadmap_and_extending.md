@@ -46,14 +46,14 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 `GroupNorm` / `InstanceNorm` sit in the forbidden tables next to (c) items but belong to (a): they normalise over `(C, T)` / `T`.
 
-### 1.2 The "Notes / limitations" explained (`README.md:295-302`)
+### 1.2 The "Notes / limitations" explained (`README.md:317-323`)
 
 1. **"Exact" is `allclose`, not bit-exact.** The streaming graph calls the *same* kernels (`StreamConv`, `StreamPool`, ch12) but on different tensor lengths per chunk, and PyTorch may pick a different algorithm (blocking / vectorisation) per length, so results can differ at the 1e-7 level. §3.3 shows `5.96e-08`.
 2. **Shapes vary during warm-up.** The FIFO starts with `pl` frames (ch06); until `N(T)` becomes affine the per-call output lengths change. After warm-up *and* with hops that are multiples of `min_hop`, every tensor length is constant — that is what the roadmap's static graph exploits.
 3. **One time-bearing input.** `run_shape_props` extends only `args[0]` along time (`axis.py:139`), and `analyze` takes `input_name` as the single placeholder with `extra["placeholder"]` (`analysis.py:383`).
 4. **Interval bounds are a superset on fractional paths.** `_pass_rf` propagates `[a, b]` as an interval (`analysis.py:132-149`). Along integer strides every frame in the interval is really used (ch17's autograd test), but after a `ConvTranspose` or `Upsample` different output phases use different subsets of the interval, and the union is reported.
 
-### 1.3 Roadmap: what each item would take in this code base (`README.md:304-322`)
+### 1.3 Roadmap: what each item would take in this code base (`README.md:325-334`; the PT2E items are in `docs/pt2e.md`, "Roadmap")
 
 * **Static-shape steady-state graph** — implemented. `specialize` (`steady.py:166-254`) runs the forward graph once in steady state with an `fx.Interpreter`, replaces every python-int node by its value, drops the `narrow` / `pad` / `cat` members that became no-ops and the states that are empty, and `warm_up` (`steady.py:107-135`) finds the number of calls before that state is reached. `SteadyRunner` (`runner.py:64`) runs the warm-up on the dynamic graph and then switches. The warm-up itself is implemented too (`static_warmup=True`): `specialize` freezes each warm-up call at the states before it (`WarmupGraph`, `steady.py:38`), keeping every state among the outputs because a warm-up call fills the ones that start empty, so a lowered deployment needs no eager graph except the flush. What is still open is a static flush graph.
 * **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b` unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame). `upsample_spec` (`registry/handlers/resample.py:58-59`) is where the mode check would be relaxed.

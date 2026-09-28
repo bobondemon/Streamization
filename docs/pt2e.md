@@ -1,8 +1,10 @@
 # Streamizing an exported / PT2E-quantized graph
 
+中文版：[pt2e_zh.md](pt2e_zh.md)
+
 Status: **supported** for the pre-dispatch graph that `torch.export` returns from
 `ep.module()` -- which is also what `prepare_pt2e` / `convert_pt2e` consume and produce.
-Measured on torch 2.13 + torchao 0.18.
+Measured on torch 2.13 + torchao 0.18 + ExecuTorch (the `pt2e` and `executorch` extras).
 
 ```python
 from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
@@ -11,11 +13,31 @@ from streamization import export_for_streaming, streamize
 gm = export_for_streaming(model.eval(), x, time_dim=-1)   # Dim.AUTO on time and batch
 prepared = prepare_pt2e(gm, quantizer)
 ...                                                       # calibrate, offline or on a stream
-result = streamize(convert_pt2e(prepared), x)
+result = streamize(convert_pt2e(prepared), x)             # q/dq ops are pointwise; conv FIFOs, RNN states as usual
+
+steady = result.export_steady(hop=4, static_warmup=True)  # static graphs for a backend (see "Lowering")
 ```
 
 `streamize()` also accepts an `ExportedProgram` directly (it calls
 `ep.module(check_guards=False)`), and a plain `ep.module()` graph with its guard.
+
+In short:
+
+* **Export.** Every op family streamize supports has its ATen form handled; the export scaffolding (runtime shape
+  guard, `aten._assert_*`, pytree codegen, dead nodes) is stripped on a copy. RNNs are exported as
+  `streamization::` ops so their length stays dynamic ([RNNs](#rnns-keeping-the-length-dynamic)).
+* **Quantization.** Static quantization is pointwise along time; the reference for the stream is the *quantized*
+  offline model ([Quantization](#quantization)). A model can be calibrated on a stream
+  ([Observers](#observers-calibrating-on-a-stream)); QAT graphs stream after training
+  ([QAT](#qat-and-the-order-of-the-steps)).
+* **Integer state.** A FIFO fed by a `dequantize` holds int8 frames: a quarter of the memory, the same output
+  ([Integer state](#integer-state)).
+* **Lowering.** `export_steady` freezes the stream into static graphs a backend lowers; on XNNPACK the stream
+  equals the lowered offline model bit for bit ([Lowering](#lowering-the-steady-state-graph)).
+* **Transposed convs** are rewritten to a sub-pixel form, so they quantize and fuse like convs
+  ([Transposed convs](#transposed-convs-the-sub-pixel-rewrite)).
+* **A real model**: GTCRN on VoiceBank-DEMAND, PTQ / QAT, streamed, and bit-exact on XNNPACK
+  ([GTCRN](#a-real-model-gtcrn-on-voicebank-demand)).
 
 ## What an exported graph changes, and where each is handled
 
@@ -387,18 +409,31 @@ LayerNorm, the float layers of the mixed model) included.
 Lowering the offline graph is the slow part: it unrolls the GRUs over all T frames (about 175 s + 22 s per frame
 here), which is why the comparison uses 32 frames rather than whole utterances.
 
+## Examples
+
+| script | what it runs | extras / time |
+|---|---|---|
+| `examples/pt2e_crnn.py` | the CRNN of `examples/crnn.py`: export, calibrate *on a stream*, convert, stream the int8 model, the steady graph | `pt2e`; seconds |
+| `examples/pt2e_xnnpack.py` | a causal TCN and an encoder-decoder (as is / sub-pixel before or after `convert_pt2e`) lowered to XNNPACK | `pt2e`, `executorch`; minutes |
+| `examples/gtcrn_pt2e.py` | GTCRN PTQ / QAT (int8 and mixed) on VoiceBank-DEMAND, 824 test pairs scored offline and streamed | `pt2e`, `executorch`, `gtcrn`; about an hour |
+| `examples/gtcrn_xnnpack.py` | GTCRN int8 / mixed on XNNPACK, stream vs offline bit for bit, eager vs static warm-up | `pt2e`, `executorch`, `gtcrn`; about 55 minutes |
+
+The ATen / quantization handlers are in `streamization/registry/handlers/aten.py` and `quant.py`, the export
+helpers in `streamization/export.py` and `rnn_ops.py`, the steady-state graphs in `streamization/steady.py`.
+
 ## Testing
 
-* `tests/test_export.py` (torch only): every non-error zoo model is exported *in float64* and
+* `tests/test_export.py` (torch only): every non-error zoo model (74) is exported *in float64* and
   streamed at the usual float64 tolerance; every error model still raises its error; plus
   the ATen argument forms and hand-built q/dq graphs. Exporting in float64 rather than
   converting afterwards matters: export bakes dtypes into the graph (an RNN's zero `h0`).
 * `tests/test_rnn_ops.py` (torch only): the `streamization::` RNN ops keep an exported GRU / LSTM / RNN
   (uni- and bidirectional, both layouts) runnable at another length with the module's values, train with its
   gradients, and turn back into ATen. `tests/test_pretrained_gtcrn.py` streams GTCRN's exported graph.
-* `tests/test_pt2e.py` (torchao, `pt2e` extra): every zoo model through
+* `tests/test_pt2e.py` (torchao, `pt2e` extra): every quantizable zoo model (71) through
   export -> prepare -> calibrate -> convert -> streamize, against the quantized offline
-  model; streaming calibration against offline calibration; the observer rejections. The
+  model -- to float32 rounding, most of them exactly; streaming calibration against offline
+  calibration; the observer rejections. The
   quantizer (`tests/pt2e_quantizer.py`) is the tests' own: torchao's reference quantizer is
   private (`torchao.testing`) and its GRU annotator assumes an explicit `h0`.
 
@@ -417,6 +452,21 @@ here), which is why the comparison uses 32 frames rather than whole utterances.
   the offline graph now and then (GTCRN above); bit-exactness needs integer accumulation, i.e. a backend -- and,
   for a model with an RNN, `static_warmup=True`.
 * Integer state needs the dequantize to feed the buffered op directly; it is not pushed through
-  an unquantized `relu`, a layout op or a pad in between (README roadmap).
+  an unquantized `relu`, a layout op or a pad in between (Roadmap).
 * Windowed statistics -- an observer or dynamic scale over a bounded window of frames -- are
-  rejected; they would be a WINDOW op of their own (roadmap).
+  rejected; they would be a WINDOW op of their own (Roadmap).
+* The steady-state graph has a fixed hop and batch; the flush always runs eagerly, the warm-up too unless
+  `static_warmup=True`.
+
+## Roadmap
+
+* **A static flush graph**, so that the end of a stream also runs on the backend.
+* **Pushing `dequantize` down** through ops that commute with it exactly (`relu`, layout ops, constant `pad`,
+  max pooling), so integer state also applies when a quantizer leaves those float.
+* **Windowed statistics**: an observer or a dynamic-quantization scale computed over a bounded window of `W`
+  frames is a window op in its own right -- sliding: `WINDOW(k=W, s=1)`, block-wise: `WINDOW(k=W, s=W)` -- so its
+  receptive field, lookahead and state follow from the existing formulas. A running statistic (moving-average
+  observer) is causal recurrent state, like an RNN (`a = -inf`). Both are rejected today.
+* **Eager torchao quantization**: `quantize_()`-converted modules carrying `AffineQuantizedTensor` weights (not a
+  PT2E graph) -- the streaming wrappers (`StreamConv`, ...) would have to reuse the quantized weight.
+* **Graphs after `run_decompositions()`** (core ATen: `aten.convolution`, `_native_batch_norm_legit_no_training`).

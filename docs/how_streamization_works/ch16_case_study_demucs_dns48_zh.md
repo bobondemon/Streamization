@@ -63,7 +63,7 @@ Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：�
 | 第二長度搜尋 | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
 | 範例 | `examples/demucs_dns48.py:63-156` `main` | 音檔 → pad → normalise → streamize → 16 ms chunk → SNR → `DemucsStreamer` |
 | 測試 | `tests/test_pretrained_demucs_dns48.py:12`、`:28`、`:40` | 重取樣相等、adapter == 原版、串流精確 |
-| README 的 adapter 食譜 | `README.md:140-153` "Streamizing your own backbone" | 四種黏合碼 |
+| README 的 adapter 食譜 | `README.md:205-218` "Streamizing your own backbone" | 四種黏合碼 |
 
 Docstring 說明了計畫：
 

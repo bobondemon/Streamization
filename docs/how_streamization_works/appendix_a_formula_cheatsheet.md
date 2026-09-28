@@ -45,7 +45,7 @@ The repo walks **forward** in topological order from the input ($S = 1,\ a = b =
 | $k_{\mathrm{eff}}$ | $d (k - 1) + 1$ (dilation $d$) | dilated kernel | `temporal.py:33`, `registry/handlers/window.py:15-16` `window_spec` | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | $k_{\mathrm{fwd}}$ | $\max(k_{\mathrm{eff}}, s)$ — kernel used for *counting* in forward calls | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | output summary | `S_out`, `receptive_field`, `lookahead` read `output_infos[0]` | — | `analysis.py:43-53` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
-| bound quality | tight on integer-stride paths; across `CONVT` / `UPSAMPLE` only true dependencies $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$ (a superset) | — | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
+| bound quality | tight on integer-stride paths; across `CONVT` / `UPSAMPLE` only true dependencies $\subseteq [\, \lceil j \cdot S + a \rceil,\ \lfloor j \cdot S + b \rfloor \,]$ (a superset) | — | `README.md:323`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
 
 ## A.3 Forward receptive-field rules per `Kind` (`_pass_rf`, `streamization/analysis.py:108-153`)
 
@@ -139,12 +139,12 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 
 | check | value | code | chapter |
 |---|---|---|---|
-| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:148-177` `verify_equivalence` (`:107`), `README.md:230` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
+| streamed vs offline | `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32, for **any** chunking (including empty chunks) | `runner.py:148-177` `verify_equivalence` (`:107`), `README.md:319` | [ch01 §1.1](ch01_overview.md), [ch14 §1.3](ch14_runner_and_report.md) |
 | lengths | exact: a shape mismatch is an `AssertionError`, not a numerical error | `runner.py:173` | [ch14 §1.3](ch14_runner_and_report.md) |
 | test hop set | $1, H, 2H, H + 1, \lfloor L/3 \rfloor, L$ plus random chunkings of length $0, \dots, 3H + 2$ | `tests/conftest.py:12-47` | [ch15 §1.3](ch15_model_zoo_and_tests.md) |
-| receptive-field bounds | tight on integer-stride paths; superset across fractional rates (`d ⊆ expected`) | `README.md:233`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
+| receptive-field bounds | tight on integer-stride paths; superset across fractional rates (`d ⊆ expected`) | `README.md:323`, `tests/test_analysis.py:173-181` | [ch05 §1.7](ch05_fractional_rates_and_min_hop.md) |
 | reference backbones | `rf / S / −a` equal to `google-research/receptive_field` on 8 / 8 models | `model_zoo/rf_backbones.py:41-50` `RF_REFERENCE` | [ch17 §3.1](ch17_case_study_rf_backbones.md) |
-| Demucs adapter | sinc resamplers vs `denoiser` originals `atol=1e-5`; adapter vs original `forward` `atol=1e-4` on valid lengths; streamed vs offline max abs diff `7e-8`, SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`, `README.md:168` | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |
+| Demucs adapter | sinc resamplers vs `denoiser` originals `atol=1e-5`; adapter vs original `forward` `atol=1e-4` on valid lengths; streamed vs offline max abs diff `7e-8`, SNR 109 dB | `tests/test_pretrained_demucs_dns48.py:16-17, 37`, `README.md:233` | [ch16 §1.1](ch16_case_study_demucs_dns48.md) |
 
 ## Next
 
