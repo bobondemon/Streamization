@@ -51,6 +51,15 @@ class TemporalSpec:
         return max(self.k_eff, self.s)
 
 
+def _batch_rows(d) -> int:
+    """Rows per batch item of a state-shape entry: 1 for 'B', k for 'B*k' (batch merged with a k-sized dim), else 0."""
+    if d == "B":
+        return 1
+    if isinstance(d, str) and d.startswith("B*"):
+        return int(d[2:])
+    return 0
+
+
 @dataclass
 class StateSpec:
     """One carried state tensor of the streaming graph."""
@@ -59,7 +68,7 @@ class StateSpec:
     owner: str                        # original node name
     role: str                         # fifo | sync | tail | drop | hold | h | c
     time_dim: Optional[int]           # None for RNN h/c
-    shape: tuple                      # example shape with 'B' for batch and 'T' for the time entry
+    shape: tuple                      # example shape with 'B' (or 'B*k') for batch and 'T' for the time entry
     dtype: torch.dtype
     init_frames: int = 0
     init_value: float = 0.0
@@ -86,8 +95,8 @@ class StateSpec:
         for d in self.shape:
             if isinstance(d, int):
                 n *= d
-            elif d == "B" and self.example_batch is not None:
-                n *= self.example_batch
+            elif _batch_rows(d) and self.example_batch is not None:
+                n *= self.example_batch * _batch_rows(d)
         return n * self.itemsize
 
     def concrete_shape(self, frames: int, batch_size: Optional[int] = None) -> tuple:
@@ -95,10 +104,10 @@ class StateSpec:
         for d in self.shape:
             if d == "T":
                 out.append(frames)
-            elif d == "B":
+            elif _batch_rows(d):
                 if batch_size is None:
                     raise ValueError(f"state '{self.name}' needs an explicit batch_size")
-                out.append(batch_size)
+                out.append(batch_size * _batch_rows(d))
             else:
                 out.append(d)
         return tuple(out)

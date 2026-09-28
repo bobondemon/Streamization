@@ -26,7 +26,7 @@ y_tail = runner.flush()         # 串流結尾：注入每一層的 right paddin
 `uv.lock` 鎖定所有相依套件，環境可重現；`.python-version` 把直譯器固定在 3.10（機器上沒有的話 uv 會自動下載）。
 
 ```bash
-uv sync --all-extras                                          # 依 uv.lock 建立 .venv：streamization + torch + numpy + pytest + soundfile + torchao + executorch
+uv sync --all-extras                                          # 依 uv.lock 建立 .venv：streamization + torch + numpy + pytest + soundfile + torchao + executorch + einops
 uv pip install --python .venv/bin/python --no-deps denoiser   # 選用：pre-trained 的 Demucs dns48（權重第一次使用時下載）
 ```
 
@@ -90,10 +90,11 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * layout：`transpose / permute / view / reshape / flatten / unsqueeze / squeeze / contiguous / getitem`（時間軸的裁切 `x[..., c:]`、`x[..., :-c]` 變成 delay / hold state）
 * window：`Conv1d / Conv2d`、`MaxPool / AvgPool`（1d / 2d）、`F.pad`、`ConstantPad*` — 時間可以是任一空間軸
 * 多輸入 op（`add`、`mul`、`cat`、`stack`、`where`…），自動分支對齊
-* `nn.RNN / GRU / LSTM`（單向；攜帶 hidden state）
+* `nn.RNN / GRU / LSTM`（單向；攜帶 hidden state），batch 與其他維度合併時也可以（`(B·F, T, C)`，每個頻率一條序列）
+* 把時間摺進 batch 維，用 `reshape` / `view` / `flatten` 做 `(B, T, F, C) -> (B·T, F, C)`：這些 row 是 batch-major 的幀，所以直到反向 reshape 之前都必須是逐幀的 op — pointwise / layout op，以及把這些 row 當成 *batch* 的 RNN（雙向也可以），就像 dual-path RNN 的 intra-frame 路徑
 * `ConvTranspose1d / 2d`（overlap-add，或 sub-pixel 改寫）、`nn.Upsample / F.interpolate`（`nearest`、整數倍），以及把時間與內側維度交錯的 reshape / flatten（`(…, T, s) -> (…, T·s)`，rate × s）
 
-以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、雙向 RNN、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
+以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
 ## 教它你自己的 op
 
@@ -192,14 +193,26 @@ runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走
 | keeping / working buffer | 187 KiB / 701 KiB，32 個 state tensor（skip-connection 的 delay line 最長 427 幀） |
 | 作者手寫的 `DemucsStreamer` | latency 41 ms，但對 offline 模型只有 7.7 dB SNR（running normalisation、較短的 lookahead） |
 
+### 真實 pre-trained 模型：GTCRN（ICASSP 2024）
+
+[`model_zoo/pretrained_gtcrn.py`](model_zoo/pretrained_gtcrn.py) 串流化 GTCRN（[Rong et al., "GTCRN: A Speech Enhancement Model Requiring Ultralow Computational Resources", ICASSP 2024](https://github.com/Xiaobin-Rong/gtcrn)，48 k 參數，DNS3 checkpoint）：這是 STFT domain 的模型，和 Demucs 是不同的家族 — 在 (時間, 頻率) 上的 2-D conv、時間上 causal 的 dilated conv、ConvTranspose2d decoder、沿時間的 GRU attention，以及兩個 dual-path RNN，其 intra-frame 的雙向 GRU 沿頻率跑，並且**把時間摺進 batch 維**。程式碼、checkpoint 與作者手寫的串流模型在第一次使用時從固定的 commit 下載。adapter 以相同的參數名稱重新宣告架構，只改寫無法 trace 的部分 — 沿頻率的 `nn.Unfold` 改成 one-hot depthwise conv、`torch.chunk` 改成 slice、`einops.rearrange` 改成 stack / flatten — 與官方 `GTCRN.forward` 逐 bit 相同（`tests/test_pretrained_gtcrn.py`）。STFT / iSTFT 留在外面，就像 Demucs 的 normalisation；串流單位是一個 STFT 幀。`.venv/bin/python examples/gtcrn_dns3.py` 用同一段 VOiCES 音檔執行：
+
+| | |
+|---|---|
+| 最小 hop / lookahead | 1 個 STFT 幀 = 16 ms / 0 幀（演算法 latency = 32 ms 的 STFT window） |
+| stream vs offline（1 幀 chunk） | float64：1e-14；float32：頻譜最大絕對差 2e-6，波形 SNR 120 dB |
+| keeping / working buffer | 70.5 KiB / 143 KiB，48 個 state tensor |
+| 作者手寫的 `StreamGTCRN` | cache 大小**同樣是 70.5 KiB**（conv / TRA-GRU / inter-RNN）；它的輸出與我們的相差 5e-7 |
+
 ## Model zoo
 
-`model_zoo/` 有 93 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
+`model_zoo/` 有 99 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
 
 ```bash
 .venv/bin/python -m pytest -p no:logging -p no:warnings
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # 需要安裝章節的選用套件，以及下載權重 / 音檔的網路
+.venv/bin/python examples/gtcrn_dns3.py     # 需要下載 GTCRN 程式碼 / checkpoint 與音檔的網路
 .venv/bin/python examples/rf_backbones.py
 ```
 
@@ -243,6 +256,7 @@ runner = SteadyRunner(result, steady, program=on_device)   # 暖機與 flush 走
 * ~~**靜態 shape 的 steady-state graph**~~（已完成：`export_steady`，見上）。相關的待辦：靜態的暖機 graph（每個暖機呼叫一個），讓暖機也能在裝置上跑，串流結果從第一幀起就與 lower 後的 offline 模型相同。
 * linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
 * 帶 KV cache 的 block-wise / causal attention（目前拒絕）。
+* 對摺進 batch 維的幀做 conv / pool（沿頻率的逐幀 CNN）：和摺疊的 RNN 一樣是逐幀的，但目前會被拒絕，因為 window handler 只在空間軸上找時間。
 * 多個帶時間軸的輸入；模型帶常數 `h0` 時允許 `init_state` 用不同的 batch 大小。
 * 跨分數 rate 路徑的精確（非區間）receptive-field 集合。
 * ~~**PT2E 量化**~~（已完成，見上）。相關的待辦：

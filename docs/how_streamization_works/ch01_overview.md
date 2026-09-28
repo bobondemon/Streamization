@@ -114,7 +114,7 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | entry point | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
 | stage calls | `__init__.py:53-55` | `classify_graph` → `analyze` → `build_graphs` |
 | result assembly | `__init__.py:60-67` | `StreamizeResult(...)`, then `Report.from_analysis` |
-| result type | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`, `runner()` |
+| result type | `streamization/temporal.py:161-190` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
 | equivalence check | `streamization/runner.py:129-158` `verify_equivalence` | used by every test |
 
@@ -220,7 +220,7 @@ Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame cal
 
 <details><summary>Answer</summary>
 
-`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:385-390`.)
+`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:395-400`.)
 </details>
 
 **E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in the middle!) and then `flush()`. Predict the number of frames emitted per call, then check.

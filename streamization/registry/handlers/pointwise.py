@@ -52,6 +52,15 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
     return h
 
 
+def _stack(ctx: NodeCtx) -> TemporalSpec:
+    """stack inserts a new axis at `dim` instead of joining along one, so no `dim` is along time: the
+    right-aligned time positions of the inputs and the output are all that must agree."""
+    tensors = list(ctx.node.args[0]) if len(ctx.node.args) > 0 else list(ctx.node.kwargs["tensors"])
+    if not any(isinstance(x, Node) and ctx.in_time(x) is not None for x in tensors):
+        return const_spec(ctx)
+    return elementwise_spec(ctx, tensors, check_align=True)
+
+
 def _linear(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
@@ -176,8 +185,9 @@ def install(reg) -> None:
         reg.function(f, _dim_op(pos))
     for m, pos in _REDUCE_METHODS.items():
         reg.method(m, _dim_op(pos))
-    for f in (torch.cat, torch.concat, torch.stack):
+    for f in (torch.cat, torch.concat):
         reg.function(f, _dim_op(1, is_cat=True))
+    reg.function(torch.stack, _stack)
 
     reg.function(torch.matmul, _matmul)
     reg.function(operator.matmul, _matmul)

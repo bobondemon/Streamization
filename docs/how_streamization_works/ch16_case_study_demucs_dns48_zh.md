@@ -41,7 +41,7 @@ Demucs dns48 四種都有。`DemucsStreamable` 把 pre-trained 的 encoder、LST
 
 Encoder 的五層無 padding `Conv1d(k=8, s=4)` 只有在（4 倍上取樣後的）長度符合 `85 + 256k` 時才會剛好吃完輸入；原始 `forward` 先 pad 到 `valid_length(L)` 再把輸出 trim 回去。Adapter 把兩者都刪了，所以必須在 valid length `L = 85 + 256·k` 下*呼叫*（`valid_length(80000) = 80213`、`valid_length(800) = 853`）。
 
-這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:134` 會嘗試一串步長：有給 `length_step` 就用它，否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
+這對 pipeline 的第 1 階段（第 8 章）很重要：軸追蹤會在 `L` 與第二個長度各跑一次模型。預設的第二長度是 `2L`，在這裡**不**合法（`2·853 = 1706 ≠ 85 + 256k`）。因此 `axis.py:135` 會嘗試一串步長：有給 `length_step` 就用它，否則先 `L`，再依序試 smooth number `2^a 3^b 5^c`，而且搜尋過就會警告。傳 `length_step=256` 可以跳過搜尋。
 
 ### 1.4 Offline 模型的 lookahead 對 latency 的意義
 
@@ -60,7 +60,7 @@ Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：�
 | 正規化 helper | `model_zoo/pretrained_demucs.py:117-119` `normalise` | `x / (floor + std)`，回傳 `std` |
 | 載入 + 保護 | `model_zoo/pretrained_demucs.py:122-131` `load_dns48` | 缺 `denoiser` / 權重時丟 `ZooUnavailable` |
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`、`length_step=256` |
-| 第二長度搜尋 | `streamization/axis.py:127-157` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
+| 第二長度搜尋 | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
 | 範例 | `examples/demucs_dns48.py:63-156` `main` | 音檔 → pad → normalise → streamize → 16 ms chunk → SNR → `DemucsStreamer` |
 | 測試 | `tests/test_pretrained_demucs_dns48.py:12`、`:28`、`:40` | 重取樣相等、adapter == 原版、串流精確 |
 | README 的 adapter 食譜 | `README.md:140-153` "Streamizing your own backbone" | 四種黏合碼 |
@@ -137,7 +137,7 @@ def demucs_dns48_pretrained():
 以及 `length_step` 可以短路掉的第二長度搜尋：
 
 ```python
-# streamization/axis.py:134-146
+# streamization/axis.py:135-147
 steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
 first_err = None
 for d in steps:
@@ -237,7 +237,7 @@ keeping buffer     = 186.9 KiB steady, 250.1 KiB max (32 state tensors)
 working buffer     = 700.9 KiB (peak at 'cat_23')
 ```
 
-Keeping buffer 主要來自 U-Net 的 skip connection（報表第 64-69 行）：
+Keeping buffer 主要來自 U-Net 的 skip connection（報表第 66-70 行）：
 
 ```
   add:   permute_1 [-inf, 680] centre=- delay=0 | encoder_0_7 [-333/4, 680] centre=2387/8 delay=0  -> aligned
@@ -247,7 +247,7 @@ Keeping buffer 主要來自 U-Net 的 skip connection（報表第 64-69 行）�
   add_4: decoder_3_3 [-inf, 680] centre=- delay=0 | encoder_0_3 [-333/4, 85] centre=7/8 delay=427 (max 595)  -> aligned
 ```
 
-每個 encoder 輸出都遠早於對應的 decoder 輸出就緒（後者要等完整的 encoder lookahead 680 個樣本），所以被延遲：以各自的 rate 計為 5、25、105、427 幀 —— `add_4` 的 427 幀 48-channel float tensor 是 `427 × 48 × 4 = 81 984` bytes，最大的單一 state（表格第 53 行）。沒有任何分支被標 `MISALIGNED`：LSTM 分支沒有中心，判準自然成立，而這些 delay 純粹是 lookahead 的記帳，不是不對稱的 padding。
+每個 encoder 輸出都遠早於對應的 decoder 輸出就緒（後者要等完整的 encoder lookahead 680 個樣本），所以被延遲：以各自的 rate 計為 5、25、105、427 幀 —— `add_4` 的 427 幀 48-channel float tensor 是 `427 × 48 × 4 = 81 984` bytes，最大的單一 state（表格第 54 行）。沒有任何分支被標 `MISALIGNED`：LSTM 分支沒有中心，判準自然成立，而這些 delay 純粹是 lookahead 的記帳，不是不對稱的 padding。
 
 ### 3.3 串流音檔，以及官方 streamer
 
@@ -309,8 +309,8 @@ official vs offline SNR = 7.7 dB
 `y_ref` 是原始的 `Demucs.forward`（正規化包含在內）；串流的是 adapter，輸入是正規化後的 `xn`，輸出再乘回 `std`。
 
 * 前兩次 256 樣本的呼叫什麼都不吐（512 < 763.25）；第三次已看到 768 個樣本，吐出 173 幀 —— 這是第 11 章的逐 node FIFO 模擬，不是第 6 章 §1.2 的閉式解（閉式解只對單純的 window 鏈成立）。之後每次 256 幀。
-* `7.02e-08` / `109.2 dB` 與存檔報表完全一致（報表第 77-79 行）。
-* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:145`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
+* `7.02e-08` / `109.2 dB` 與存檔報表完全一致（報表第 78-80 行）。
+* 不給 `length_step` 時，smooth-number 搜尋落在 `256` 並警告（`axis.py:146`）—— 結果相同，多一個警告和幾次 `ShapeProp`。
 * 官方 streamer 以 597 樣本的 frame（37.3 ms）工作，resample lookahead 64 樣本（總計 41.3 ms），也就是它*近似*了 sinc，並用 running std 做正規化；對同一個 offline 輸出量測只有 7.7 dB。我們的串流之所以精確，是因為正規化在 graph 外面、用的是 offline 模型同一個 `std` —— 這也是誠實的但書：實際部署必須選一個*因果的*正規化，而 adapter 正好指出這個選擇住在哪裡（`normalise`，一行）。
 
 ### 3.4 三個測試
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>參考解答</summary>
 
-`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:399-399`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
+`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:406-406`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
 </details>
 
 **E4.** 驗算 `add_4` 的 keeping bytes：`encoder_0_3` 輸出的 427 幀。channel 數是多少？為什麼 warm-up 期間的最大值（595 幀）會超過 steady 值？

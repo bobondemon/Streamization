@@ -504,7 +504,7 @@
   "torch._ops.aten.aten::squeeze": "layoutspec",
   "torch._ops.aten.aten::squeeze.dim": "layoutspec",
   "torch._ops.aten.aten::squeeze.dims": "layoutspec",
-  "torch._ops.aten.aten::stack": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=True)",
+  "torch._ops.aten.aten::stack": "stack",
   "torch._ops.aten.aten::std": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::std.correction": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::std.dim": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
@@ -790,7 +790,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.sqrt": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.square": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.squeeze": "layoutspec",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.stack": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=True)",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.stack": "stack",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.std": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.std_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.stft": "forbidden(reason='stft over time is not streamable')",
@@ -987,7 +987,7 @@
   "torch.sqrt": "elementwisespec",
   "torch.square": "elementwisespec",
   "torch.squeeze": "layoutspec",
-  "torch.stack": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=True)",
+  "torch.stack": "stack",
   "torch.std": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.std_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.stft": "forbidden(reason='stft over time is not streamable')",
@@ -1476,7 +1476,7 @@
    "flatten",
    [],
    [
-    "flatten / nn.Flatten: an interleave when it merges time with inner dims, else a layout op."
+    "flatten / nn.Flatten: an interleave when it merges time with inner dims, a fold when it merges time\n    into the batch dim just outside it, else a layout op."
    ]
   ],
   "flattenmodule": [
@@ -2260,10 +2260,13 @@
     "RNN dropout in training mode is not supported; call .eval() before export",
     "RNN expects time axis ",
     "RNN initial state must be zeros or a constant attribute",
+    "RNN runs along a time axis that is folded into the batch dim",
     "_rnn_fn.<locals>.h.<locals>.<genexpr>",
+    "an RNN over frames folded into the batch dim takes no initial state (one per frame)",
     "bidirectional RNN is not streamable",
     "final_state_outputs",
     "flat_outputs",
+    "folded",
     "h0",
     "outputs",
     "rnn",
@@ -2284,10 +2287,13 @@
     "RNN dropout in training mode is not supported; call .eval() before export",
     "RNN expects time axis ",
     "RNN initial state must be zeros or a constant attribute",
+    "RNN runs along a time axis that is folded into the batch dim",
     "_rnn_fn.<locals>.h.<locals>.<genexpr>",
+    "an RNN over frames folded into the batch dim takes no initial state (one per frame)",
     "bidirectional RNN is not streamable",
     "final_state_outputs",
     "flat_outputs",
+    "folded",
     "h0",
     "outputs",
     "rnn",
@@ -2304,6 +2310,7 @@
     "RNN initial state must be None or a constant attribute",
     "bidirectional RNN is not streamable",
     "final_state_outputs",
+    "folded",
     "get_attr",
     "h0",
     "hx",
@@ -2351,6 +2358,15 @@
    [],
    [
     "softmax along the time axis"
+   ]
+  ],
+  "stack": [
+   "stack",
+   [],
+   [
+    "_stack.<locals>.<genexpr>",
+    "stack inserts a new axis at `dim` instead of joining along one, so no `dim` is along time: the\n    right-aligned time positions of the inputs and the output are all that must agree.",
+    "tensors"
    ]
   ],
   "upsamplebysize": [

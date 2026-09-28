@@ -29,7 +29,7 @@ from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
-from .pointwise import _batchnorm_fn, _dim_op, _layernorm_fn, _linear, _matmul
+from .pointwise import _batchnorm_fn, _dim_op, _layernorm_fn, _linear, _matmul, _stack
 from .resample import _convt_fn, upsample_spec
 from .shape import _flatten, _size, _view
 from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn
@@ -240,7 +240,8 @@ def install(reg) -> None:
     each(_CONST, const_spec, P_FALLBACK)
     for name, pos in _REDUCE.items():
         each([name], _dim_op(pos))
-    each(["cat", "concat", "concatenate", "stack"], _dim_op(1, is_cat=True, default_dim=0))
+    each(["cat", "concat", "concatenate"], _dim_op(1, is_cat=True, default_dim=0))
+    each(["stack"], _stack)
     each(["glu"], _dim_op(1, default_dim=-1))
     each(["diff"], _dim_op(2, default_dim=-1))
     reg.function(aten.max.other, elementwise_spec)      # max(a, b) is binary, not a reduction

@@ -209,7 +209,20 @@ class _Builder:
             as_tuple = len(n.args) == 2 and isinstance(n.args[1], (tuple, list))
             xn = self.lookup(x)
             shape = list(map_arg(shape, self.lookup))
-            shape[spec.out_time_dim] = self.size(xn, t_in)
+            for i, d in enumerate(shape):            # a -1 is ambiguous in an empty chunk; the other dims are fixed
+                if isinstance(d, int) and d == -1 and i not in (spec.out_time_dim, info.batch_dim):
+                    shape[i] = info.shape[i]
+            fold = spec.extra.get("fold")            # time folded into / unfolded from the batch dim
+            if fold is None:
+                shape[spec.out_time_dim] = self.size(xn, t_in)
+            elif fold[0] == "fold":
+                shape[spec.out_time_dim] = self.mul(self.size(xn, fold[1]), self.size(xn, t_in))
+            else:
+                bsz = shape[fold[1]]
+                if isinstance(bsz, int) and bsz <= 0:
+                    raise UnsupportedOpError(n.name, "unfolding time from the batch dim needs an explicit batch size "
+                                                     "(not -1) in the reshape")
+                shape[spec.out_time_dim] = self.floordiv(self.size(xn, t_in), bsz)
             args = (xn, tuple(shape)) if as_tuple else (xn, *shape)
             new = self.g.create_node(n.op, n.target, args, map_arg(n.kwargs, self.lookup), n.name)
             new.meta = dict(n.meta)

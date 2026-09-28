@@ -164,7 +164,7 @@ def build(self) -> Graph:
 4. **輸出**：`emit_output` 把回傳值改成 `(原本的輸出, *新 state)`，順序同樣是 `state_specs`：
 
 ```python
-# streamization/builder.py:220-223
+# streamization/builder.py:233-236
 def emit_output(self, n: Node):
     out = map_arg(n.args[0], self.lookup)
     states = [self.state_out[st.name] for st in self.an.state_specs]
@@ -210,7 +210,7 @@ def _emit(self, n: Node) -> None:
 
 （`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面兩個特例：
 
-* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:445-449`）放進 `root`，再複製 node。
+* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:458-462`）放進 `root`，再複製 node。
 * 對 tuple 做 `getitem`：RNN 的 emitter 會在 `env` 裡存一個 *新 node 的 tuple*，之後的 `y[0]` 在建圖時直接取出對應的 node，不產生新 node。第 13 章會用到，本章可以忽略。
 
 ### 1.4 長度算術：值為整數的 node 與常數摺疊
@@ -281,7 +281,7 @@ def pad_time(self, x: Node, dim: int, rank: int, left, right, value: float = 0.0
 **預設：原樣複製。** 最後一行：
 
 ```python
-# streamization/builder.py:218
+# streamization/builder.py:231
 self.env[n] = self._copy_with(n, {})
 ```
 
@@ -401,7 +401,7 @@ state'   = narrow(buf, t, consumed, L − consumed)      ⑤
 ```
 
 ```python
-# streamization/builder.py:253-274
+# streamization/builder.py:266-287
 def emit_window(self, n: Node, info: NodeInfo):
     spec: TemporalSpec = info.spec
     t = spec.time_dim
@@ -428,15 +428,15 @@ def emit_window(self, n: Node, info: NodeInfo):
 
 | 步驟 | 行 | 做什麼 |
 |---|---|---|
-| 準備 | `builder.py:254-261` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:291-296`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0）— 整數 state（見下）時 `x` 是 dequantize 的整數輸入，`v` 是整數的 padding 值 |
+| 準備 | `builder.py:267-274` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:304-309`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0）— 整數 state（見下）時 `x` 是 dequantize 的整數輸入，`v` 是整數的 padding 值 |
 | ① | `builder.py:262` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
-| ①' | `builder.py:263-264` | 只在 flush：補上 `pr` 個 right padding 幀 |
-| ② | `builder.py:265-267` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
-| ③ | `builder.py:268` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉。整數 state 時接著由 `_decode` 在補好的 buffer 上重新發出 dequantize |
-| ④ | `builder.py:269-270` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
-| ⑤ | `builder.py:271-274` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
+| ①' | `builder.py:276-277` | 只在 flush：補上 `pr` 個 right padding 幀 |
+| ② | `builder.py:278-280` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
+| ③ | `builder.py:281` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉。整數 state 時接著由 `_decode` 在補好的 buffer 上重新發出 dequantize |
+| ④ | `builder.py:282-283` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
+| ⑤ | `builder.py:284-287` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
 
-**整數 state。** 量化 graph（`docs/pt2e.md`）裡 conv 的輸入常是 `dequantize(q)`。這時第 11 章 §1.5 讓 FIFO 用 `q` 的整數 dtype 與整數 padding 值（`spec.extra["int_state"]`），這裡唯一的差別是 decode 的位置：`x` 是 `q`（第 258 行）、`v` 是整數 padding（第 261 行），`_decode`（`builder.py:276-281`）在 compute 之前把原本的 dequantize 複製到補好的 buffer 上（第 268 行）。dequantize 是逐元素運算，所以 compute 看到的值逐 bit 相同；int8 時 state 只有四分之一的 bytes，且 dequantize 直接餵 conv。沒有 decoder 時 `_decode` 原樣回傳輸入，也就是上面的 float 路徑。
+**整數 state。** 量化 graph（`docs/pt2e.md`）裡 conv 的輸入常是 `dequantize(q)`。這時第 11 章 §1.5 讓 FIFO 用 `q` 的整數 dtype 與整數 padding 值（`spec.extra["int_state"]`），這裡唯一的差別是 decode 的位置：`x` 是 `q`（第 258 行）、`v` 是整數 padding（第 261 行），`_decode`（`builder.py:289-294`）在 compute 之前把原本的 dequantize 複製到補好的 buffer 上（第 268 行）。dequantize 是逐元素運算，所以 compute 看到的值逐 bit 相同；int8 時 state 只有四分之一的 bytes，且 dequantize 直接餵 conv。沒有 decoder 時 `_decode` 原樣回傳輸入，也就是上面的 float 路徑。
 
 **flush graph（`final=True`）的三處不同**（第 6 章 §1.4）：
 
@@ -511,7 +511,7 @@ class StreamConv(nn.Module):
 recipe 和 handler 放在同一個 registry 裡，以 `(Kind, recipe_args["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
 
 ```python
-# streamization/builder.py:283-289
+# streamization/builder.py:296-302
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
     """Hand the buffered, padded input to the op's registered recipe."""
     recipe = lookup_recipe(Kind.WINDOW, spec, n)
@@ -586,7 +586,7 @@ def new_module(self, name: str, m: nn.Module) -> str:
 以 CRNN 的 hop 4 為例（每次呼叫 `c1` 吐 2 幀）：第一次呼叫 `relu_1` 還是 0 幀、`relu` 的 buf 是 `0 + 1 = 1` 幀，`m = 0`，`add` 輸出 0 幀、state 留 1 幀；之後每次 `relu_1` 有 2 幀、`relu` 的 buf 是 `1 + 2 = 3` 幀，`m = 2`，state 永遠留 1 幀。
 
 ```python
-# streamization/builder.py:226-250
+# streamization/builder.py:239-263
 def emit_sync(self, n: Node, info: NodeInfo):
     self._register_module_node(n)
     by_src = {st.name.split(f"_{n.name}_sync_", 1)[1]: st for st in info.states}
@@ -626,7 +626,7 @@ def emit_sync(self, n: Node, info: NodeInfo):
 最後，`build_graphs` 把上面的一切組起來：
 
 ```python
-# streamization/builder.py:452-463
+# streamization/builder.py:465-476
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -650,15 +650,15 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | 觀念 | 程式碼（`streamization/builder.py`） | 本章 |
 |---|---|---|
 | builder 帶的狀態 | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| 四個步驟 | `builder.py:118-144` `build`、`builder.py:220-223` `emit_output` | §1.3 |
+| 四個步驟 | `builder.py:118-144` `build`、`builder.py:233-236` `emit_output` | §1.3 |
 | 依 `Kind` 分派 | `builder.py:146-176` `_emit`（`get_attr` 在 `builder.py:151-154`，tuple `getitem` 在 `builder.py:156-158`） | §1.3 |
 | 整數算術與常數摺疊 | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
 | tensor 小工具 | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
 | 複製與三個修正 | `builder.py:178-186` `lookup / _copy_with`、`builder.py:188-194` `_register_module_node`、`builder.py:197-218` `emit_copy` | §1.5 |
-| window 的 FIFO 子圖 | `builder.py:253-274` `emit_window`、`builder.py:291-296` `_time_src` | §1.6 |
-| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:283-286` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:108-115` `new_module` | §1.7 |
-| 分支對齊 | `builder.py:226-250` `emit_sync` | §1.8 |
-| 兩張 graph、共用 root | `builder.py:452-463` `build_graphs` | §1.9 |
+| window 的 FIFO 子圖 | `builder.py:266-287` `emit_window`、`builder.py:304-309` `_time_src` | §1.6 |
+| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:296-299` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:108-115` `new_module` | §1.7 |
+| 分支對齊 | `builder.py:239-263` `emit_sync` | §1.8 |
+| 兩張 graph、共用 root | `builder.py:465-476` `build_graphs` | §1.9 |
 
 ## 3. 手算範例
 
@@ -824,7 +824,7 @@ wrapper 由 `new_module` 登記（§1.7）：每張 graph 都建一個新的 `St
 
 <details><summary>參考解答</summary>
 
-(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:170-171`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
+(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:179-180`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
 </details>
 
 ## 下一章

@@ -154,8 +154,8 @@ A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames a
 
 | concept | code | note |
 |---|---|---|
-| `S, a, b` fields | `streamization/temporal.py:119-121` `NodeInfo.S/a/b` | `Fraction` (fractional `S` appears in chapter 5); `a = −inf` for RNNs |
-| `rf`, `lookahead` | `streamization/temporal.py:139-149` | `b − a + 1` (`inf` when `a = −inf`); `max(b, 0)` |
+| `S, a, b` fields | `streamization/temporal.py:128-130` `NodeInfo.S/a/b` | `Fraction` (fractional `S` appears in chapter 5); `a = −inf` for RNNs |
+| `rf`, `lookahead` | `streamization/temporal.py:148-158` | `b − a + 1` (`inf` when `a = −inf`); `max(b, 0)` |
 | `k_eff` (dilation) | `streamization/registry/handlers/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
 | reading `k, s, d, pl` off a conv | `streamization/registry/handlers/window.py:33-45` (inside `_conv_module`) | the time-axis entry; how `"same"` is split |
 | input node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
@@ -225,7 +225,7 @@ elif k is Kind.WINDOW:
 `rf` and `lookahead` are properties of `NodeInfo` computed from `a, b`:
 
 ```python
-# streamization/temporal.py:139-149
+# streamization/temporal.py:148-158
 @property
 def rf(self) -> Optional[float]:
     if self.a is None or self.b is None:

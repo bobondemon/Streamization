@@ -169,3 +169,49 @@ def multi_rate_fusion():
             s_t = self.slow_t(s)
             return self.mix(torch.cat([f, s_up, s_t], 1))
     return M()
+
+
+@register("dual_path_rnn", randn(2, 2, 24, 12), time_dim=2, tags={"speech", "2d", "rnn", "fold"})
+def dual_path_rnn():
+    """DPRNN block on (B, C, T, F): an intra-frame bidirectional LSTM over frequency with time folded into the batch,
+    then an inter-frame GRU over time with frequency merged into the batch (DPCRN / GTCRN / LiSenNet pattern)."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inp = nn.Conv2d(2, 8, (3, 3), padding=(1, 1))
+            self.intra = nn.LSTM(8, 4, batch_first=True, bidirectional=True)
+            self.intra_ln = nn.LayerNorm((12, 8))
+            self.inter = nn.GRU(8, 8, batch_first=True)
+            self.inter_ln = nn.LayerNorm((12, 8))
+            self.out = nn.Conv2d(8, 2, 1)
+
+        def forward(self, x):                           # (B, 2, T, F)
+            y = self.inp(x).permute(0, 2, 3, 1)         # (B, T, F, C)
+            B, T, Fq, C = y.shape
+            h, _ = self.intra(y.reshape(B * T, Fq, C))  # (B*T, F, C): every frame on its own
+            y = y + self.intra_ln(h.reshape(B, T, Fq, C))
+            z = y.permute(0, 2, 1, 3).reshape(B * Fq, T, C)
+            z, _ = self.inter(z)                        # (B*F, T, C): every frequency on its own
+            z = z.reshape(B, Fq, -1, C).permute(0, 2, 1, 3)
+            y = y + self.inter_ln(z)
+            return self.out(y.permute(0, 3, 1, 2))      # (B, 2, T, F)
+    return M()
+
+
+@register("framewise_fold_flatten", randn(2, 30, 6, 4), time_dim=1, tags={"speech", "rnn", "fold"})
+def framewise_fold_flatten():
+    """Time folded into the batch with flatten(0, 1), a frame-wise bidirectional GRU and its final state, a folded
+    reshape in between, unfolded with the batch size read from the input."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g = nn.GRU(4, 3, bidirectional=True, batch_first=True)
+            self.fc = nn.Linear(6, 4)
+
+        def forward(self, x):                           # (B, T, F, C)
+            f = x.flatten(0, 1)                         # (B*T, F, C)
+            y, h = self.g(f)                            # y: (B*T, F, 6), h: (2, B*T, 3)
+            gate = torch.sigmoid(h.transpose(0, 1).reshape(f.shape[0], 1, 6))
+            y = self.fc(y * gate).reshape(f.shape[0], -1)   # (B*T, F*C)
+            return y.view(x.shape[0], -1, 6, 4) + x
+    return M()

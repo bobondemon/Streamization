@@ -80,7 +80,7 @@ registry/
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`、`h0` |
 | 索引 / shape 整數 | `registry/handlers/shape.py:18-102` `_getitem`、`registry/handlers/shape.py:105-115` `_getattr`、`registry/handlers/shape.py:118-127` `_size`、`registry/handlers/shape.py:130-135` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
-| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:55-62` `_linear`、`registry/handlers/pointwise.py:65-86` `_matmul`、`registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
+| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:64-71` `_linear`、`registry/handlers/pointwise.py:74-95` `_matmul`、`registry/handlers/pointwise.py:95-142` norm / softmax / GLU | |
 | 表 | `registry/handlers/names.py` 清單；各 op 模組的 `install(reg)` | |
 | registry 物件 | `registry/tables.py:42-128` `Registry`、priority band `:23-26` | |
 | 擴充 API | `registry/core.py:76-118` `register_pointwise`、`register_handler`、`handler_for`、`scoped` | |
@@ -270,15 +270,17 @@ def _conv_module(nd: int):
 ### 2.7 RNN
 
 ```python
-# streamization/registry/handlers/recurrent.py:14-39
+# streamization/registry/handlers/recurrent.py:14-41
 def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
         return const_spec(ctx)
     m = ctx.module
+    rank = tensor_rank(ctx.in_shape(a))
+    if ctx.info(a).spec.extra.get("folded"):
+        return _framewise_rnn(ctx, m, t, rank)
     if m.bidirectional:
         raise ctx.err("bidirectional RNN is not streamable")
-    rank = tensor_rank(ctx.in_shape(a))
     expected_t = (1 if m.batch_first else 0) if rank == 3 else 0
     if t != expected_t:
         raise ctx.err(f"RNN expects time axis {expected_t} (batch_first={m.batch_first}), got {t}")
@@ -299,10 +301,11 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     return spec
 ```
 
-* 第 19-20 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
-* 第 21-24 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
-* 第 25-32 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
-* 第 36-38 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
+* 第 20-21 行：時間軸摺進 batch 維的輸入（`(B·T, F, C)`，dual-path RNN 的 intra-frame 路徑；handlers/shape.py `_fold_spec`）交給 `_framewise_rnn`（`:44-57`）。那裡每個 row 是一幀，遞迴沿另一個軸跑，所以這個 RNN 在時間上是 pointwise — 不帶 state 的 `POINTWISE` spec，雙向也可以 — 前提是摺疊的那一維是 RNN 的 *batch* 維，而且沒有 `hx`。
+* 第 22-23 行：雙向 RNN 的反向那一半要從序列的最後一幀往回跑，串流時拿不到，拒絕。
+* 第 24-26 行：PyTorch 的 RNN 規定時間軸的位置：3-D 輸入在 `batch_first=True` 時是 `(B, T, C)`，否則是 `(T, B, C)`；2-D 輸入（沒有 batch）是 `(T, C)`。第 8 章找到的時間軸必須剛好在那裡。
+* 第 27-34 行：初始 state `h0`（第二個引數 `hx`）只能是 `None` 或模型的常數屬性（`get_attr` node）；分析階段會取出它的值，當作串流 state 的初值（第 10 章）。
+* 第 38-40 行：RNN node 的值是 tuple `(y, h)`（LSTM 是 `(y, (h, c))`），所以 spec 用 `extra["outputs"]` 記下每個元素的時間維：GRU 是 `[t, None]`（`h` 沒有時間軸），LSTM 是 `[t, (None, None)]`。`final_state_outputs` 標記 tuple 裡不帶時間的元素是「最終 state」。
 
 tuple 本身不能直接給其他 op 使用（`in_time`，`registry/handlers/context.py:46-47`）。`y, h = gru(x)` 會被 trace 成兩個 `getitem` node，由 `_getitem` 的第一個分支處理（§2.8）：`y` 變成 `LAYOUT`，`h` 變成帶 `final_state` 的 `CONST`，而第 8 章 §1.4 的規則只允許 graph 的 `output` 使用它。
 
@@ -341,11 +344,11 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:425-429`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:52-56`、`registry/handlers/shape.py:84-85`）。
+時間那一項是 `:` 時（例如 `x[:, 0]`，`0` 落在 channel 維）時間軸還在，只是可能移到別的位置 → `LAYOUT`。`x[..., c:]` 丟掉開頭 `c` 幀 → `CROP_HEAD`；`x[..., :-c]` 丟掉結尾 `c` 幀 → `CROP_TAIL`。其他形式都會依賴總長度或丟掉時間軸，所以拒絕：`x[..., :c]` 只留前 `c` 幀（輸出長度固定，不會隨輸入變長）、`x[..., -c:]` 只留最後 `c` 幀（要等序列結束才知道是哪幾幀）、`x[..., ::2]` 跳著取、`x[..., 0]` 直接拿掉時間軸。`rest_index` 是非時間維的索引（例如 `x[:, :1, 1:]` 的 `(:, :1, :)`），builder 處理完時間之後再套用它（`builder.py:438-442`）。邊界是 node 的切片（`x[..., :x.size(-1)//2]`）與 tensor / boolean 索引也被拒絕（`registry/handlers/shape.py:52-56`、`registry/handlers/shape.py:84-85`）。
 
-`_getattr`（`registry/handlers/shape.py:105-115`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:118-127`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:201-203`）也帶 `dyn_time`，因為元素個數含有時間長度。
+`_getattr`（`registry/handlers/shape.py:105-115`）另外把 `.T` / `.mT` 當成 layout，把 `.dtype` / `.device` / `.ndim` 當成普通常數，其他屬性一律拒絕。`_size`（`registry/handlers/shape.py:118-127`）是 method 版：`x.size()` 和 `x.shape` 一樣帶 `shape_of`，`x.size(d)` 在 `d` 是時間維時帶 `dyn_time`。`_numel_method`（`registry/handlers/shape.py:244-246`）也帶 `dyn_time`，因為元素個數含有時間長度。
 
-那整數再經過算術（`T // 2`）之後呢？`operator.add`、`sub`、`mul`、`truediv`、`floordiv`、`pow`、`neg`、`mod` 既能作用在 tensor 上也能作用在 Python 整數上，所以它們列在 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`），對應到 `_int_arith`（`registry/handlers/shape.py:130-135`，在 `registry/handlers/shape.py:213-214` 登記）。結果是 tensor 時（`ctx.out_rank` 不是 `None`），`_int_arith` 直接交給 `elementwise_spec`；結果是整數時，它回傳一個 `CONST`，只要有任何輸入帶 `dyn_time`，這個 `CONST` 就也帶 `dyn_time`。所以 `T // 2` 仍然代表時間長度：第 8 章的規則允許它繼續流進整數算術（`axis.py:281`）或 `view`，但會像拒絕 `x * x.size(-1)` 一樣拒絕 `x * (x.size(-1) // 2)`（§3.5）。`C // 2` 得到 `dyn_time = False`，仍是普通的整數。`torch.*` 函式（`torch.add`、`torch.mul` ……）只接受 tensor，所以仍然對應 `elementwise_spec`。
+那整數再經過算術（`T // 2`）之後呢？`operator.add`、`sub`、`mul`、`truediv`、`floordiv`、`pow`、`neg`、`mod` 既能作用在 tensor 上也能作用在 Python 整數上，所以它們列在 `_INT_ARITH_FNS`（`registry/handlers/names.py:19-20`），對應到 `_int_arith`（`registry/handlers/shape.py:130-135`，在 `registry/handlers/shape.py:256-257` 登記）。結果是 tensor 時（`ctx.out_rank` 不是 `None`），`_int_arith` 直接交給 `elementwise_spec`；結果是整數時，它回傳一個 `CONST`，只要有任何輸入帶 `dyn_time`，這個 `CONST` 就也帶 `dyn_time`。所以 `T // 2` 仍然代表時間長度：第 8 章的規則允許它繼續流進整數算術（`axis.py:317`）或 `view`，但會像拒絕 `x * x.size(-1)` 一樣拒絕 `x * (x.size(-1) // 2)`（§3.5）。`C // 2` 得到 `dyn_time = False`，仍是普通的整數。`torch.*` 函式（`torch.add`、`torch.mul` ……）只接受 tensor，所以仍然對應 `elementwise_spec`。
 
 ### 2.9 帶 `dim` 的 op
 
@@ -389,11 +392,11 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 其他有維度限制的 handler：
 
-* `_linear`（`registry/handlers/pointwise.py:55-62`）：`Linear` 作用在最後一維，所以時間在最後一維時拒絕 — 那等於把所有幀混成一個向量。
-* `_matmul`（`registry/handlers/pointwise.py:65-86`）：兩個運算元都帶時間時，時間必須是兩者的 batch 維（不能是矩陣的兩維之一）而且對齊；只有一個帶時間時，時間不能是被加總的那一維（`x` 的最後一維、`y` 的倒數第二維）。
-* `_batchnorm`（`registry/handlers/pointwise.py:89-92`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
-* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:107-127`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
-* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:130-148`）：`dim` 是時間就拒絕。
+* `_linear`（`registry/handlers/pointwise.py:64-71`）：`Linear` 作用在最後一維，所以時間在最後一維時拒絕 — 那等於把所有幀混成一個向量。
+* `_matmul`（`registry/handlers/pointwise.py:74-95`）：兩個運算元都帶時間時，時間必須是兩者的 batch 維（不能是矩陣的兩維之一）而且對齊；只有一個帶時間時，時間不能是被加總的那一維（`x` 的最後一維、`y` 的倒數第二維）。
+* `_batchnorm`（`registry/handlers/pointwise.py:98-101`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
+* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:116-136`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
+* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:139-157`）：`dim` 是時間就拒絕。
 
 ### 2.10 表、分派與擴充
 

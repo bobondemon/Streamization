@@ -80,7 +80,7 @@ There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the 
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`, `h0` |
 | indexing / shape ints | `registry/handlers/shape.py:18-102` `_getitem`, `registry/handlers/shape.py:105-115` `_getattr`, `registry/handlers/shape.py:118-127` `_size`, `registry/handlers/shape.py:130-135` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
-| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:55-62` `_linear`, `registry/handlers/pointwise.py:65-86` `_matmul`, `registry/handlers/pointwise.py:86-133` norm / softmax / GLU | |
+| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:64-71` `_linear`, `registry/handlers/pointwise.py:74-95` `_matmul`, `registry/handlers/pointwise.py:95-142` norm / softmax / GLU | |
 | tables | `registry/handlers/names.py` lists; each op module's `install(reg)` | |
 | registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
 | extension API | `registry/core.py:76-118` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
@@ -270,15 +270,17 @@ The other window handlers differ only in where the numbers come from:
 ### 2.7 RNN
 
 ```python
-# streamization/registry/handlers/recurrent.py:14-39
+# streamization/registry/handlers/recurrent.py:14-41
 def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
         return const_spec(ctx)
     m = ctx.module
+    rank = tensor_rank(ctx.in_shape(a))
+    if ctx.info(a).spec.extra.get("folded"):
+        return _framewise_rnn(ctx, m, t, rank)
     if m.bidirectional:
         raise ctx.err("bidirectional RNN is not streamable")
-    rank = tensor_rank(ctx.in_shape(a))
     expected_t = (1 if m.batch_first else 0) if rank == 3 else 0
     if t != expected_t:
         raise ctx.err(f"RNN expects time axis {expected_t} (batch_first={m.batch_first}), got {t}")
@@ -299,10 +301,11 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     return spec
 ```
 
-* Lines 19-20: the backward half of a bidirectional RNN runs from the last frame of the sequence backwards, which streaming does not have; rejected.
-* Lines 21-24: PyTorch's RNNs fix where time is: a 3-d input is `(B, T, C)` with `batch_first=True` and `(T, B, C)` otherwise; a 2-d input (no batch) is `(T, C)`. The time axis found in ch08 must be exactly there.
-* Lines 25-32: the initial state `h0` (the second argument, `hx`) may only be `None` or a constant attribute of the model (a `get_attr` node); the analysis fetches its value as the initial value of the streaming state (ch10).
-* Lines 36-38: an RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), so the spec records each element's time dim in `extra["outputs"]`: `[t, None]` for a GRU (`h` has no time axis), `[t, (None, None)]` for an LSTM. `final_state_outputs` marks the time-less elements of the tuple as "final state".
+* Lines 20-21: an input whose time axis is folded into the batch dim (`(B·T, F, C)`, the intra-frame path of a dual-path RNN; handlers/shape.py `_fold_spec`) goes to `_framewise_rnn` (`:44-57`). There every row is one frame and the recurrence runs over another axis, so the RNN is pointwise in time -- a `POINTWISE` spec with no state, bidirectional or not -- provided the folded dim is the RNN's *batch* dim and there is no `hx`.
+* Lines 22-23: the backward half of a bidirectional RNN runs from the last frame of the sequence backwards, which streaming does not have; rejected.
+* Lines 24-26: PyTorch's RNNs fix where time is: a 3-d input is `(B, T, C)` with `batch_first=True` and `(T, B, C)` otherwise; a 2-d input (no batch) is `(T, C)`. The time axis found in ch08 must be exactly there.
+* Lines 27-34: the initial state `h0` (the second argument, `hx`) may only be `None` or a constant attribute of the model (a `get_attr` node); the analysis fetches its value as the initial value of the streaming state (ch10).
+* Lines 38-40: an RNN node's value is a tuple `(y, h)` (`(y, (h, c))` for an LSTM), so the spec records each element's time dim in `extra["outputs"]`: `[t, None]` for a GRU (`h` has no time axis), `[t, (None, None)]` for an LSTM. `final_state_outputs` marks the time-less elements of the tuple as "final state".
 
 The tuple itself may not be used by other ops (`in_time`, `registry/handlers/context.py:46-47`). `y, h = gru(x)` is traced into two `getitem` nodes, handled by the first branch of `_getitem` (§2.8): `y` becomes a `LAYOUT` and `h` a `CONST` marked `final_state`, which ch08 §1.4's rule lets only the graph `output` use.
 
@@ -341,11 +344,11 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:425-429`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:52-56`, `registry/handlers/shape.py:84-85`).
+When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:438-442`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:52-56`, `registry/handlers/shape.py:84-85`).
 
-`_getattr` (`registry/handlers/shape.py:105-115`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:118-127`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:201-203`) carries `dyn_time` too, since the element count includes the time length.
+`_getattr` (`registry/handlers/shape.py:105-115`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:118-127`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:244-246`) carries `dyn_time` too, since the element count includes the time length.
 
-What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:130-135`, registered at `registry/handlers/shape.py:213-214`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:281`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
+What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:130-135`, registered at `registry/handlers/shape.py:256-257`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:317`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
 
 ### 2.9 Ops with a `dim`
 
@@ -389,11 +392,11 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 The other handlers with dim restrictions:
 
-* `_linear` (`registry/handlers/pointwise.py:55-62`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
-* `_matmul` (`registry/handlers/pointwise.py:65-86`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
-* `_batchnorm` (`registry/handlers/pointwise.py:89-92`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
-* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:107-127`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
-* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:130-148`): rejected when `dim` is time.
+* `_linear` (`registry/handlers/pointwise.py:64-71`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
+* `_matmul` (`registry/handlers/pointwise.py:74-95`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
+* `_batchnorm` (`registry/handlers/pointwise.py:98-101`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
+* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:116-136`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
+* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:139-157`): rejected when `dim` is time.
 
 ### 2.10 Tables, dispatch, extension
 

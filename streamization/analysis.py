@@ -158,13 +158,16 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _state_shape(shape: tuple, time_dim: Optional[int], batch_dim: Optional[int]) -> tuple:
+def _state_shape(shape: tuple, time_dim: Optional[int], batch_dim: Optional[int], batch: Optional[int] = None) -> tuple:
+    """'T' for the time entry, 'B' for the batch entry -- or 'B*k' when the batch is merged with a k-sized dim
+    (the (B*F, T, C) input of a per-frequency RNN), which holds k rows per batch item."""
     out = []
     for i, d in enumerate(shape):
         if i == time_dim:
             out.append("T")
         elif batch_dim is not None and i == batch_dim:
-            out.append("B")
+            k = int(d) // batch if batch and int(d) % batch == 0 else 1
+            out.append("B" if k == 1 else f"B*{k}")
         else:
             out.append(int(d))
     return tuple(out)
@@ -179,14 +182,15 @@ def _frame_numel(shape: tuple, time_dim: int) -> int:
 
 
 def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.ndarray, init_frames: int,
-              init_value: float, T_steady: int, frame_numel: int) -> StateSpec:
+              init_value: float, T_steady: int, frame_numel: int, batch: Optional[int] = None) -> StateSpec:
     return StateSpec(name=name, owner=owner, role=role, time_dim=time_dim,
-                     shape=_state_shape(shape, time_dim, batch_dim), dtype=dtype,
+                     shape=_state_shape(shape, time_dim, batch_dim, batch), dtype=dtype,
                      init_frames=int(init_frames), init_value=init_value,
                      steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), frame_numel=frame_numel)
 
 
-def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_steady: int, states: list) -> None:
+def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_steady: int, states: list,
+                 batch: Optional[int] = None) -> None:
     spec = info.spec
     k = spec.kind
     if k is Kind.CONST or spec.extra.get("output"):
@@ -211,15 +215,18 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
             surplus = i.counts - N
             info.sync_surplus[i.name] = surplus
             if surplus.max() > 0:
+                if spec.extra.get("folded"):
+                    raise UnsupportedOpError(node.name, f"inputs arrive at different lags while their time axis is folded "
+                                                        f"into the batch dim ('{i.name}'); a delay line needs time on its own dim")
                 info.needs_sync = True
                 states.append(_mk_state(sname("sync", f"_{i.name}"), node.name, "sync", i.shape, t, i.batch_dim, i.dtype,
-                                        surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t)))
+                                        surplus, 0, 0.0, T_steady, _frame_numel(i.shape, t), batch=batch))
     elif k is Kind.WINDOW:
         N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)
         info.counts = N
         frames = spec.pl + N_in - spec.s * N
         states.append(_mk_state(sname("fifo"), node.name, "fifo", src.shape, src_t, src.batch_dim, src.dtype,
-                                frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t)))
+                                frames, spec.pl, spec.pad_value, T_steady, _frame_numel(src.shape, src_t), batch=batch))
     elif k is Kind.CONVT:
         tau, D, h = _convt_consts(spec)
         N1 = spec.s * N_in
@@ -230,23 +237,23 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         out_shape = info.shape
         # tail: fixed tau frames of the (bias-free) output
         states.append(_mk_state(sname("tail"), node.name, "tail", out_shape, out_t, info.batch_dim, info.dtype,
-                                np.full_like(T, tau), tau, 0.0, T_steady, _frame_numel(out_shape, out_t)))
+                                np.full_like(T, tau), tau, 0.0, T_steady, _frame_numel(out_shape, out_t), batch=batch))
         if spec.p > 0:
             states.append(_mk_state(sname("drop"), node.name, "drop", ("T",), 0, None, torch.int8,
-                                    np.maximum(0, spec.p - N1), spec.p, 0.0, T_steady, 1))
+                                    np.maximum(0, spec.p - N1), spec.p, 0.0, T_steady, 1, batch=batch))
         if h > 0:
             states.append(_mk_state(sname("hold"), node.name, "hold", out_shape, out_t, info.batch_dim, info.dtype,
-                                    np.minimum(N2, h), 0, 0.0, T_steady, _frame_numel(out_shape, out_t)))
+                                    np.minimum(N2, h), 0, 0.0, T_steady, _frame_numel(out_shape, out_t), batch=batch))
     elif k is Kind.UPSAMPLE:
         info.counts = spec.f * N_in
     elif k is Kind.CROP_HEAD:
         info.counts = np.maximum(0, N_in - spec.crop)
         states.append(_mk_state(sname("drop"), node.name, "drop", ("T",), 0, None, torch.int8,
-                                np.maximum(0, spec.crop - N_in), spec.crop, 0.0, T_steady, 1))
+                                np.maximum(0, spec.crop - N_in), spec.crop, 0.0, T_steady, 1, batch=batch))
     elif k is Kind.CROP_TAIL:
         info.counts = np.maximum(0, N_in - spec.crop)
         states.append(_mk_state(sname("hold"), node.name, "hold", src.shape, src_t, src.batch_dim, src.dtype,
-                                np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t)))
+                                np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t), batch=batch))
     elif k is Kind.RNN:
         info.counts = N_in.copy()
         # hidden state(s): shape from the module's second output
@@ -263,13 +270,13 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         if (spec.recipe_args or {}).get("lstm"):
             for i, role in enumerate(("h", "c")):
                 st = StateSpec(name=sname(role), owner=node.name, role=role, time_dim=None,
-                               shape=_state_shape(h_shape[i], None, h_bdim[i] if isinstance(h_bdim, tuple) else None),
+                               shape=_state_shape(h_shape[i], None, h_bdim[i] if isinstance(h_bdim, tuple) else None, batch),
                                dtype=h_dtype[i], frame_numel=0)
                 st.init_tensor = _rnn_h0(spec, i)
                 states.append(st)
         else:
             st = StateSpec(name=sname("h"), owner=node.name, role="h", time_dim=None,
-                           shape=_state_shape(h_shape, None, h_bdim), dtype=h_dtype, frame_numel=0)
+                           shape=_state_shape(h_shape, None, h_bdim, batch), dtype=h_dtype, frame_numel=0)
             st.init_tensor = _rnn_h0(spec, None)
             states.append(st)
     else:
@@ -376,9 +383,12 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
     T_steady = T_max
     T = np.arange(T_max + 1, dtype=np.int64)
 
+    x_shape = infos[input_name].shape
+    bdim = infos[input_name].batch_dim
+    batch = None if bdim is None else int(x_shape[bdim])
     states: list = []
     for name in order:
-        _pass_counts(nodes[name], infos[name], infos, T, T_steady, states)
+        _pass_counts(nodes[name], infos[name], infos, T, T_steady, states, batch)
     if int_state:
         _assign_int_states(gm, nodes, infos, states)
 
@@ -389,13 +399,10 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
             info.in_frames_per_call = (hop / ins[0][0].S) if ins else Fraction(hop)
             info.out_frames_per_call = hop / info.S
 
-    x_shape = infos[input_name].shape
-    bdim = infos[input_name].batch_dim
     for st in states:
-        st.example_batch = None if bdim is None else int(x_shape[bdim])
+        st.example_batch = batch
     an = Analysis(infos=infos, order=order, input_name=input_name, output_node=output_node, min_hop=H, hop=hop,
-                  T_max=T_max, state_specs=states, output_infos=out_infos,
-                  example_batch=None if bdim is None else int(x_shape[bdim]))
+                  T_max=T_max, state_specs=states, output_infos=out_infos, example_batch=batch)
     return an
 
 

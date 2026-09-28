@@ -4,7 +4,7 @@
 
 ## Goal
 
-* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what the 93 models are for, category by category.
+* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what the 99 models are for, category by category.
 * Understand the single equivalence oracle every test uses (`assert_streams_equal`): which hops it tries, how the random chunkings are drawn, and why empty chunks are included on purpose.
 * Read the *instructive* tests — the ones that check a formula rather than "it streams": closed form vs simulated counts, autograd receptive fields, sync surplus, the transposed-conv grid, the random-DAG fuzzer, the external receptive-field reference.
 * Add a new model to the zoo and see it picked up by the suite.
@@ -15,7 +15,7 @@ Prerequisites: [ch06](ch06_exact_fifo_semantics.md) (counts `N(T)`, lookahead, f
 
 ### 1.1 One oracle, many models
 
-Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline` (allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to feed it: a fixed **model zoo** (93 named models, each exercising one feature) and a **fuzzer** (random chains of supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that teach you the formulas.
+Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline` (allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to feed it: a fixed **model zoo** (99 named models, each exercising one feature) and a **fuzzer** (random chains of supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that teach you the formulas.
 
 ### 1.2 The zoo entry
 
@@ -23,7 +23,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 
 | field | meaning | who uses it |
 |---|---|---|
-| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 20 models of `unsupported.py` |
+| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 23 models of `unsupported.py` |
 | `hops` | override the default hop set (slow or large models) | the 8 image backbones (`[32, 64]`), Demucs (`[256, 512, 257, 853]`) |
 | `length_step` | passed to `streamize()` for models valid only at `L0 + k·P` | Demucs (`256`), ch16 |
 | `batch_dim` | `None` for unbatched inputs | `conv_unbatched`, `gru_unbatched` |
@@ -58,6 +58,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | `test_fuzz.py:56` | 24 seeds of random chains (layer menu, `S` tracking, retries), error `< 1e-4` | all |
 | `test_receptive_field_reference.py` | 8 backbones match google-research/receptive_field; autograd rows of `resnet_v1_50` | ch17 |
 | `test_pretrained_demucs_dns48.py` | adapter == original, streams exactly; skipped without `denoiser` | ch16 |
+| `test_pretrained_gtcrn.py` | GTCRN adapter == the official code bit for bit, streams exactly with 0 lookahead, and matches the authors' hand-written `StreamGTCRN`; skipped without network / `einops` | ch09 §2.7 |
 
 ## 2. Where it lives in the code
 
@@ -68,9 +69,9 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
 | stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 93 |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 99 |
 | the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
-| zoo tests | `tests/test_model_zoo.py:11`, `:24` | 73 streamed + 20 expected errors |
+| zoo tests | `tests/test_model_zoo.py:11`, `:24` | 76 streamed + 23 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
 | autograd RF | `tests/test_analysis.py:119-129`, `:164-181` | `empirical_dependencies`, `tight` set at line 174 |
 | convT grid | `tests/test_convtranspose.py:10-23` | `GRID`, `pytest.skip` on invalid config |
@@ -262,12 +263,13 @@ rf_backbones         8  ok=8 err=0
 | `layout.py` | 9 | `layout_channels_last_linear` (Linear / LayerNorm on channels), `layout_unsqueeze_conv2d` (reshape merging non-time dims), `layout_view_with_sizes` (`view(size(...))` → `rewrite_time_size`), `layout_crop_causal_idiom` (`CROP_TAIL` / `CROP_HEAD`), `layout_crop_head_and_tail_chain` (`rest_index`), `layout_channel_slicing`, `layout_dtype_and_misc_methods`, `layout_time_first` (`time_dim=0, batch_dim=1`), `layout_unflatten` |
 | `rnn.py` | 10 | `gru_batch_first`, `lstm_time_first_2layers`, `rnn_tanh_returns_hn` (final state as output), `lstm_returns_state_tuple`, `gru_unbatched`, `lstm_constant_h0` (`get_attr` h0), `crnn` (the ch01 example), `gru_after_valid_conv_warmup` (empty chunks into the GRU), `lstm_proj_residual` (`proj_size` + sync), `gru_then_conv_then_lstm` |
 | `upsample.py` | 12 | `convt_basic`, `convt_output_padding`, `convt_big_padding` (`hold` state), `convt_k_lt_s`, `convt_dilated_groups`, `convt_no_bias_functional`, `convt2d_time_w`, `convt2d_time_h`, `upsample_nearest_x2_x3` (`nearest` and `nearest-exact`), `upsample_functional_2d`, `unet_convt` (used by `test_report.py`), `autoencoder_pool_convt` |
-| `speech.py` | 6 | `spectrogram_crnn` (Conv2d front-end, time = dim 2), `tasnet_like_separator` (causal TCN + mask + convT decoder), `wavenet_gated`, `enhancement_encoder_decoder` (GRU bottleneck on a 2-d map), `vad_time_first`, `multi_rate_fusion` (rates 1, 1/4 fused back at 1) |
-| `unsupported.py` | 20 | every rejected pattern, one per model — the subject of ch18 |
+| `speech.py` | 8 | `spectrogram_crnn` (Conv2d front-end, time = dim 2), `tasnet_like_separator` (causal TCN + mask + convT decoder), `wavenet_gated`, `enhancement_encoder_decoder` (GRU bottleneck on a 2-d map), `vad_time_first`, `multi_rate_fusion` (rates 1, 1/4 fused back at 1), `dual_path_rnn` and `framewise_fold_flatten` (time folded into the batch dim for an intra-frame bidirectional RNN) |
+| `unsupported.py` | 23 | every rejected pattern, one per model — the subject of ch18 |
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
+| `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained` (GTCRN, ICASSP 2024; `time_dim=2` on an STFT, `ZooUnavailable` without network) |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
 
-73 models are streamed, 20 must fail. `test_model_zoo.py` therefore yields 93 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests) and the other files the suite has 384 tests:
+76 models are streamed, 23 must fail. `test_model_zoo.py` therefore yields 99 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests) and the other files the suite has 384 tests:
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings

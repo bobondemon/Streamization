@@ -34,13 +34,13 @@ The repo walks **forward** in topological order from the input ($S = 1,\ a = b =
 
 | quantity | formula | Distill counterpart | code | chapter |
 |---|---|---|---|---|
-| invariant | output frame $j$ reads net-input frames $[\, j \cdot S + a,\ j \cdot S + b \,]$ | $[u_0, v_0]$ with $u_L = v_L = j$ (Eqs. 5–6) | `streamization/temporal.py:119-121` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
+| invariant | output frame $j$ reads net-input frames $[\, j \cdot S + a,\ j \cdot S + b \,]$ | $[u_0, v_0]$ with $u_L = v_L = j$ (Eqs. 5–6) | `streamization/temporal.py:128-130` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | anchor | $j \cdot S$ | $u_L \cdot S_0$ | — | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| $S$ | cumulative stride = net-input frames per output frame, a `Fraction`; $S = 1$ at the input | effective stride $S_0$ (Eqs. 7–8) | `temporal.py:119`, `report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
+| $S$ | cumulative stride = net-input frames per output frame, a `Fraction`; $S = 1$ at the input | effective stride $S_0$ (Eqs. 7–8) | `temporal.py:128`, `report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
 | effective padding | $-a$ (`None` when $a = -\infty$) | $P_0$ (Eqs. 7, 9) | `report.py:128-134` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
-| $\mathrm{rf}$ | $b - a + 1$; $\infty$ when $a = -\infty$ | $r_0$ (Eq. 2) | `temporal.py:139-145` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| lookahead | $\max(b, 0)$ | not in Distill | `temporal.py:147-149` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md) |
-| rate | $1/S$ = frames emitted per net-input frame | — | `temporal.py:135-137` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
+| $\mathrm{rf}$ | $b - a + 1$; $\infty$ when $a = -\infty$ | $r_0$ (Eq. 2) | `temporal.py:148-154` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
+| lookahead | $\max(b, 0)$ | not in Distill | `temporal.py:156-158` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md) |
+| rate | $1/S$ = frames emitted per net-input frame | — | `temporal.py:144-146` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
 | centre | $(a + b)/2$ ($= -P + (r - 1)/2$); undefined when $a = -\infty$ | $c_0$ for $j = 0$ (Eq. 10) | `analysis.py:65` `sync_details` | [ch04 §1.2](ch04_multipath_alignment.md) |
 | $k_{\mathrm{eff}}$ | $d (k - 1) + 1$ (dilation $d$) | dilated kernel | `temporal.py:33`, `registry/handlers/window.py:15-16` `window_spec` | [ch03 §1.2](ch03_receptive_field_single_path.md) |
 | $k_{\mathrm{fwd}}$ | $\max(k_{\mathrm{eff}}, s)$ — kernel used for *counting* in forward calls | — | `temporal.py:48-51` `TemporalSpec.k_fwd` | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
@@ -66,17 +66,17 @@ $(S, a, b)$ is the triple of the node's first time-bearing input; every rule kee
 
 Consequences per window layer: $\mathrm{rf}' = \mathrm{rf} + (k_{\mathrm{eff}} - 1) \cdot S$ (Eq. 2 one term at a time) and $-a' = -a + \mathrm{pl} \cdot S$ (Eq. 9 read forward).
 
-## A.4 Offline output-length rules (`_expected_out_len`, `streamization/axis.py:210-222`)
+## A.4 Offline output-length rules (`_expected_out_len`, `streamization/axis.py:211-223`)
 
 Used by stage 1 to check every handler's `TemporalSpec` against the traced shapes at both sequence lengths.
 
 | `Kind` | $L_{\mathrm{out}}$ for $L$ input frames | code | chapter |
 |---|---|---|---|
-| `POINTWISE`, `LAYOUT`, `RNN`, `SYNC` | $L$ | `axis.py:212-213` | [ch08 §1.3](ch08_axis_tracking.md) |
-| `WINDOW` | $\lfloor (L + \mathrm{pl} + \mathrm{pr} - k_{\mathrm{eff}})/s \rfloor + 1$ | `axis.py:214-215` | [ch08 §1.3](ch08_axis_tracking.md) |
-| `CONVT` | $(L - 1) \cdot s - 2p + k_{\mathrm{eff}} + \mathrm{op}$ | `axis.py:216-217` | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md) |
-| `UPSAMPLE` | $L \cdot f$ | `axis.py:218-219` | [ch05 §1.3](ch05_fractional_rates_and_min_hop.md) |
-| `CROP_HEAD`, `CROP_TAIL` | $L - c$ | `axis.py:220-221` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md) |
+| `POINTWISE`, `LAYOUT`, `RNN`, `SYNC` | $L$ | `axis.py:213-214` | [ch08 §1.3](ch08_axis_tracking.md) |
+| `WINDOW` | $\lfloor (L + \mathrm{pl} + \mathrm{pr} - k_{\mathrm{eff}})/s \rfloor + 1$ | `axis.py:215-216` | [ch08 §1.3](ch08_axis_tracking.md) |
+| `CONVT` | $(L - 1) \cdot s - 2p + k_{\mathrm{eff}} + \mathrm{op}$ | `axis.py:217-218` | [ch05 §1.2](ch05_fractional_rates_and_min_hop.md) |
+| `UPSAMPLE` | $L \cdot f$ | `axis.py:219-220` | [ch05 §1.3](ch05_fractional_rates_and_min_hop.md) |
+| `CROP_HEAD`, `CROP_TAIL` | $L - c$ | `axis.py:221-222` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md) |
 
 ## A.5 Emitted-frame counts `N(T)` and state sizes (`_pass_counts`, `streamization/analysis.py:189-271`)
 
@@ -84,12 +84,12 @@ $T$ = net-input frames fed so far (vector $0, \dots, T_{\max}$), $N_{\mathrm{in}
 
 | `Kind` | $N(T)$ | state (role) | frames vector | `init` | code | chapter |
 |---|---|---|---|---|---|---|
-| placeholder | $T$ | — | — | — | `analysis.py:194-196` | [ch06 §1.2](ch06_exact_fifo_semantics.md) |
-| `POINTWISE`, `LAYOUT` | $N_{\mathrm{in}}$ | — | — | — | `analysis.py:205-206` | [ch06 §1.2](ch06_exact_fifo_semantics.md) |
+| placeholder | $T$ | — | — | — | `analysis.py:198-200` | [ch06 §1.2](ch06_exact_fifo_semantics.md) |
+| `POINTWISE`, `LAYOUT` | $N_{\mathrm{in}}$ | — | — | — | `analysis.py:209-210` | [ch06 §1.2](ch06_exact_fifo_semantics.md) |
 | `WINDOW` | $\max\big(0,\ \lfloor (\mathrm{pl} + N_{\mathrm{in}} - k_{\mathrm{fwd}})/s \rfloor + 1\big)$ | `fifo` | $\mathrm{pl} + N_{\mathrm{in}} - s \cdot N$ | $\mathrm{pl}$ frames of `pad_value` ($0$, or $-\infty$ for max-pool) | `analysis.py:217-222` | [ch06 §1.2](ch06_exact_fifo_semantics.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | `SYNC` | $\min_i N_i$ | `sync_<branch>` — only if `surplus.max() > 0` (sets `needs_sync`) | $\mathrm{sync}_i = N_i - N$ | $0$ | `analysis.py:207-216` | [ch04 §1.3](ch04_multipath_alignment.md), [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | `CONVT` | $N_1 = s \cdot N_{\mathrm{in}}$; $N_2 = \max(0, N_1 - p)$; $N = \max(0, N_2 - h)$ | `tail` (always) / `drop` (if $p > 0$; `int8`, shape `('T',)`) / `hold` (if $h > 0$) | $\tau$ (fixed) / $\max(0, p - N_1)$ / $\min(N_2, h)$ | $\tau$ / $p$ / $0$ | `analysis.py:223-239` | [ch11 §1.4](ch11_analysis_counts_and_states.md), [ch13 §1.3](ch13_builder_rnn_convt_upsample_crop.md) |
-| `UPSAMPLE` | $f \cdot N_{\mathrm{in}}$ | — | — | — | `analysis.py:240-241` | [ch11 §1.3](ch11_analysis_counts_and_states.md) |
+| `UPSAMPLE` | $f \cdot N_{\mathrm{in}}$ | — | — | — | `analysis.py:247-248` | [ch11 §1.3](ch11_analysis_counts_and_states.md) |
 | `CROP_HEAD` | $\max(0, N_{\mathrm{in}} - c)$ | `drop` (`int8`, `('T',)`) | $\max(0, c - N_{\mathrm{in}})$ | $c$ | `analysis.py:242-245` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md), [ch13 §1.5](ch13_builder_rnn_convt_upsample_crop.md) |
 | `CROP_TAIL` | $\max(0, N_{\mathrm{in}} - c)$ | `hold` | $\min(N_{\mathrm{in}}, c)$ | $0$ | `analysis.py:246-249` | [ch05 §1.4](ch05_fractional_rates_and_min_hop.md), [ch13 §1.5](ch13_builder_rnn_convt_upsample_crop.md) |
 | `RNN` | $N_{\mathrm{in}}$ | `h` (and `c` for LSTM): fixed shape, `time_dim=None` | — | zeros, or a constant `h0` as `init_tensor` | `analysis.py:250-274`, `:280-287` `_rnn_h0` | [ch11 §1.3](ch11_analysis_counts_and_states.md), [ch13 §1.2](ch13_builder_rnn_convt_upsample_crop.md) |
@@ -110,17 +110,17 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 | first output frame | at $T = b + 1$ (for $b \ge 0$) | the first $b$ input frames produce nothing: the warm-up |
 | per state | `init` = padding / counter start; `steady` = `frames[T_max]`; `max` = `frames.max()` over **all** integers $T$ | `max` covers ragged chunkings; `steady` is read at a hop multiple |
 
-## A.6 Hop, per-call frames and the simulation horizon (`analyze`, `streamization/analysis.py:295-358`)
+## A.6 Hop, per-call frames and the simulation horizon (`analyze`, `streamization/analysis.py:302-365`)
 
 | quantity | formula | code | chapter |
 |---|---|---|---|
 | `min_hop` ($H$) | $\operatorname{lcm}$ over all nodes of $\mathrm{num}(S)$ (the numerator in lowest terms) | `analysis.py:392-396` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
 | `hop` | user value, default $H$; if $\mathrm{hop} \bmod H \ne 0$ only a warning — shapes become periodic with period $\operatorname{lcm}(\mathrm{hop}, H)/\mathrm{hop}$ calls | `analysis.py:397-399` | [ch06 §1.6](ch06_exact_fifo_semantics.md) |
-| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$ ($S$ of the first time-bearing input; $\mathrm{hop}$ for the placeholder) | `analysis.py:389` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
-| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:390` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
-| $\mathrm{span}$ for the horizon | $\max$ over **every** node of $b - a$ (note: not $+1$), falling back to $b$ when $a = -\infty$ | `analysis.py:371-373` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$, then rounded **up** to a multiple of $\mathrm{hop}$ | `analysis.py:374-375` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
-| $T_{\mathrm{steady}}$, $T$ | $T_{\mathrm{steady}} = T_{\max}$; $T = 0, 1, \dots, T_{\max}$ | `analysis.py:376-377` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
+| `in_frames_per_call` | $\mathrm{hop}/S_{\mathrm{in}}$ ($S$ of the first time-bearing input; $\mathrm{hop}$ for the placeholder) | `analysis.py:399` | [ch10 §2.3](ch10_analysis_rf_pass.md) |
+| `out_frames_per_call` | $\mathrm{hop}/S$ | `analysis.py:400` | [ch05 §1.6](ch05_fractional_rates_and_min_hop.md) |
+| $\mathrm{span}$ for the horizon | $\max$ over **every** node of $b - a$ (note: not $+1$), falling back to $b$ when $a = -\infty$ | `analysis.py:378-380` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| $T_{\max}$ | $\max(4 \cdot \mathrm{hop},\ 2 \lceil \mathrm{span} \rceil + 2 \cdot \mathrm{hop},\ 64)$, then rounded **up** to a multiple of $\mathrm{hop}$ | `analysis.py:381-382` | [ch10 §1.3](ch10_analysis_rf_pass.md) |
+| $T_{\mathrm{steady}}$, $T$ | $T_{\mathrm{steady}} = T_{\max}$; $T = 0, 1, \dots, T_{\max}$ | `analysis.py:383-384` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | steady-state theorem | at $T = m \cdot H$ every $N_n(T)$ is affine in $m$ with slope $H/S_n$ (an integer); state sizes are differences of counts, so they are constant after warm-up at hop multiples, periodic otherwise | `README.md:119-121` | [ch06 §1.6](ch06_exact_fifo_semantics.md), [ch11 §3.2](ch11_analysis_counts_and_states.md) |
 | algorithmic latency | $\mathrm{lookahead} + \mathrm{hop}$ frames (exact streamer at the minimal hop) | — | [ch16 §1.4](ch16_case_study_demucs_dns48.md) |
 
@@ -128,12 +128,12 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 
 | quantity | formula | code | chapter |
 |---|---|---|---|
-| `frame_numel` | product of the non-time dims of the example shape (example batch included) | `analysis.py:173-178` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
-| bytes of a time state | `steady_frames · frame_numel · itemsize` (`bytes_steady`) and `max_frames · frame_numel · itemsize` (`bytes_max`) | `temporal.py:76-82` | [ch07 §2.3](ch07_pipeline_and_data_structures.md) |
+| `frame_numel` | product of the non-time dims of the example shape (example batch included) | `analysis.py:176-181` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
+| bytes of a time state | `steady_frames · frame_numel · itemsize` (`bytes_steady`) and `max_frames · frame_numel · itemsize` (`bytes_max`) | `temporal.py:85-91` | [ch07 §2.3](ch07_pipeline_and_data_structures.md) |
 | bytes of a fixed state (`h`, `c`) | product of the integer dims × `example_batch` for `'B'` × `itemsize` | `temporal.py:84-91` `_fixed_bytes` | [ch11 §1.5](ch11_analysis_counts_and_states.md) |
 | keeping buffer (steady / max) | the sum of `bytes_steady` / of `bytes_max` over all states | `analysis.py:73-79`, `report.py:140-146` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §3.2](ch14_runner_and_report.md) |
 | working buffer | peak, over the nodes of one steady-state `forward_gm` call, of the total `nbytes` of distinct live storages (views not double-counted); measured after $n_{\mathrm{warmup}} = \min\big(64,\ \lceil (\lfloor \mathrm{lookahead} \rfloor + 1)/\mathrm{hop} \rceil + 2\big)$ hop-sized feeds | `report.py:37-75` `measure_working_buffer` (`:49-50`), `:18-34` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §1.5](ch14_runner_and_report.md) |
-| initial state tensors | `torch.full(concrete_shape(init_frames, B), init_value)` or `init_tensor.clone()` | `temporal.py:163-177` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
+| initial state tensors | `torch.full(concrete_shape(init_frames, B), init_value)` or `init_tensor.clone()` | `temporal.py:172-186` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
 
 ## A.8 Tolerances and guarantees
 

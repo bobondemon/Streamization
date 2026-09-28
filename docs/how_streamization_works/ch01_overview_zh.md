@@ -114,7 +114,7 @@ StreamizeResult（streamize() 回傳）
 | 進入點 | `streamization/__init__.py:17` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
 | 呼叫各階段 | `__init__.py:53-55` | `classify_graph` → `analyze` → `build_graphs` |
 | 組裝結果 | `__init__.py:60-67` | `StreamizeResult(...)`，再 `Report.from_analysis` |
-| 結果型別 | `streamization/temporal.py:152-181` `StreamizeResult` | `init_state()`、`runner()` |
+| 結果型別 | `streamization/temporal.py:161-190` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:129-158` `verify_equivalence` | 所有測試都用它 |
 
@@ -220,7 +220,7 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 
 <details><summary>參考解答</summary>
 
-`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:385-390`。）
+`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:395-400`。）
 </details>
 
 **E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。先預測每次呼叫吐幾幀，再驗證。

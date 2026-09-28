@@ -29,7 +29,7 @@ y_tail = runner.flush()         # end of stream: injects every layer's right pad
 to 3.10 (uv downloads it if the machine does not have it).
 
 ```bash
-uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile + torchao + executorch
+uv sync --all-extras                                          # creates .venv from uv.lock: streamization + torch + numpy + pytest + soundfile + torchao + executorch + einops
 uv pip install --python .venv/bin/python --no-deps denoiser   # optional: pre-trained Demucs dns48 (weights downloaded on first use)
 ```
 
@@ -128,13 +128,17 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
   crops `x[..., c:]`, `x[..., :-c]` become delay / hold states)
 * windows: `Conv1d / Conv2d`, `MaxPool / AvgPool` (1d / 2d), `F.pad`, `ConstantPad*` — time may be any spatial axis
 * multi-input ops (`add`, `mul`, `cat`, `stack`, `where`, ...) with automatic branch alignment
-* `nn.RNN / GRU / LSTM` (unidirectional; hidden state carried)
+* `nn.RNN / GRU / LSTM` (unidirectional; hidden state carried), also with the batch merged with other dims
+  (`(B·F, T, C)`, one sequence per frequency)
+* time folded into the batch dim, `(B, T, F, C) -> (B·T, F, C)` by `reshape` / `view` / `flatten`: the rows are
+  batch-major frames, so everything until the inverse reshape must be frame-wise -- pointwise / layout ops and RNNs
+  (bidirectional too) whose *batch* those rows are, as in the intra-frame path of a dual-path RNN
 * `ConvTranspose1d / 2d` (overlap-add, or the sub-pixel rewrite), `nn.Upsample / F.interpolate` (`nearest`, integer
   factor), and a reshape / flatten that interleaves time with inner dims (`(…, T, s) -> (…, T·s)`, rate × s)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
 whole sequence (attention, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
-positional `arange`), bidirectional RNNs, `ceil_mode` pooling, `count_include_pad=False` with time padding,
+positional `arange`), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
 
@@ -283,10 +287,31 @@ equals the original `Demucs.forward` on valid lengths (`tests/test_pretrained_de
 | keeping / working buffer | 187 KiB / 701 KiB, 32 state tensors (skip-connection delay lines up to 427 frames) |
 | authors' hand-written `DemucsStreamer` | 41 ms latency but only 7.7 dB SNR vs the offline model (running normalisation, shorter lookahead) |
 
+### Real pre-trained model: GTCRN (ICASSP 2024)
+
+[`model_zoo/pretrained_gtcrn.py`](model_zoo/pretrained_gtcrn.py) streams GTCRN ([Rong et al., "GTCRN: A Speech
+Enhancement Model Requiring Ultralow Computational Resources", ICASSP 2024](https://github.com/Xiaobin-Rong/gtcrn),
+48 k parameters, DNS3 checkpoint): an STFT-domain model, so a different family from Demucs -- 2-D convs over
+(time, frequency) with causal dilated convs on time, ConvTranspose2d decoder, GRU attention over time, and two
+dual-path RNNs whose intra-frame bidirectional GRU runs over frequency with **time folded into the batch dim**.
+The code, the checkpoint and the authors' hand-written streaming model are fetched from a pinned commit on first use.
+The adapter re-declares the architecture with the same parameter names and rewrites only what does not trace --
+`nn.Unfold` over frequency becomes a one-hot depthwise conv, `torch.chunk` a slice, `einops.rearrange` a
+stack / flatten -- and equals the official `GTCRN.forward` bit for bit (`tests/test_pretrained_gtcrn.py`). The
+STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one STFT frame.
+`.venv/bin/python examples/gtcrn_dns3.py` runs it on the same VOiCES clip:
+
+| | |
+|---|---|
+| minimal hop / lookahead | 1 STFT frame = 16 ms / 0 frames (algorithmic latency = the 32 ms STFT window) |
+| stream vs offline (1-frame chunks) | float64: 1e-14; float32: max abs diff 2e-6 on the spectrum, 120 dB waveform SNR |
+| keeping / working buffer | 70.5 KiB / 143 KiB, 48 state tensors |
+| authors' hand-written `StreamGTCRN` | caches of **the same 70.5 KiB** (conv / TRA-GRU / inter-RNN); its output and ours agree to 5e-7 |
+
 ## Model zoo
 
-`model_zoo/` holds 93 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
-composites, the pre-trained Demucs adapter, the image backbones of the receptive-field validation below, and
+`model_zoo/` holds 99 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
 offline model; see `examples/crnn.py` for an end-to-end walk-through.
@@ -295,6 +320,7 @@ offline model; see `examples/crnn.py` for an end-to-end walk-through.
 .venv/bin/python -m pytest -p no:logging -p no:warnings
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # needs the optional packages from Setup and network for the weights / clip
+.venv/bin/python examples/gtcrn_dns3.py     # network for the GTCRN code / checkpoint and the clip
 .venv/bin/python examples/rf_backbones.py
 ```
 
@@ -355,6 +381,8 @@ ported yet.
   model from the first frame.
 * Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
 * Block-wise / causal attention with a KV cache (currently rejected).
+* Conv / pool over frames folded into the batch dim (a per-frame CNN over frequency): frame-wise like the folded
+  RNN, but rejected today because the window handlers look for time on a spatial axis.
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
 * Exact (non-interval) receptive-field sets across fractional-rate paths.
 * ~~**PT2E quantization**~~ (done, see above). Still open around it:

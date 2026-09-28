@@ -10,6 +10,7 @@ dev = ["pytest>=8"]
 audio = ["soundfile"]          # examples/demucs_dns48.py: read/write wav
 pt2e = ["torchao"]             # PT2E quantization (prepare_pt2e / convert_pt2e); tests/test_pt2e.py
 executorch = ["executorch"]    # lowering the steady graph to XNNPACK; tests/test_lowering.py (~47 packages)
+gtcrn = ["einops"]             # the official GTCRN code, the reference in tests/test_pretrained_gtcrn.py / examples/gtcrn_dns3.py
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -16,9 +16,11 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     if a is None:
         return const_spec(ctx)
     m = ctx.module
+    rank = tensor_rank(ctx.in_shape(a))
+    if ctx.info(a).spec.extra.get("folded"):
+        return _framewise_rnn(ctx, m, t, rank)
     if m.bidirectional:
         raise ctx.err("bidirectional RNN is not streamable")
-    rank = tensor_rank(ctx.in_shape(a))
     expected_t = (1 if m.batch_first else 0) if rank == 3 else 0
     if t != expected_t:
         raise ctx.err(f"RNN expects time axis {expected_t} (batch_first={m.batch_first}), got {t}")
@@ -36,6 +38,22 @@ def _rnn_module(ctx: NodeCtx) -> TemporalSpec:
     spec.extra["outputs"] = [t, (None, None) if is_lstm else None]
     spec.extra["final_state_outputs"] = True
     spec.extra["h0"] = h0_attr
+    return spec
+
+
+def _framewise_rnn(ctx: NodeCtx, m: nn.RNNBase, t: int, rank) -> TemporalSpec:
+    """An RNN whose *batch* dim holds the time axis folded into it (handlers/shape.py `_fold_spec`).
+
+    Every row is one frame and the recurrence runs over another axis (frequency, in the intra-frame path of a
+    dual-path model), so the op is pointwise in time -- bidirectional or not -- and carries no state.
+    """
+    batch_pos = (0 if m.batch_first else 1) if rank == 3 else None
+    if t != batch_pos:
+        raise ctx.err("RNN runs along a time axis that is folded into the batch dim")
+    if ctx.arg(1, "hx", None) is not None:
+        raise ctx.err("an RNN over frames folded into the batch dim takes no initial state (one per frame)")
+    spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=t, extra={"folded": True})
+    spec.extra["outputs"] = [t, (1, 1) if isinstance(m, nn.LSTM) else 1]   # h_n: (layers*dirs, B*T, H)
     return spec
 
 
@@ -63,6 +81,15 @@ def _rnn_fn(lstm: bool):
             raise ctx.err("time axis must be on the RNN input")
         hx = ctx.arg(1)
         batch_first, bidirectional, train = ctx.arg(8), ctx.arg(7), ctx.arg(6)
+        if ctx.info(a).spec.extra.get("folded"):
+            leaves = list(hx) if isinstance(hx, (tuple, list)) else [hx]
+            if not all(_is_zero_state(l) for l in leaves):
+                raise ctx.err("an RNN over frames folded into the batch dim takes no initial state (one per frame)")
+            if t != (0 if batch_first else 1):
+                raise ctx.err("RNN runs along a time axis that is folded into the batch dim")
+            spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=t, extra={"folded": True})
+            spec.extra["outputs"] = [t, 1, 1] if lstm else [t, 1]      # flat (out, h[, c]); h: (layers*dirs, B*T, H)
+            return spec
         if bidirectional:
             raise ctx.err("bidirectional RNN is not streamable")
         if train and ctx.arg(5):
@@ -85,6 +112,26 @@ def _rnn_fn(lstm: bool):
         spec.extra["h0"] = h0_attr
         return spec
     return h
+
+
+_ATEN_RNNS = None
+
+
+def framewise_zero_h0(node: Node) -> bool:
+    """A zeros(...) that only feeds ATen RNNs as their initial state -- what torch.export writes for an omitted
+    `hx`. When the RNN runs over frames folded into its batch dim the zeros are sized by the chunk length, and
+    that is fine: `_rnn_fn` streams such an RNN frame-wise (or rejects it), and the copy re-sizes per call."""
+    global _ATEN_RNNS
+    if _ATEN_RNNS is None:
+        aten = torch.ops.aten
+        _ATEN_RNNS = {aten.lstm.input, aten.gru.input, aten.rnn_tanh.input, aten.rnn_relu.input}
+    if not _is_zero_state(node) or not node.users:
+        return False
+    for u in node.users:
+        hx = u.args[1] if u.op == "call_function" and u.target in _ATEN_RNNS and len(u.args) > 1 else None
+        if not (hx is node or (isinstance(hx, (tuple, list)) and node in hx)):
+            return False
+    return True
 
 
 def install(reg) -> None:

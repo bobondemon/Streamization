@@ -152,3 +152,40 @@ def bad_lstm_cell():
         def forward(self, x):
             return self.cell(x[:, 0])
     return M()
+
+
+@register("bad_rnn_over_folded_time", randn(2, 20, 3, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_rnn_over_folded_time():
+    """Time folded into the batch-major rows, then an RNN that runs *along* those rows."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g = nn.GRU(4, 4)                       # (seq, batch, H): seq = the folded B*T rows
+
+        def forward(self, x):
+            B, T, Fq, C = x.shape
+            y, _ = self.g(x.reshape(B * T, Fq, C))
+            return y.reshape(B, T, Fq, C)
+    return M()
+
+
+@register("bad_folded_output", randn(2, 20, 3), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_folded_output():
+    """Returns the (B*T, F) rows: batch-major, so chunks cannot be concatenated back into them."""
+    return _fn(lambda x: torch.tanh(x.reshape(-1, x.shape[2])))()
+
+
+@register("bad_folded_sync", randn(2, 20, 3), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_folded_sync():
+    """Two folds at different lags added while folded: the delay line would have to be batch-major."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv1d(3, 3, 3, padding=1)      # one frame of lookahead
+
+        def forward(self, x):                           # (B, T, F)
+            B, T, Fq = x.shape
+            y = self.c(x.transpose(1, 2)).transpose(1, 2)
+            s = x.reshape(B * T, Fq) + y.reshape(B * T, Fq)
+            return s.reshape(B, T, Fq)
+    return M()

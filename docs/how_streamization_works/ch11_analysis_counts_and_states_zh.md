@@ -24,7 +24,7 @@
 
 ### 1.2 模擬向量
 
-`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:376-377`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
+`T = arange(T_max + 1)`，`T_steady = T_max`（`analysis.py:383-384`；`T_max` 怎麼選在第 10 章 §1.3）。每個 node 的規則都是對整個陣列做 NumPy 運算，一次算完所有 `T`。兩個細節：
 
 * `T` 含 **每一個整數**，不只是 hop 的倍數。第 6 章 §1.5 說過，一個 node 吐了幾幀只取決於總共看過幾幀，所以不論怎麼切塊，每次呼叫結束時的狀態都是這個陣列裡的某一個 `T`。對所有 `T` 取 `max()`，得到的就是任何切塊方式下 state 可能達到的最大幀數。
 * `T_max` 是 hop 的倍數，所以 `frames[T_steady]` 是某次呼叫結束時的大小，也就是 warm-up 之後呼叫之間保存的 steady 大小（第 10 章 §1.3、練習 E3）。
@@ -79,24 +79,24 @@ accumulator   :  ─────────────── n 個輸入後有
 
 ### 1.5 名稱、shape 與 bytes
 
-* **名稱**是 `s{i}_{node}_{role}`，`i` 是這個 state 在全域 `states` 清單中的位置；`sync` state 再加上分支名稱，例如 `s2_add_sync_relu`（`analysis.py:202-203`）。
+* **名稱**是 `s{i}_{node}_{role}`，`i` 是這個 state 在全域 `states` 清單中的位置；`sync` state 再加上分支名稱，例如 `s2_add_sync_relu`（`analysis.py:206-207`）。
 * **shape**：`_state_shape` 把範例 shape 的時間維換成 `'T'`、batch 維換成 `'B'`，例如 `('B', 8, 'T')`（第 7 章 §1.3）。
 * **`frame_numel`**：一幀的元素個數，也就是範例 shape 裡時間維以外所有維的乘積 — **包含範例的 batch 大小**（練習 E3）。RNN 的 state 沒有時間維，`frame_numel = 0`。
 * **bytes**（`temporal.py:76-91`）：有時間維的 state 是 `幀數 × frame_numel × itemsize`；RNN 的 state 是 shape 裡整數維的乘積，`'B'` 以 `example_batch`（第 10 章 §2.3）代入，再乘 `itemsize`。所有 state 加總就是 keeping buffer（`analysis.py:73-79`，第 6 章 §1.7）。
-* **整數幀**（`analysis.py:295-331` `_assign_int_states`，在主迴圈之後的 `analysis.py:383` 執行）：量化 graph 裡，輸入是 `dequantize` 的 FIFO、delay line 或 crop hold，會改用該 dequantize 的整數 dtype，`init_value` 變成整數域裡的 padding 值 — 0 對應 zero point，max-pool 的 `-inf` 對應 `quant_min`（`Decoder.encode`，`registry/handlers/quant.py`；對照表見 `docs/pt2e.md`）。幀數不變 — dequantize 不增減任何幀 — 所以只有 `dtype`、`init_value` 以及因此而來的 bytes 改變：int8 時是四分之一。spec 把 decoder 記在 `extra["int_state"]` 給 builder 用（第 12 章 §1.6）。padding 值沒有精確的整數表示時，state 維持 float。
+* **整數幀**（`analysis.py:302-338` `_assign_int_states`，在主迴圈之後的 `analysis.py:393` 執行）：量化 graph 裡，輸入是 `dequantize` 的 FIFO、delay line 或 crop hold，會改用該 dequantize 的整數 dtype，`init_value` 變成整數域裡的 padding 值 — 0 對應 zero point，max-pool 的 `-inf` 對應 `quant_min`（`Decoder.encode`，`registry/handlers/quant.py`；對照表見 `docs/pt2e.md`）。幀數不變 — dequantize 不增減任何幀 — 所以只有 `dtype`、`init_value` 以及因此而來的 bytes 改變：int8 時是四分之一。spec 把 decoder 記在 `extra["int_state"]` 給 builder 用（第 12 章 §1.6）。padding 值沒有精確的整數表示時，state 維持 float。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 模擬向量 | `analysis.py:376-377` | `T_steady = T_max`、`T = arange(T_max + 1)` |
+| 模擬向量 | `analysis.py:383-384` | `T_steady = T_max`、`T = arange(T_max + 1)` |
 | pass 2 主迴圈 | `analysis.py:379-381` | 拓撲順序，共用一個 `states` 清單 |
 | state 的 shape 符號 | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
-| 一幀的元素數 | `analysis.py:173-178` `_frame_numel` | 含範例 batch |
+| 一幀的元素數 | `analysis.py:176-181` `_frame_numel` | 含範例 batch |
 | 幀數陣列 → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`、`max = frames.max()` |
 | 各 Kind 規則 | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`、SYNC `:207`、WINDOW `:217`、CONVT `:223`、UPSAMPLE `:240`、CROP `:242`、`:246`、RNN `:250` |
 | transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | 第 5 章 §2 |
-| 常數 `h0` | `analysis.py:280-287` `_rnn_h0` | `h0_value` 在第 10 章 §2.3 取出 |
+| 常數 `h0` | `analysis.py:287-294` `_rnn_h0` | `h0_value` 在第 10 章 §2.3 取出 |
 | state 的 bytes | `temporal.py:76-91` | `bytes_steady`、`bytes_max`、`_fixed_bytes` |
 | keeping buffer 總和 | `analysis.py:73-79` | 對 `state_specs` 加總 |
 
@@ -221,7 +221,7 @@ elif k is Kind.CROP_TAIL:
                             np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t)))
 ```
 
-* `CONVT`：第 225-227 行是 §1.4 的 `N1, N2, N`。`tail` 一定建立，即使 `tau = 0`（那時是一個 0 幀的 state）；它的 shape 取自本 node 的輸出（`info.shape`、`out_t`）。註解說 tail 存的是 **不含 bias** 的部分和，原因在第 13 章。`drop` 只在 `p > 0` 時、`hold` 只在 `h > 0` 時建立。
+* `CONVT`：第 232-234 行是 §1.4 的 `N1, N2, N`。`tail` 一定建立，即使 `tau = 0`（那時是一個 0 幀的 state）；它的 shape 取自本 node 的輸出（`info.shape`、`out_t`）。註解說 tail 存的是 **不含 bias** 的部分和，原因在第 13 章。`drop` 只在 `p > 0` 時、`hold` 只在 `h > 0` 時建立。
 * `drop` 的 shape 直接寫成 `("T",)`、時間維 0、沒有 batch 維、dtype `int8`、`frame_numel = 1`：它只是一個長度計數器（§1.3）。
 * `UPSAMPLE`：每個輸入幀變成 `f` 個輸出幀，沒有 state。
 * `CROP_HEAD` 用 `drop` 丟掉開頭 `c` 幀；`CROP_TAIL` 用 `hold` 扣住最新的 `c` 幀，直到 `flush` 才丟掉（第 5 章 §1.4）。
@@ -404,7 +404,7 @@ True True
 
 <details><summary>參考解答</summary>
 
-第一層：`tau = 5 − 3 = 2`、`D = 2 + 0 = 2`、`h = max(0, 2 − 2 − 2) = 0`。第二層：`tau = 4 − 2 = 2`、`D = 1`、`h = max(0, 1 − 2 − 1) = 0`。兩層都有 `tail`（固定 2 幀）與 `drop`（`init` 分別是 `p = 2`、`1`，丟完後是 0），`h = 0` 所以沒有 `hold`（`analysis.py:237` 的 `if h > 0` 被跳過）。
+第一層：`tau = 5 − 3 = 2`、`D = 2 + 0 = 2`、`h = max(0, 2 − 2 − 2) = 0`。第二層：`tau = 4 − 2 = 2`、`D = 1`、`h = max(0, 1 − 2 − 1) = 0`。兩層都有 `tail`（固定 2 幀）與 `drop`（`init` 分別是 `p = 2`、`1`，丟完後是 0），`h = 0` 所以沒有 `hold`（`analysis.py:244` 的 `if h > 0` 被跳過）。
 
 ```python
 e = by_name("convt_output_padding")
