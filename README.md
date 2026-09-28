@@ -239,8 +239,10 @@ runner = SteadyRunner(result, steady, program=on_device)   # warm-up and flush e
   and the backend fuses it. Exact (float64 1e-15 over the full k / s / d / p / output_padding / groups grid, 1d and
   2d), same `min_hop`, lookahead and output rate as the original, the pretrained Demucs dns48 included. In the example's
   encoder-decoder, 2 / 4 convs fuse without it and 4 / 4 with it. Costs: `s·(⌊d(k-1)/s⌋+1)` taps per input frame
-  instead of `k` (equal when `k` is a multiple of `s`), and per-phase weight scales, so the quantized model is a
-  slightly different (finer) one.
+  instead of `k` -- equal when `k` is a multiple of `s` (and `d` coprime to it); otherwise a `SubpixelCostWarning`
+  says how much more and why. Quantization: with per-tensor weights the quantized model is the same (one scale, the
+  same int8 weights, rearranged); with per-channel weights each phase gets its own scales (`s·Cout` channels instead
+  of `Cout`), a slightly different, finer model.
 * Limits: fixed hop and batch; warm-up and flush stay eager.
 
 ## Streamizing your own backbone

@@ -213,11 +213,26 @@ interleave goes one axis at a time, so a tensor never has more than 6 dims (XNNP
 | quantized (backend-like), steady graph | every conv fusable, no transposed conv left |
 | XNNPACK | `convt_basic`, `convt_big_padding`, `convt_dilated_groups`, `convt2d_time_w/h`, `autoencoder_pool_convt`: stream = lowered offline, bit for bit, after one receptive field |
 
-Costs: `s·(Q+1)` taps per input frame instead of `k` (the same when `k` is a multiple of `s`,
-e.g. Demucs's k = 8, s = 4); per-phase weight scales, so the quantized model differs slightly
-from a quantized transposed conv (the reference is the rewritten model, quantized); in float
-the keeping buffer can grow (an input FIFO plus a crop hold instead of the tail; 64 -> 96 B
-for `convt_basic`, 383 -> 308 KB for dns48), in int8 it is a quarter of that.
+Costs:
+
+* **Compute.** `s·(Q+1)` taps per input frame instead of `k`. A dense conv gives every phase
+  the kernel of the longest one; the phases get equal tap counts exactly when `k` is a
+  multiple of `s` and `d` is coprime to `s` (Demucs's k = 8, s = 4; k = 4, s = 2). Otherwise
+  the rewrite emits a `SubpixelCostWarning` with the overhead and its cause: unequal tap
+  counts (k = 3, s = 2: +33 %) or phases with no tap at all when `d` and `s` share a factor
+  (k = 3, s = 2, d = 2: +100 %, those output frames are bias only). The weight grows by the
+  same factor; the extra entries are zeros.
+* **Quantization.** Nothing in the rewrite fixes a granularity; the quantizer decides. With
+  per-tensor weights the rewritten conv has the same values rearranged (plus zeros), so the
+  same scale and the same int8 weights: measured with XNNPACK's quantizer, the same qparams
+  and outputs within 1e-7. With per-channel weights the conv has `s·Cout` output channels,
+  one per (phase, channel), so each phase gets its own scale -- finer than the transposed
+  conv's per-`Cout` scale, so a slightly different model (1 output step apart on the example).
+  Keeping the per-`Cout` scales would need the rewrite after `convert_pt2e`, on the int8
+  weights (repeat each scale `s` times), which is not implemented.
+* **Memory.** In float the keeping buffer can grow (an input FIFO plus a crop hold instead
+  of the tail; 64 -> 96 B for `convt_basic`, 383 -> 308 KB for dns48); in int8 it is a
+  quarter of that.
 
 `export_for_streaming` also exports every 1d max-pool as the equal 2d one over a unit height
 (`rewrite.maxpool1d_as_2d`): torch.export specialises the time length of any `max_pool1d`

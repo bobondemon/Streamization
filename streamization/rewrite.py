@@ -125,6 +125,48 @@ def _attr(gm: fx.GraphModule, new: dict, name: str, value: torch.Tensor) -> str:
     return name
 
 
+class SubpixelCostWarning(UserWarning):
+    """The sub-pixel form of a transposed conv does more multiply-adds than the transposed conv itself."""
+
+
+def _warn_cost(name: str, ks, s, d, Q) -> None:
+    """Warn when some phase gets fewer taps than another: a dense conv pads it with zero taps.
+
+    A transposed conv does k multiply-adds per input frame (per channel pair); the sub-pixel
+    conv does s * (Q + 1), one kernel of the longest phase for every phase. They are equal
+    exactly when every phase receives the same number of taps: k a multiple of s with a
+    dilation coprime to s.
+    """
+    reasons, dense, sparse = [], 1, 1
+    for ax, (k, st, dl, q) in enumerate(zip(ks, s, d, Q)):
+        taps = [0] * st
+        for m in range(k):
+            taps[(m * dl) % st] += 1
+        dense *= st * (q + 1)
+        sparse *= k
+        if st * (q + 1) == k:
+            continue
+        where = f" along spatial axis {ax}" if len(ks) > 1 else ""
+        empty = [r for r, c in enumerate(taps) if c == 0]
+        if empty:
+            reasons.append(f"{where.strip() + ': ' if where else ''}phase(s) {empty} of {st} receive no tap at all, "
+                           f"because dilation {dl} and stride {st} share a factor -- their output frames are bias only, "
+                           f"yet the conv computes them (taps per phase {taps})")
+        else:
+            reasons.append(f"{where.strip() + ': ' if where else ''}kernel {k} is not a multiple of stride {st}, "
+                           f"so the phases get unequal numbers of taps {taps} and one conv pads the shorter "
+                           f"phases with zero taps up to {q + 1}")
+    if dense == sparse:
+        return
+    warnings.warn(
+        f"{name}: the sub-pixel form of this transposed conv does {100 * (dense - sparse) / sparse:.0f}% more "
+        f"multiply-adds ({dense} instead of {sparse} taps per input frame and channel pair), and its weight is "
+        f"larger by the same factor (the extra entries are zeros). Cause: " + "; ".join(reasons) + ". "
+        f"The output is still exact. A kernel size that is a multiple of the stride (and a dilation coprime to "
+        f"it) costs nothing extra -- it is also the usual advice against checkerboard artifacts.",
+        SubpixelCostWarning, stacklevel=4)
+
+
 def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict) -> Node:
     nd = a["nd"]
     s, d = _tup(a["stride"], nd), _tup(a["dilation"], nd)
@@ -133,6 +175,7 @@ def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict) -> Node:
     groups = a["groups"]
     Cg = a["weight"].shape[1]
     W, bias, Q = subpixel_weights(a["weight"], a["bias"], s, d, groups)
+    _warn_cost(f"transposed conv '{a['prefix']}'", ks, s, d, Q)
     R = [math.ceil((d[i] * (ks[i] - 1) + 1 + op[i]) / s[i]) - 1 for i in range(nd)]
     w_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_weight", W))
     b_node = g.get_attr(_attr(gm, new, f"{a['prefix']}_subpixel_bias", bias)) if bias is not None else None

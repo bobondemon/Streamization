@@ -173,3 +173,29 @@ def test_maxpool1d_as_2d_is_the_same_and_exports_dynamic(pool):
     ph = next(n for n in gm.graph.nodes if n.op == "placeholder")
     assert not isinstance(ph.meta["val"].shape[-1], int), "torch.export specialised the time length"
     assert_streams_equal(gm, x.float(), gm=gm, dtype=None)
+
+
+# --------------------------------------------------------------------------------------
+# the cost warning
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("k, s, d, extra, cause", [
+    (4, 2, 1, None, None),                               # k a multiple of s: free
+    (8, 4, 1, None, None),
+    (3, 2, 1, "33%", "not a multiple of stride 2"),
+    (5, 4, 1, "60%", "unequal numbers of taps [2, 1, 1, 1]"),
+    (3, 2, 2, "100%", "phase(s) [1] of 2 receive no tap"),
+])
+def test_subpixel_cost_warning(k, s, d, extra, cause):
+    import warnings
+    from streamization.rewrite import SubpixelCostWarning
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        subpixel_convtranspose(_Wrap(nn.ConvTranspose1d(4, 4, k, stride=s, dilation=d)))
+    msgs = [str(w.message) for w in caught if issubclass(w.category, SubpixelCostWarning)]
+    if extra is None:
+        assert not msgs
+    else:
+        assert len(msgs) == 1 and extra in msgs[0] and cause in msgs[0] and "still exact" in msgs[0]
