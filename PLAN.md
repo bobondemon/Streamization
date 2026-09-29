@@ -1,7 +1,8 @@
 # Streamization：offline fx.GraphModule → streaming fx.GraphModule
 
-> **狀態（2026-08-23）**：Step 1–10 全部完成並推上 GitHub（`bobondemon/Streamization`）。
-> 355 tests 通過；`model_zoo` 共 85 個模型（65 個串流化後與 offline allclose、20 個預期報錯），
+> **狀態（2026-09-30）**：Step 1–18 全部完成（Step 1–10 為最初實作，11–18 見下方 **[新增]**）。
+> 目前的測試數與 `model_zoo` 規模請以 `pytest --collect-only` 與 `len(model_zoo.ZOO)` 為準（本文件不再記數字，以免過期；
+> 2026-08 時為 355 tests、85 個模型）。zoo 含真實 pre-trained 的 Demucs dns48 與 GTCRN，
 > 其中含真實 pre-trained 的 Demucs dns48（facebookresearch/denoiser）並以真實含噪語音驗證。
 > 本文件從「計畫」改寫為「目前實作狀態」，與原計畫不同的決定以 **[變更]** 標示。
 
@@ -48,7 +49,7 @@ Streamization/
     builder.py      _Builder(final: bool)：各 Kind 配方；thin wrapper modules（StreamConv/StreamPool/StreamConvT/FnConvT/AddBias）
     runner.py       StreamRunner(feed / flush / run / reset)、concat_outputs、verify_equivalence
     report.py       Report（to_table / to_dict）、measure_working_buffer（fx.Interpreter + storage 去重）
-  model_zoo/  (84 models)
+  model_zoo/  (初版 84 個模型；後續新增 cumulative / dbmif / norms_and_factories / pretrained_gtcrn / rf_backbones 等，現況見 `len(ZOO)`)
     __init__.py     ZooEntry(name, build, example_input, time_dim, tags, expect_error, batch_dim)、register()、by_name()、Seq
     conv.py(12) pool.py(6) residual.py(9) layout.py(9) rnn.py(10) upsample.py(12) speech.py(6) unsupported.py(20)
     pretrained_demucs.py(1)  Demucs dns48 adapter（SincUpsample2/SincDownsample2 conv 等價、DemucsStreamable、ZooUnavailable 保護）
@@ -142,7 +143,7 @@ Steady state 必然存在：在 `T = mH` 時所有 `N_n` 為同斜率的仿射�
 `node kind k s pl pr S rate a b rf lookahead in/call out/call state_frames keeping_bytes live_bytes`，
 尾端摘要（min hop、S_out、RF、lookahead、keeping steady/max、working 峰值 node）與 branch alignment 區塊；`to_dict()` 可 JSON 序列化。
 
-## model_zoo（84）
+## model_zoo（初版 84；此節描述初版分類，之後新增的模組見 `model_zoo/__init__.py` 末行 import）
 
 `ZooEntry(name, build, example_input, time_dim, tags, expect_error, batch_dim)`；`build()` 固定 seed 並 `eval()`。
 `test_model_zoo.py` 對每個非報錯模型以 `assert_streams_equal` 驗證（hops {1, H, 2H, H+1, L/3, L} + 兩組隨機切塊，含空 chunk 與不足量尾段），
@@ -196,9 +197,15 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
     activation qparams 不變。per-tensor 與 per-channel 在 XNNPACK 上都與原本 `dq → convT → q` 模型逐 bit 相同（offline 與串流）。
     `streamize` 預設對量化的 transposed conv 套用（`subpixel_convtranspose=None`；`False` 關閉、`True` 連 float 的也改寫）。
 
+18. ✅ **[新增]** running / sliding statistics over time（`0b5068e`）：`Kind.SCAN`（第 11 個 Kind，沿時間 cumsum，以一個累加 frame 為 state，
+    `StateSpec` role `acc`）；`streamization::linear_scan`（`decay * s_{j-1} + x_j`，`torch.library` custom op）；`Tensor.unfold` 沿時間成為 WINDOW
+    （`unfold` recipe；`nn.Unfold` / `F.unfold` 仍拒絕）；時間折進 batch 維時接受 GroupNorm / InstanceNorm；`max/min/median(dim)`、`*_like` factory。
+    模型端的 op 在 `streamization/ops/`（`CumulativeMean`、`CumulativeLayerNorm`、`ExponentialMovingAverage`、`SlidingWindowStat`）。
+    zoo 新增結構忠實的 DBMIF backbone（原始被拒絕的 op 以負面 entry 保留）與各 op 的 entry；帶 `no_export` / `no_pt2e` tag 的 entry 跳過 export / PT2E 測試。
+
 ## 驗證方式
 
-- `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：355 tests。
+- `.venv/bin/python -m pytest`（建議加 `-p no:logging -p no:warnings` 精簡輸出）：目前全數通過（數量見 `pytest --collect-only`）。
 - `.venv/bin/python examples/pt2e_crnn.py`：export → prepare_pt2e → 串流校正 → convert_pt2e → 串流 int8 模型（需 `pt2e` extra / torchao）。
 - `.venv/bin/python examples/crnn.py`：印報表、逐 chunk 串流、跨 hop 誤差（~6e-8）。
 - `.venv/bin/python examples/demucs_dns48.py`：真實模型 + 真實音訊（需 `uv pip install --no-deps denoiser soundfile`，首次執行下載 71 MB 權重與 160 KB 音檔）。

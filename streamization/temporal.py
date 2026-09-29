@@ -67,7 +67,7 @@ class StateSpec:
 
     name: str
     owner: str                        # original node name
-    role: str                         # fifo | sync | tail | drop | hold | h | c
+    role: str                         # fifo | sync | tail | drop | hold | acc | h | c
     time_dim: Optional[int]           # None for RNN h/c
     shape: tuple                      # example shape with 'B' (or 'B*k') for batch and 'T' for the time entry
     dtype: torch.dtype

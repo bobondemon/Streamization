@@ -188,7 +188,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 
 ## Model zoo
 
-`model_zoo/` 有 99 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
+`model_zoo/` 有 131 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
 
 ```bash
 .venv/bin/python -m pytest -p no:logging -p no:warnings

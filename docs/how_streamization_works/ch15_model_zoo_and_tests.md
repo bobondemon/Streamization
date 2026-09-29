@@ -4,7 +4,7 @@
 
 ## Goal
 
-* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what the 99 models are for, category by category.
+* Know how a model gets into the regression corpus (`ZooEntry`, `register`, `by_name`, `ZooUnavailable`) and what the 131 models are for, category by category.
 * Understand the single equivalence oracle every test uses (`assert_streams_equal`): which hops it tries, how the random chunkings are drawn, and why empty chunks are included on purpose.
 * Read the *instructive* tests — the ones that check a formula rather than "it streams": closed form vs simulated counts, autograd receptive fields, sync surplus, the transposed-conv grid, the random-DAG fuzzer, the external receptive-field reference.
 * Add a new model to the zoo and see it picked up by the suite.
@@ -15,7 +15,7 @@ Prerequisites: [ch06](ch06_exact_fifo_semantics.md) (counts `N(T)`, lookahead, f
 
 ### 1.1 One oracle, many models
 
-Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline` (allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to feed it: a fixed **model zoo** (99 named models, each exercising one feature) and a **fuzzer** (random chains of supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that teach you the formulas.
+Everything the library promises is one sentence: *for any chunking, `cat(stream outputs + flush) == offline` (allclose) with exact lengths*. The test-suite therefore has one oracle, `assert_streams_equal`, and two ways to feed it: a fixed **model zoo** (131 named models, each exercising one feature) and a **fuzzer** (random chains of supported ops). A few extra tests check the *analysis* rather than the streamed values — those are the ones that teach you the formulas.
 
 ### 1.2 The zoo entry
 
@@ -69,7 +69,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
 | stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 99 |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 131 |
 | the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
 | zoo tests | `tests/test_model_zoo.py:11`, `:24` | 76 streamed + 23 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -242,17 +242,21 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 93
+len(ZOO) = 131
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
 layout               9  ok=9 err=0
 rnn                 10  ok=10 err=0
 upsample            12  ok=12 err=0
-speech               6  ok=6 err=0
-unsupported         20  ok=0 err=20
+speech               8  ok=8 err=0
+unsupported         23  ok=0 err=23
 pretrained_demucs    1  ok=1 err=0
+pretrained_gtcrn     1  ok=1 err=0
 rf_backbones         8  ok=8 err=0
+dbmif                6  ok=3 err=3
+norms_and_factories  8  ok=6 err=2
+cumulative          18  ok=15 err=3
 ```
 
 | file | # | models — and the one thing each exercises |
@@ -268,16 +272,19 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
 | `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained` (GTCRN, ICASSP 2024; `time_dim=2` on an STFT, `ZooUnavailable` without network) |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
+| `dbmif.py` | 6 | `dbmif_stream`, `dbmif_stream_cumulative`, `dbmif_stream_ema` (a structure-faithful DBMIF backbone with random weights and its causal / running-statistics variants); `dbmif_orig_reflect_pad`, `dbmif_orig_global_avg_pool`, `dbmif_orig_groupnorm` must be rejected (`no_export`, `length_step` multiple) |
+| `norms_and_factories.py` | 8 | `like_factories`, `groupnorm_framewise`, `instancenorm_framewise`, `functional_norms_framewise`, `groupnorm_time_major`, `weight_norm_convs`; `bad_instancenorm_over_time` and `bad_functional_group_norm_over_time` must be rejected |
+| `cumulative.py` | 18 | running / sliding statistics over time: `cumsum_time`, `cumulative_mean(_2d)`, `cumulative_layernorm(_no_affine)`, `linear_scan_ops`, `ema(_2d)`, `sliding_stats_*`, `unfold_time_window`, `unfold_other_dim`, `tuple_reductions` (`Kind.SCAN` / `WINDOW`); `bad_cumprod_over_time`, `bad_cumsum_over_folded_time`, `bad_nn_unfold` must be rejected |
 
-76 models are streamed, 23 must fail. `test_model_zoo.py` therefore yields 99 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests) and the other files the suite has 384 tests:
+100 models are streamed, 31 must fail. `test_model_zoo.py` therefore yields 131 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 1153 tests:
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
 ...
-384 passed in 15.05s
+1153 passed in 455.59s (0:07:35)
 ```
 
-The `addopts` of `pyproject.toml` already contain `-q`; adding another `-q` on the command line drops even this final summary line. The seconds depend on the machine. Tests per file (`pytest --collect-only -q`): analysis 15, axis 10, convtranspose 161, fuzz 24, model_zoo 93, pretrained 3, receptive_field_reference 18, registry 10, report 4, rnn 17, smoke 2, sync 5, upsample 8, window 14. The 3 tests of `test_pretrained_demucs_dns48.py` need the `denoiser` package; without it the whole file is skipped.
+The `addopts` of `pyproject.toml` already contain `-q`; adding another `-q` on the command line drops even this final summary line. The seconds depend on the machine. Tests per file (`pytest --collect-only -q`): analysis 15, axis 10, convtranspose 161, ema_and_windows 95, export 149, extension_api 12, fuzz 24, lowering 17, model_zoo 131, norms_and_factories 16, pretrained_demucs_dns48 3, pretrained_gtcrn 7, pt2e 145, receptive_field_reference 18, recipe_registry 6, registry 9, registry_tables 20, report 4, rnn 17, rnn_ops 10, scan 14, smoke 2, steady 207, subpixel 34, sync 5, upsample 8, window 14. The tests of `test_pretrained_demucs_dns48.py` need the `denoiser` package; without it the whole file is skipped, and `test_pretrained_gtcrn.py` skips without network / `einops`.
 
 ### 3.2 The instructive tests, replayed by hand
 

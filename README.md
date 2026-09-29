@@ -266,7 +266,7 @@ STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one ST
 
 ## Model zoo
 
-`model_zoo/` holds 99 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+`model_zoo/` holds 131 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
 composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
