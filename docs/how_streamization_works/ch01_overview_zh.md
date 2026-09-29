@@ -65,7 +65,7 @@ y_tail = runner.flush()         # 串流結尾：吐出剩下的幀
 
 ### 1.4 六階段 pipeline
 
-tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:46-69`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
+tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:48-71`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
 
 ```
 nn.Module
@@ -111,17 +111,17 @@ StreamizeResult（streamize() 回傳）
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 進入點 | `streamization/__init__.py:18` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
-| 呼叫各階段 | `__init__.py:54-56` | `classify_graph` → `analyze` → `build_graphs` |
-| 組裝結果 | `__init__.py:61-68` | `StreamizeResult(...)`，再 `Report.from_analysis` |
-| 結果型別 | `streamization/temporal.py:161-190` `StreamizeResult` | `init_state()`、`runner()` |
+| 進入點 | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
+| 呼叫各階段 | `__init__.py:56-58` | `classify_graph` → `analyze` → `build_graphs` |
+| 組裝結果 | `__init__.py:63-70` | `StreamizeResult(...)`，再 `Report.from_analysis` |
+| 結果型別 | `streamization/temporal.py:162-191` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:148-177` `verify_equivalence` | 所有測試都用它 |
 
 `streamize()` 的核心：
 
 ```python
-# streamization/__init__.py:48-56
+# streamization/__init__.py:50-58
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
 if subpixel_convtranspose is not False:
@@ -220,7 +220,7 @@ print(torch.allclose(torch.cat(outs + [tail], -1), m(x), rtol=1e-5, atol=1e-6)) 
 
 <details><summary>參考解答</summary>
 
-`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:395-400`。）
+`in/call = hop / 輸入的 S`。`relu` 的輸入是 `c1`，累積 stride `S = 2`，所以每次 4 幀的呼叫它收到 `4 / 2 = 2` 幀。`x` 是 placeholder，`S = 1`，收到全部 4 幀。（`analysis.py:400-405`。）
 </details>
 
 **E2.** 用上面的兩層 conv 小模型，依序餵 `[0:1], [1:1], [1:6], [6:12]`（中間有一個空 chunk！）再 `flush()`。先預測每次呼叫吐幾幀，再驗證。
@@ -234,7 +234,7 @@ lookahead 是 2 幀，所以餵 1 幀後：吐 0；空 chunk 後：仍 0；累�
 
 <details><summary>參考解答</summary>
 
-`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的 `lcm`（`analysis.py:392-396`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
+`min hop` 變成 6：累積 stride 依序是 1, 2, 2, 2, 2, **6**（`2 × 3`），而最小 hop 是所有累積 stride 分子的 `lcm`（`analysis.py:397-401`），即 `lcm(1, 2, 6) = 6`。第 5 章會解釋這條規則，包含分數的情況。
 </details>
 
 **E4.** 跑完整測試套件與 receptive-field 範例：

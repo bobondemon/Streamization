@@ -164,7 +164,7 @@ def build(self) -> Graph:
 4. **The output**: `emit_output` turns the return value into `(original output, *new states)`, again in `state_specs` order:
 
 ```python
-# streamization/builder.py:246-249
+# streamization/builder.py:248-251
 def emit_output(self, n: Node):
     out = map_arg(n.args[0], self.lookup)
     states = [self.state_out[st.name] for st in self.an.state_specs]
@@ -210,7 +210,7 @@ def _emit(self, n: Node) -> None:
 
 (The `if True:` is an indentation leftover with no effect.) The body is the final `if / elif` chain; the five emitters from `emit_rnn` on are in chapter 13. The two special cases before it:
 
-* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `builder.py:471-475`), put into `root`, and the node is copied.
+* `get_attr`: the model refers to a parameter or buffer directly (e.g. the `self.w` in `F.conv1d(x, self.w)`). The new `GraphModule`'s `root` is a brand-new dict, so that tensor is fetched from the original model (`_get_attr`, `builder.py:512-516`), put into `root`, and the node is copied.
 * `getitem` on a tuple: the RNN emitter stores a *tuple of new nodes* in `env`, and a later `y[0]` just picks the corresponding node at build time, emitting nothing. Chapter 13 uses this; it can be ignored here.
 
 ### 1.4 Length arithmetic: integer-valued nodes and constant folding
@@ -281,7 +281,7 @@ The flow: register the module first → rewrite an in-place method if needed →
 **Default: copy as is.** The last line:
 
 ```python
-# streamization/builder.py:233
+# streamization/builder.py:235
 self.env[n] = self._copy_with(n, {})
 ```
 
@@ -290,7 +290,7 @@ copies this node of the original graph into the new one, with its arguments tran
 `_copy_with` copies the node with `node_copy`, looking each argument up in `local` first (`emit_sync` uses it to substitute the aligned branches, §1.8) and falling back to `lookup`; plain copies pass an empty dict:
 
 ```python
-# streamization/builder.py:186-188
+# streamization/builder.py:188-190
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
@@ -299,7 +299,7 @@ def _copy_with(self, n: Node, local: dict) -> Node:
 `lookup` is a lookup in `env`: original node → its counterpart in the streaming graph (a tuple found there raises an error; that is an RNN output, chapter 13):
 
 ```python
-# streamization/builder.py:180-184
+# streamization/builder.py:182-186
 def lookup(self, n: Node):
     v = self.env[n]
     if isinstance(v, (tuple, list)):
@@ -310,14 +310,14 @@ def lookup(self, n: Node):
 **Fix (a): in-place modules.**
 
 ```python
-# streamization/builder.py:195
+# streamization/builder.py:197
 self._register_module_node(n)
 ```
 
 `_register_module_node`:
 
 ```python
-# streamization/builder.py:190-196
+# streamization/builder.py:192-198
 def _register_module_node(self, n: Node):
     if n.op == "call_module":
         m = self.gm.get_submodule(n.target)
@@ -334,7 +334,7 @@ Why: many tensors in a streaming graph are views produced by `narrow` that share
 **Fix (b): in-place methods.**
 
 ```python
-# streamization/builder.py:202-206
+# streamization/builder.py:204-208
 if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
     new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
     new.meta = dict(n.meta)
@@ -351,7 +351,7 @@ Effect: `y.mul_(2)` in the original graph becomes `y.mul(2)` in the streaming gr
 So this part replaces the time entry of the shape by "how long this node's own input currently is":
 
 ```python
-# streamization/builder.py:207-219
+# streamization/builder.py:209-221
 if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
     x = n.args[0]
     t_in = spec.time_dim
@@ -401,7 +401,7 @@ state'   = narrow(buf, t, consumed, L − consumed)       ⑤
 ```
 
 ```python
-# streamization/builder.py:279-300
+# streamization/builder.py:281-302
 def emit_window(self, n: Node, info: NodeInfo):
     spec: TemporalSpec = info.spec
     t = spec.time_dim
@@ -428,15 +428,15 @@ def emit_window(self, n: Node, info: NodeInfo):
 
 | step | lines | what it does |
 |---|---|---|
-| setup | `builder.py:280-287` | the time-bearing input `x` (`_time_src`, `builder.py:317-322`), the layer's single `fifo` state `st`, the padding value `v` (`-inf` for max-pool, 0 otherwise) — for an integer state (below) `x` is the dequantize's integer input and `v` the integer padding |
-| ① | `builder.py:275` | the frames left from last time, followed by the new frames (initially the state holds `pl` padding frames, chapter 6) |
-| ①' | `builder.py:289-290` | flush only: append `pr` right-padding frames |
-| ② | `builder.py:291-293` | the number of output frames fully determined this call, chapter 6's `N(T)` rule; forward counts with `k_fwd` so a layer with `k < s` never eats a block that has not fully arrived |
-| ③ | `builder.py:294` | when `buf` is shorter than the kernel, pad it to `k_eff` frames so the conv does not fail; `n_out` is then necessarily 0 and the padded result is dropped in ④. For an integer state `_decode` then re-emits the dequantize on the padded buffer |
-| ④ | `builder.py:295-296` | compute (§1.7), keep only the first `n_out` frames, and record them in `env` for downstream nodes |
-| ⑤ | `builder.py:297-300` | drop the `n_out · s` frames that are used up; the rest becomes the new state, returned by `emit_output` (§1.3) |
+| setup | `builder.py:282-289` | the time-bearing input `x` (`_time_src`, `builder.py:319-324`), the layer's single `fifo` state `st`, the padding value `v` (`-inf` for max-pool, 0 otherwise) — for an integer state (below) `x` is the dequantize's integer input and `v` the integer padding |
+| ① | `builder.py:277` | the frames left from last time, followed by the new frames (initially the state holds `pl` padding frames, chapter 6) |
+| ①' | `builder.py:291-292` | flush only: append `pr` right-padding frames |
+| ② | `builder.py:293-295` | the number of output frames fully determined this call, chapter 6's `N(T)` rule; forward counts with `k_fwd` so a layer with `k < s` never eats a block that has not fully arrived |
+| ③ | `builder.py:296` | when `buf` is shorter than the kernel, pad it to `k_eff` frames so the conv does not fail; `n_out` is then necessarily 0 and the padded result is dropped in ④. For an integer state `_decode` then re-emits the dequantize on the padded buffer |
+| ④ | `builder.py:297-298` | compute (§1.7), keep only the first `n_out` frames, and record them in `env` for downstream nodes |
+| ⑤ | `builder.py:299-302` | drop the `n_out · s` frames that are used up; the rest becomes the new state, returned by `emit_output` (§1.3) |
 
-**Integer state.** In a quantized graph (`docs/pt2e.md`) a conv's input is often `dequantize(q)`. Chapter 11 §1.5 then gives the FIFO `q`'s integer dtype and an integer padding value (`spec.extra["int_state"]`), and the only difference here is where the decode happens: `x` is `q` (line 258), `v` the integer padding (line 261), and `_decode` (`builder.py:302-307`) copies the original dequantize onto the padded buffer just before the compute (line 268). Dequantize is elementwise, so the compute sees the same values bit for bit; the state is a quarter of the bytes for int8, and the dequantize feeds the conv directly. Without a decoder `_decode` returns its input, which is the float path above.
+**Integer state.** In a quantized graph (`docs/pt2e.md`) a conv's input is often `dequantize(q)`. Chapter 11 §1.5 then gives the FIFO `q`'s integer dtype and an integer padding value (`spec.extra["int_state"]`), and the only difference here is where the decode happens: `x` is `q` (line 258), `v` the integer padding (line 261), and `_decode` (`builder.py:304-309`) copies the original dequantize onto the padded buffer just before the compute (line 268). Dequantize is elementwise, so the compute sees the same values bit for bit; the state is a quarter of the bytes for int8, and the dequantize feeds the conv directly. Without a decoder `_decode` returns its input, which is the float path above.
 
 **The flush graph (`final=True`) differs in three places** (chapter 6 §1.4):
 
@@ -515,7 +515,7 @@ Recipes live in the same registry as the handlers, keyed by `(Kind, recipe_args[
 to the recipe:
 
 ```python
-# streamization/builder.py:309-315
+# streamization/builder.py:311-317
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
     """Hand the buffered, padded input to the op's registered recipe."""
     recipe = lookup_recipe(Kind.WINDOW, spec, n)
@@ -559,7 +559,7 @@ padding, wrap it in a `StreamConv` — do not write `m.padding = 0`.
 The `conv_module` recipe does exactly that:
 
 ```python
-# streamization/registry/recipes/builtin.py:28-32
+# streamization/registry/recipes/builtin.py:29-33
 def conv_module(ec: EmitCtx):
     c = ec.recipe_args
     m = ec.submodule(c["target"])
@@ -599,7 +599,7 @@ What `emit_sync` does is straightforward:
 With the CRNN at hop 4 (`c1` emits 2 frames per call): in the first call `relu_1` still has 0 frames and `relu`'s buf has `0 + 1 = 1`, so `m = 0`, `add` outputs 0 frames and the state keeps 1; from then on `relu_1` has 2 frames and `relu`'s buf `1 + 2 = 3`, so `m = 2` and the state always keeps 1.
 
 ```python
-# streamization/builder.py:252-276
+# streamization/builder.py:254-278
 def emit_sync(self, n: Node, info: NodeInfo):
     self._register_module_node(n)
     by_src = {st.name.split(f"_{n.name}_sync_", 1)[1]: st for st in info.states}
@@ -639,7 +639,7 @@ A SYNC node with `needs_sync == False` (branches already in step) never gets her
 Finally, `build_graphs` puts it all together:
 
 ```python
-# streamization/builder.py:478-489
+# streamization/builder.py:519-530
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -663,15 +663,15 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 | concept | code (`streamization/builder.py`) | here |
 |---|---|---|
 | what a builder carries | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| the four steps | `builder.py:118-144` `build`, `builder.py:246-249` `emit_output` | §1.3 |
+| the four steps | `builder.py:118-144` `build`, `builder.py:248-251` `emit_output` | §1.3 |
 | dispatch by `Kind` | `builder.py:146-176` `_emit` (`get_attr` at `builder.py:151-154`, tuple `getitem` at `builder.py:156-158`) | §1.3 |
 | integer arithmetic and constant folding | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
 | tensor helpers | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
-| copying and the three fixes | `builder.py:180-188` `lookup / _copy_with`, `builder.py:190-196` `_register_module_node`, `builder.py:199-220` `emit_copy` | §1.5 |
-| the window's FIFO subgraph | `builder.py:279-300` `emit_window`, `builder.py:317-322` `_time_src` | §1.6 |
-| compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:309-312` `emit_window_compute`, `registry/recipes/builtin.py` the recipes, `builder.py:108-115` `new_module` | §1.7 |
-| aligning branches | `builder.py:252-276` `emit_sync` | §1.8 |
-| two graphs, shared root | `builder.py:478-489` `build_graphs` | §1.9 |
+| copying and the three fixes | `builder.py:182-190` `lookup / _copy_with`, `builder.py:192-198` `_register_module_node`, `builder.py:201-222` `emit_copy` | §1.5 |
+| the window's FIFO subgraph | `builder.py:281-302` `emit_window`, `builder.py:319-324` `_time_src` | §1.6 |
+| compute step and wrappers | `wrappers.py:23-28` `zero_time`, `wrappers.py:31-56` `StreamConv`, `wrappers.py:59-76` `StreamPool`, `builder.py:311-314` `emit_window_compute`, `registry/recipes/builtin.py` the recipes, `builder.py:108-115` `new_module` | §1.7 |
+| aligning branches | `builder.py:254-278` `emit_sync` | §1.8 |
+| two graphs, shared root | `builder.py:519-530` `build_graphs` | §1.9 |
 
 ## 3. Worked example
 
@@ -837,7 +837,7 @@ Wrappers are registered through `new_module` (§1.7): each graph builds a new `S
 
 <details><summary>Answer</summary>
 
-(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:179-180`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `StreamPool` zeroes the time padding (`wrappers.py:66`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
+(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:180-181`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `StreamPool` zeroes the time padding (`wrappers.py:66`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
 </details>
 
 ## Next

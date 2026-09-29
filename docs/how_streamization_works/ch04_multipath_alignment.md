@@ -128,7 +128,7 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 | report line | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | copied as usual when no delay is needed | `streamization/builder.py:45` | `needs_sync == False` → an ordinary op (chapter 12) |
-| streaming code of the delay line | `streamization/builder.py:252-276` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |
+| streaming code of the delay line | `streamization/builder.py:254-278` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |
 | tests | `tests/test_sync.py:9-19, 22-32, 61-70`, `tests/test_analysis.py:49-65, 77-112`, `tests/test_report.py:54-77` | |
 | zoo models | `model_zoo/residual.py:9-18` `ResBlock`, `:26-28` mixed causal / non-causal, `:75-87` strided branches | |
 

@@ -154,8 +154,8 @@ $$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| `S, a, b` 欄位 | `streamization/temporal.py:128-130` `NodeInfo.S/a/b` | `Fraction`（第 5 章會出現分數 `S`）；RNN 的 `a = −inf` |
-| `rf`、`lookahead` | `streamization/temporal.py:148-158` | `b − a + 1`（`a = −inf` 時為 `inf`）；`max(b, 0)` |
+| `S, a, b` 欄位 | `streamization/temporal.py:129-131` `NodeInfo.S/a/b` | `Fraction`（第 5 章會出現分數 `S`）；RNN 的 `a = −inf` |
+| `rf`、`lookahead` | `streamization/temporal.py:149-159` | `b − a + 1`（`a = −inf` 時為 `inf`）；`max(b, 0)` |
 | `k_eff`（dilation） | `streamization/registry/handlers/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
 | 從 conv 讀出 `k, s, d, pl` | `streamization/registry/handlers/window.py:33-45`（`_conv_module` 內） | 取時間軸那一項；`"same"` 的拆法 |
 | 輸入 node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
@@ -225,7 +225,7 @@ elif k is Kind.WINDOW:
 `rf` 與 `lookahead` 是 `NodeInfo` 上由 `a, b` 算出的屬性：
 
 ```python
-# streamization/temporal.py:148-158
+# streamization/temporal.py:149-159
 @property
 def rf(self) -> Optional[float]:
     if self.a is None or self.b is None:

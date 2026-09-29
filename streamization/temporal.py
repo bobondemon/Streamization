@@ -17,6 +17,7 @@ class Kind(Enum):
     WINDOW = "window"         # conv / pool / pad : sliding window (k, s, pl, pr)
     SYNC = "sync"             # multi-input op whose inputs may be at different lags
     RNN = "rnn"               # recurrent: carries hidden state
+    SCAN = "scan"             # running accumulator over time (cumsum): frame j = state + all inputs up to j
     CONVT = "convt"           # transposed conv: overlap-add
     UPSAMPLE = "upsample"     # nearest upsample by integer factor
     CROP_HEAD = "crop_head"   # x[..., c:]

@@ -166,6 +166,8 @@ class _Builder:
                 self.emit_window(n, info)
             elif kind is Kind.RNN:
                 self.emit_rnn(n, info)
+            elif kind is Kind.SCAN:
+                self.emit_scan(n, info)
             elif kind is Kind.CONVT:
                 self.emit_convt(n, info)
             elif kind is Kind.UPSAMPLE:
@@ -365,6 +367,45 @@ class _Builder:
             new_h = select(h1, h_in)
             self.state_out[info.states[0].name] = new_h
             self.env[n] = (y_out, new_h)
+
+    # ---- SCAN --------------------------------------------------------------------------
+    def emit_scan(self, n: Node, info: NodeInfo):
+        """cumsum along time: out = cumsum(chunk) + acc, and the new acc is the last output frame.
+
+        An empty chunk is padded to one zero frame, so the last frame is then the old acc itself and no gate is needed.
+        """
+        spec = info.spec
+        t = spec.time_dim
+        src = self._time_src(n, t)
+        x = self.lookup(src)
+        rank = len(self.infos[src.name].shape)
+        acc = self.state_in[info.states[0].name]
+        nfr = self.size(x, t)
+        x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
+        if spec.recipe_args["type"] == "linear_scan":
+            return self._emit_decay_scan(n, info, x1, acc, nfr)
+        dtype = spec.recipe_args.get("dtype")
+        run = self.g.call_function(torch.cumsum, (x1, t), {} if dtype is None else {"dtype": dtype})
+        full = self.g.call_function(operator.add, (run, acc))
+        self.state_out[info.states[0].name] = self.narrow(full, t, self.sub(self.max_(nfr, 1), 1), 1)
+        self.env[n] = self.narrow(full, t, 0, nfr)
+
+    def _emit_decay_scan(self, n: Node, info: NodeInfo, x1: Node, acc: Node, nfr):
+        """s_j = decay * s_{j-1} + x_j from s_{-1} = acc: run the op over [acc, chunk], where the accumulator plays the part of
+        frame 0 (s_0 = acc), and drop that frame. An empty chunk was padded to one zero frame, which would still decay the
+        state, so unlike cumsum the new accumulator is gated on the chunk being non-empty.
+        """
+        spec = info.spec
+        t = spec.time_dim
+        run = self.g.call_function(torch.ops.streamization.linear_scan.default,
+                                   (self.cat([acc, x1], t), spec.recipe_args["decay"], t))
+        n1 = self.max_(nfr, 1)
+        full = self.narrow(run, t, 1, n1)
+        last = self.narrow(full, t, self.sub(n1, 1), 1)
+        d = self.g.call_function(operator.sub, (last, acc))
+        self.state_out[info.states[0].name] = self.g.call_function(
+            operator.add, (acc, self.g.call_function(operator.mul, (d, self.gt0(nfr)))))
+        self.env[n] = self.narrow(full, t, 0, nfr)
 
     # ---- CONVT -------------------------------------------------------------------------
     def emit_convt(self, n: Node, info: NodeInfo):

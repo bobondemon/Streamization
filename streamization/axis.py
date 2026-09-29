@@ -210,7 +210,7 @@ def run_shape_props(gm: fx.GraphModule, example_input, time_dim: int = -1, batch
 
 def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
     k = spec.kind
-    if k in (Kind.POINTWISE, Kind.LAYOUT, Kind.RNN, Kind.SYNC):
+    if k in (Kind.POINTWISE, Kind.LAYOUT, Kind.RNN, Kind.SCAN, Kind.SYNC):
         return L
     if k is Kind.WINDOW:
         return (L + spec.pl + spec.pr - spec.k_eff) // spec.s + 1

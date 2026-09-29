@@ -15,6 +15,7 @@ _UNARY_FNS = [
     torch.square, torch.sin, torch.cos, torch.clamp, torch.clip, torch.sign, torch.floor, torch.ceil, torch.round,
     torch.erf, torch.pow, torch.sigmoid_, torch.tanh_, torch.clone, torch.detach, torch.nan_to_num, torch.threshold,
     F.threshold, torch.logical_not, torch.isnan, F.prelu, torch.addcmul, torch.lerp,
+    torch.zeros_like, torch.ones_like, torch.full_like,
 ]
 _INT_ARITH_FNS = [operator.add, operator.sub, operator.mul, operator.truediv, operator.floordiv, operator.pow,
                   operator.neg, operator.mod]   # also shape arithmetic on python ints -> _int_arith (keeps dyn_time)
@@ -47,13 +48,13 @@ _UNARY_MODULES = (nn.ReLU, nn.ReLU6, nn.GELU, nn.SiLU, nn.Tanh, nn.Sigmoid, nn.E
 
 _REDUCE_FNS = {
     torch.sum: 1, torch.mean: 1, torch.amax: 1, torch.amin: 1, torch.max: 1, torch.min: 1, torch.std: 1,
-    torch.var: 1, torch.prod: 1, torch.cumsum: 1, torch.cumprod: 1, torch.logsumexp: 1, torch.argmax: 1,
+    torch.var: 1, torch.prod: 1, torch.cumprod: 1, torch.logsumexp: 1, torch.argmax: 1,
     torch.argmin: 1, torch.softmax: 1, torch.log_softmax: 1, F.softmax: 1, F.log_softmax: 1, F.softmin: 1,
     F.glu: 1, torch.flip: 1, torch.roll: 2, F.normalize: 2, torch.norm: 2, torch.nn.functional.gumbel_softmax: 2,
     torch.any: 1, torch.all: 1, torch.median: 1, torch.var_mean: 1, torch.std_mean: 1, torch.diff: 2,
 }
 _REDUCE_METHODS = {
-    "sum": 1, "mean": 1, "amax": 1, "amin": 1, "max": 1, "min": 1, "std": 1, "var": 1, "prod": 1, "cumsum": 1,
+    "sum": 1, "mean": 1, "amax": 1, "amin": 1, "max": 1, "min": 1, "std": 1, "var": 1, "prod": 1,
     "cumprod": 1, "logsumexp": 1, "argmax": 1, "argmin": 1, "softmax": 1, "log_softmax": 1, "flip": 1,
     "roll": 2, "norm": 2, "any": 1, "all": 1, "median": 1, "diff": 2,
 }
@@ -64,7 +65,6 @@ _FORBIDDEN_FNS = {
     F.multi_head_attention_forward: "attention over the time axis is not streamable",
     torch.split: "split/chunk/unbind are not supported in v1", torch.chunk: "split/chunk/unbind are not supported in v1",
     torch.unbind: "split/chunk/unbind are not supported in v1", torch.arange: "arange over a dynamic length",
-    F.group_norm: "GroupNorm normalises over time", F.instance_norm: "InstanceNorm normalises over time",
     F.adaptive_avg_pool1d: "adaptive pooling is not streamable", F.adaptive_max_pool1d: "adaptive pooling is not streamable",
     F.adaptive_avg_pool2d: "adaptive pooling is not streamable", F.adaptive_max_pool2d: "adaptive pooling is not streamable",
     F.fold: "fold/unfold are not supported", F.unfold: "fold/unfold are not supported",
@@ -73,14 +73,13 @@ _FORBIDDEN_FNS = {
     torch.index_select: "index_select is not supported", torch.sort: "sort is not supported", torch.topk: "topk is not supported",
 }
 _FORBIDDEN_METHODS = {"split": "split/chunk/unbind are not supported in v1", "chunk": "split/chunk/unbind are not supported in v1",
-                      "unbind": "split/chunk/unbind are not supported in v1", "unfold": "unfold is not supported",
+                      "unbind": "split/chunk/unbind are not supported in v1",
                       "sort": "sort is not supported", "topk": "topk is not supported", "gather": "gather is not supported",
                       "index_select": "index_select is not supported", "repeat": "repeat is not supported",
                       "repeat_interleave": "repeat_interleave is not supported", "tile": "tile is not supported",
                       "item": "item() is not supported", "tolist": "tolist() is not supported", "numpy": "numpy() is not supported"}
 _FORBIDDEN_MODULES = {
-    nn.GroupNorm: "GroupNorm normalises over time", nn.InstanceNorm1d: "InstanceNorm normalises over time",
-    nn.InstanceNorm2d: "InstanceNorm normalises over time", nn.LocalResponseNorm: "LocalResponseNorm not supported",
+    nn.LocalResponseNorm: "LocalResponseNorm not supported",
     nn.MultiheadAttention: "attention over the time axis is not streamable",
     nn.TransformerEncoderLayer: "attention over the time axis is not streamable",
     nn.TransformerEncoder: "attention over the time axis is not streamable",

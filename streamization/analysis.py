@@ -147,7 +147,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         info.b = b + spec.crop * S
     elif k is Kind.CROP_TAIL:
         info.S, info.a, info.b = S, a, b
-    elif k is Kind.RNN:
+    elif k in (Kind.RNN, Kind.SCAN):      # every frame so far feeds frame j: `a` is unbounded, the lookahead is the input's
         info.S, info.a, info.b = S, NEG_INF, b
     else:
         raise UnsupportedOpError(node.name, f"no receptive-field rule for kind {k}")
@@ -254,6 +254,11 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         info.counts = np.maximum(0, N_in - spec.crop)
         states.append(_mk_state(sname("hold"), node.name, "hold", src.shape, src_t, src.batch_dim, src.dtype,
                                 np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t), batch=batch))
+    elif k is Kind.SCAN:
+        info.counts = N_in.copy()
+        # the accumulator: the last output frame, one frame that starts at zero and is always one frame long
+        states.append(_mk_state(sname("acc"), node.name, "acc", info.shape, spec.out_time_dim, info.batch_dim, info.dtype,
+                                np.full_like(T, 1), 1, 0.0, T_steady, _frame_numel(info.shape, spec.out_time_dim), batch=batch))
     elif k is Kind.RNN:
         info.counts = N_in.copy()
         # hidden state(s): shape from the module's second output

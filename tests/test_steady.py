@@ -10,7 +10,8 @@ from streamization import streamize
 from streamization.runner import SteadyRunner
 from streamization.steady import _is_narrow
 
-_ENTRIES = [e for e in ZOO if e.expect_error is None and "pretrained" not in e.tags]
+# a `length_step` model accepts only lengths L0 + k*P, which the repeat-and-remainder input built here is not
+_ENTRIES = [e for e in ZOO if e.expect_error is None and "pretrained" not in e.tags and e.length_step is None]
 
 
 def _streamized(entry):

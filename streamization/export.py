@@ -16,6 +16,8 @@ not an op at all:
 """
 from __future__ import annotations
 
+import copy
+
 from typing import Optional
 
 import torch
@@ -84,6 +86,25 @@ def exported_module(ep) -> fx.GraphModule:
         return ep.module()
 
 
+def bake_parametrizations(model: torch.nn.Module) -> torch.nn.Module:
+    """`model` with every `torch.nn.utils.parametrize` parametrization (weight_norm, spectral_norm, ...) folded into a
+    plain tensor. torch.export writes a parametrization into the graph as ops on the parameters, which would be
+    recomputed every frame; folded, the graph holds the weight itself. A parametrized model is deep-copied first,
+    so the caller's is left as it was.
+    """
+    from torch.nn.utils import parametrize
+    if not any(parametrize.is_parametrized(m) for m in model.modules()):
+        return model
+    model = copy.deepcopy(model)
+    for m in list(model.modules()):
+        if parametrize.is_parametrized(m):
+            cls = type(m)       # the copy shares the caller's injected `Parametrized*` class, and removal edits that class
+            m.__class__ = type(cls.__name__, cls.__bases__, dict(cls.__dict__))
+            for name in list(m.parametrizations.keys()):
+                parametrize.remove_parametrizations(m, name, leave_parametrized=True)
+    return model
+
+
 def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = -1,
                          batch_dim: Optional[int] = 0, strict: bool = False,
                          subpixel_convtranspose: bool = False) -> fx.GraphModule:
@@ -101,9 +122,12 @@ def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = 
     1d max-pools are exported as the equal 2d ones (`rewrite.maxpool1d_as_2d`): torch.export
     specialises the time length of a max_pool1d. For the same reason every nn.GRU / LSTM / RNN
     is exported as a `streamization::` op with the ATen schema (`rnn_ops.opaque_rnns`).
+
+    Parametrizations (weight_norm, spectral_norm) are folded into plain weights first (`bake_parametrizations`).
     """
     from .rewrite import maxpool1d_as_2d, subpixel_convtranspose as subpixel
     from .rnn_ops import opaque_rnns
+    model = bake_parametrizations(model)
     try:                                          # both rewrites need an fx graph of the model
         gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     except Exception:

@@ -25,7 +25,7 @@ _EXPORT_BAKES_LENGTH = {}
 
 
 def _entries(errors: bool):
-    return [e for e in ZOO if "pretrained" not in e.tags and (e.expect_error is not None) == errors]
+    return [e for e in ZOO if not e.tags & {"pretrained", "no_export"} and (e.expect_error is not None) == errors]
 
 
 def _export(entry):

@@ -112,6 +112,12 @@ def _getattr(ctx: NodeCtx) -> TemporalSpec:
         return const_spec(ctx, shape_of=t, rank=rank)
     if attr in ("dtype", "device", "ndim", "is_cuda"):
         return const_spec(ctx)
+    if attr in ("values", "indices"):              # the named fields of max / min / median (dim) results
+        info = ctx.info(base)
+        outs = info.spec.extra.get("outputs") if info is not None and info.spec is not None else None
+        if outs is not None and len(outs) == 2 and isinstance(outs[0 if attr == "values" else 1], int):
+            sel = outs[0 if attr == "values" else 1]
+            return TemporalSpec(Kind.LAYOUT, time_dim=sel, out_time_dim=sel)
     raise ctx.err(f"getattr '{attr}' is not supported")
 
 

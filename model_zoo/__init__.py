@@ -65,4 +65,4 @@ def randn(*shape):
     return lambda: torch.randn(*shape)
 
 
-from . import conv, pool, residual, layout, rnn, upsample, speech, unsupported, pretrained_demucs, pretrained_gtcrn, rf_backbones  # noqa: E402,F401  (registers models)
+from . import conv, pool, residual, layout, rnn, upsample, speech, unsupported, pretrained_demucs, pretrained_gtcrn, rf_backbones, dbmif, norms_and_factories, cumulative  # noqa: E402,F401  (registers models)

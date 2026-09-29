@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import operator
 
+import torch
 import torch.nn.functional as F
 from torch.fx import Node
 
@@ -71,6 +72,12 @@ def pool_fn(ec: EmitCtx):
                        b["count_include_pad"], b["divisor_override"])
     name = ec.new_module(f"{ec.name}__stream", w)
     return ec.call_module(name, (ec.x,))
+
+
+def unfold(ec: EmitCtx):
+    """x.unfold(dim, size, step) on the buffered chunk: the FIFO already holds the size - 1 frames each window needs."""
+    c = ec.recipe_args
+    return ec.call_function(torch.Tensor.unfold, (ec.x, c["dim"], c["size"], c["step"]))
 
 
 def pad(ec: EmitCtx):
@@ -148,7 +155,7 @@ def interleave(ec: EmitCtx):
 
 _RECIPES = {
     Kind.WINDOW: {"conv_module": conv_module, "pool_module": pool_module,
-                  "conv_fn": conv_fn, "pool_fn": pool_fn, "pad": pad},
+                  "conv_fn": conv_fn, "pool_fn": pool_fn, "pad": pad, "unfold": unfold},
     Kind.CONVT: {"convt_module": convt_module, "convt_fn": convt_fn},
     Kind.UPSAMPLE: {"upsample_module": upsample_module, "interpolate_fn": interpolate_fn, "interleave": interleave},
 }

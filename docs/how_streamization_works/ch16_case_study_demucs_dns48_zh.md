@@ -334,7 +334,7 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>參考解答</summary>
 
-`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry/handlers/pointwise.py:49-50`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。不必載入 dns48，用一個只做這個正規化的小 module 就能看到同樣的錯誤：
+`std(dim=-1)` 是沿時間軸的 reduction：`_dim_op`（`registry/handlers/pointwise.py:50-51`）丟出 `UnsupportedOpError("std", "operates along the time axis (not streamable)")`。與 `model_zoo/unsupported.py:23` 的 `bad_mean_over_time` 是同一種拒絕（第 18 章）。這正是 adapter 把正規化交給*呼叫端*的原因。不必載入 dns48，用一個只做這個正規化的小 module 就能看到同樣的錯誤：
 
 ```python
 class Norm(nn.Module):
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>參考解答</summary>
 
-`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:406-406`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
+`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:411-411`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
 </details>
 
 **E4.** 驗算 `add_4` 的 keeping bytes：`encoder_0_3` 輸出的 427 幀。channel 數是多少？為什麼 warm-up 期間的最大值（595 幀）會超過 steady 值？

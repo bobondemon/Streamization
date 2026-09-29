@@ -69,7 +69,7 @@ def test_table_sizes():
     fn, me, mod = _tables()
     py_fn = [k for k in fn if not isinstance(k, (torch._ops.OpOverload, torch._ops.OpOverloadPacket))]
     n_types = sum(len(t) if isinstance(t, tuple) else 1 for t, _ in mod)
-    assert (len(py_fn), len(me), len(mod), n_types) == (185, 143, 51, 77)
+    assert (len(py_fn), len(me), len(mod), n_types) == (188, 143, 51, 77)
     assert len(fn) - len(py_fn) > 300
 
 
@@ -96,7 +96,7 @@ def test_module_resolution(module, label):
 
 
 def test_forbidden_modules_are_rejected():
-    for m in (nn.GroupNorm(2, 4), nn.MultiheadAttention(4, 2), nn.AdaptiveAvgPool1d(4),
+    for m in (nn.LocalResponseNorm(2), nn.MultiheadAttention(4, 2), nn.AdaptiveAvgPool1d(4),
               nn.Embedding(4, 4), nn.LSTMCell(4, 4), nn.ReflectionPad1d(1)):
         h = _resolve_module(m)
         assert h is not None and "forbidden" in h.__qualname__.replace("_", "").lower(), \
@@ -135,8 +135,8 @@ def test_user_registration_beats_builtin_and_forbidden():
         sentinel = lambda ctx: None
         R.register_handler(nn.Conv1d, sentinel)          # over a builtin
         assert _resolve_module(nn.Conv1d(2, 2, 3)) is sentinel
-        R.register_handler(nn.GroupNorm, sentinel)       # over a forbidden entry
-        assert _resolve_module(nn.GroupNorm(2, 4)) is sentinel
+        R.register_handler(nn.LocalResponseNorm, sentinel)       # over a forbidden entry
+        assert _resolve_module(nn.LocalResponseNorm(2)) is sentinel
     finally:
         R.REGISTRY.restore(saved)
     assert _resolve_module(nn.Conv1d(2, 2, 3)) is not sentinel
@@ -223,7 +223,7 @@ def test_forbidden_installed_first_is_not_required():
     _install_forbidden(reg)                      # deliberately first this time
     for mod in _OP_MODULES:
         mod.install(reg)
-    assert "forbidden" in reg.lookup_module(nn.GroupNorm(2, 4)).__qualname__.replace("_", "")
+    assert "forbidden" in reg.lookup_module(nn.LocalResponseNorm(2)).__qualname__.replace("_", "")
     bands = [e.priority for e in reg.modules]
     assert bands == sorted(bands), "module table is not sorted by band"
     assert max(i for i, b in enumerate(bands) if b == P_FORBIDDEN) < \

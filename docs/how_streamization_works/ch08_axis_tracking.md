@@ -255,7 +255,7 @@ node 'mha': more than one dim ([1, 2]) varies with the sequence length: time axi
 UnsupportedOpError node 'mha': attention over the time axis is not streamable
 ```
 
-`run_shape_props` finds two varying dims in `mha`'s result (`(y, attention weights)`, the latter `(B, T, T)`) and *stores* the error. But `classify_graph` runs the handler first (`_FORBIDDEN_MODULES`, `registry/handlers/names.py:84`), so the user sees its `UnsupportedOpError`.
+`run_shape_props` finds two varying dims in `mha`'s result (`(y, attention weights)`, the latter `(B, T, T)`) and *stores* the error. But `classify_graph` runs the handler first (`_FORBIDDEN_MODULES`, `registry/handlers/names.py:83`), so the user sees its `UnsupportedOpError`.
 
 ### 3.4 The `length_step` search and its warning
 
@@ -381,7 +381,7 @@ Deep output lengths are about `L/32`; 7 more input frames may leave them unchang
 
 <details><summary>Answer</summary>
 
-`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/handlers/names.py:66`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/handlers/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
+`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/handlers/names.py:67`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/handlers/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
 </details>
 
 ## Next
