@@ -15,6 +15,8 @@ uv project, Python 3.10, use `.venv/bin/python` (extras already installed).
 .venv/bin/python examples/crnn.py                                     # examples run from the repo root
 ```
 
+Any downloaded dataset or audio goes in `examples/data/` (gitignored, like `examples/output/`), never elsewhere in the repo.
+
 Setup, extras and dependency changes: README and `pyproject.toml`. Optional-dependency / network tests skip themselves. Don't run `examples/gtcrn_*.py` unprompted (about 1 hour, large downloads).
 
 ## Architecture
