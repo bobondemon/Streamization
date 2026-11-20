@@ -18,6 +18,7 @@ import torch.nn as nn
 from hypothesis import HealthCheck, assume, given, settings
 
 from helpers import prepare_stream, tolerances
+from streamization import WindowAttention
 from streamization.runner import verify_equivalence
 from strategies import assume_not_degenerate, chunk_sizes, examples
 from test_fuzz import Branch, Causal, Crop, GRUWrap
@@ -74,6 +75,17 @@ class TwoOut(nn.Module):
 _ACTS = ["relu", "tanh", "gelu", "bn", "prelu"]
 
 
+class AttnWrap(nn.Module):
+    """(B, C, T) -> windowed self-attention over time -> (B, C, T): one head, so any channel count works."""
+
+    def __init__(self, c, past, future):
+        super().__init__()
+        self.a = WindowAttention(c, 1, past, future)
+
+    def forward(self, x):
+        return self.a(x.transpose(1, 2)).transpose(1, 2)
+
+
 @st.composite
 def layer_specs(draw, family):
     """A list of layer tuples; `s` tracks the cumulative stride so convt / upsample only follow a downsample."""
@@ -81,7 +93,7 @@ def layer_specs(draw, family):
     for _ in range(draw(st.integers(1, 6))):
         kinds = ["conv", "conv", "pool", "branch", "act", "crop"]
         if family == "1d":
-            kinds += ["causal", "gru"]
+            kinds += ["causal", "gru", "attn"]
         if s >= 2 and family == "1d":
             kinds += ["convt", "up"]
         kind = draw(st.sampled_from(kinds))
@@ -112,6 +124,8 @@ def layer_specs(draw, family):
             s /= 2
         elif kind == "gru":
             specs.append(("gru",))
+        elif kind == "attn":
+            specs.append(("attn", draw(st.integers(0, 6)), draw(st.integers(0, 4))))
     return specs
 
 
@@ -143,6 +157,8 @@ def _build_layer(spec, c, family):
         return nn.ConvTranspose1d(c, c, k, stride=st_, padding=p, output_padding=op)
     if kind == "up":
         return nn.Upsample(scale_factor=2)
+    if kind == "attn":
+        return AttnWrap(c, spec[1], spec[2])
     return GRUWrap(c)
 
 

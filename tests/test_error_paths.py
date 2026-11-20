@@ -55,6 +55,12 @@ def _attention(x, causal=False):
     return x @ torch.softmax(a, -1).transpose(1, 2)
 
 
+def _window_attention(x, past, future):
+    from streamization import window_attention
+    q = x.transpose(1, 2).unsqueeze(1)                 # (B, 1, T, C)
+    return window_attention(q, q, q * 0.5, past, future).squeeze(1).transpose(1, 2)
+
+
 def _sdpa(x, causal):
     q = x.transpose(1, 2).unsqueeze(1)                 # (B, 1, T, C): one head, T queries and T keys of width C
     return F.scaled_dot_product_attention(q, q, q, is_causal=causal).squeeze(1).transpose(1, 2)
@@ -88,6 +94,9 @@ _HOSTILE = {
     # time-bearing operands is a T x T tensor); `sdpa_full` reads the whole sequence and `sdpa_causal` keeps an
     # unbounded KV cache. All four stay refused after windowed attention lands (PLAN.md, P2 item 10): only a
     # bounded window is supported, so those entries are regression guards against accepting them by mistake.
+    # a *bounded* window is what is supported: these must stream exactly (P2 item 10, windowed attention)
+    "window_attention": lambda x: _window_attention(x, 3, 2),
+    "window_attention_causal": lambda x: _window_attention(x, 5, 0),
     "sdpa_full": lambda x: _sdpa(x, causal=False),
     "sdpa_causal": lambda x: _sdpa(x, causal=True),
     "attention": _attention,
