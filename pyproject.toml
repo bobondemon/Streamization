@@ -39,7 +39,8 @@ source_paths = ["streamization/analysis.py", "streamization/builder.py",
                 "streamization/registry/handlers/helpers.py", "streamization/registry/handlers/pointwise.py",
                 "streamization/registry/handlers/quant.py", "streamization/registry/handlers/recurrent.py",
                 "streamization/registry/handlers/resample.py", "streamization/registry/handlers/shape.py",
-                "streamization/registry/handlers/window.py"]
+                "streamization/registry/handlers/window.py",
+                "streamization/ops/attention.py"]
 # the tests import the whole package and model_zoo, and read tests/registry_golden.json; mutmut runs them from a copy of the tree
 also_copy = ["streamization/", "model_zoo/", "tests/", "pyproject.toml"]
 pytest_add_cli_args_test_selection = ["tests/"]

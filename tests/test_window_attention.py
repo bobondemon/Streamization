@@ -116,3 +116,71 @@ def test_fused_sdpa_stays_refused(causal):
     with pytest.raises(StreamizationError) as e:
         streamize(torch.fx.symbolic_trace(M()), torch.randn(1, 20, 4), 1, batch_dim=0)
     assert e.value.node
+
+
+# --- what "streams like offline" cannot see: the module's own meaning (found by mutation testing) --------------------
+# A streamed module is compared with the *same* module run offline, so a wrong default, a dropped bias or a window
+# argument passed in the wrong place changes both sides alike. These tests compare with a hand-written reference.
+
+def module_reference(m, x):
+    """Multi-head windowed attention written out from the module's own parameters."""
+    h, d = m.num_heads, m.embed_dim // m.num_heads
+    b, t, e = x.shape
+    q, k, v = (p(x).reshape(b, t, h, d).transpose(1, 2) for p in (m.q_proj, m.k_proj, m.v_proj))
+    y = reference(q, k, v, m.past, m.future).transpose(1, 2).reshape(b, t, e)
+    return m.out_proj(y)
+
+
+@pytest.mark.parametrize("past,future", [(0, 0), (4, 0), (0, 3), (3, 2)])
+@pytest.mark.parametrize("heads", [1, 2, 4])
+def test_module_equals_a_hand_written_reference(past, future, heads):
+    torch.manual_seed(5)
+    m = WindowAttention(8, heads, past, future).double()
+    x = torch.randn(2, 17, 8, dtype=torch.float64)
+    torch.testing.assert_close(m(x), module_reference(m, x))
+
+
+def test_the_window_defaults_to_causal():
+    """`future` defaults to 0, for the function and the module: a frame must not see later frames."""
+    torch.manual_seed(6)
+    q, k, v = (torch.randn(1, 2, 12, 4, dtype=torch.float64) for _ in range(3))
+    torch.testing.assert_close(window_attention(q, k, v, 3), reference(q, k, v, 3, 0))
+    m = WindowAttention(4, 2, past=3).double()
+    assert m.future == 0
+    x = torch.randn(1, 12, 4, dtype=torch.float64)
+    y = m(x)
+    x2 = x.clone()
+    x2[:, 7:] += 1.0                                        # change the future of frame 6 and earlier
+    torch.testing.assert_close(m(x2)[:, :7], y[:, :7])
+
+
+@pytest.mark.parametrize("bias", [True, False])
+def test_every_projection_has_a_bias_exactly_when_asked(bias):
+    kwargs = {} if bias else {"bias": False}                # the default is True
+    m = WindowAttention(4, 2, past=2, **kwargs)
+    for p in (m.q_proj, m.k_proj, m.v_proj, m.out_proj):
+        assert (p.bias is not None) == bias
+
+
+@pytest.mark.parametrize("shape", [(9, 4), (2, 9, 4), (2, 3, 9, 4), (2, 3, 2, 9, 4)])
+def test_leading_dims_are_free_and_time_is_dim_minus_2(shape):
+    torch.manual_seed(7)
+    q, k, v = (torch.randn(*shape, dtype=torch.float64) for _ in range(3))
+    torch.testing.assert_close(window_attention(q, k, v, 2, 1), reference(q, k, v, 2, 1))
+
+
+@pytest.mark.parametrize("which", ["past", "future"])
+def test_the_error_names_the_offending_argument_and_why(which):
+    q = torch.randn(1, 1, 5, 2)
+    kwargs = {"past": 2, "future": 0, which: None}
+    with pytest.raises(ValueError, match=rf"^{which}=None is an unbounded window: its KV cache grows with the sequence, so it "
+                                         r"cannot be streamed in bounded memory; give a finite number of frames$"):
+        window_attention(q, q, q, **kwargs)
+    kwargs[which] = -1
+    with pytest.raises(ValueError, match=rf"^{which} must be a non-negative int number of frames, got -1$"):
+        window_attention(q, q, q, **kwargs)
+
+
+def test_heads_error_message():
+    with pytest.raises(ValueError, match="^embed_dim must be divisible by num_heads$"):
+        WindowAttention(6, 4, past=2)
