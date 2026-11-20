@@ -2,6 +2,7 @@ import json
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from conftest import assert_streams_equal
 from model_zoo import Seq, by_name
@@ -50,10 +51,7 @@ def test_report_table_and_dict():
     json.dumps(d)           # serialisable
     assert d["min_hop"] == res.min_hop and len(d["states"]) == len(res.state_specs)
 
-
 def test_branch_alignment_section():
-    import torch.nn.functional as F
-
     class Misaligned(nn.Module):
         def __init__(self):
             super().__init__()
@@ -94,3 +92,61 @@ def test_branch_alignment_section():
     b = {x["input"]: x for x in sync[0]["branches"]}
     assert b["a"]["delay_steady"] == 1 and b["b"]["delay_steady"] == 0   # same centre, different lookahead
     assert "-> aligned" in res.analysis.to_table()
+
+
+def _sync_details(model, x):
+    res, _ = assert_streams_equal(model, x)
+    return {d["node"]: d for d in res.analysis.analysis.sync_details()}
+
+
+def test_sync_details_spread_is_the_gap_between_centres():
+    """Centres 1 and 2, neither of them 0: the spread is their difference, not their sum."""
+    class Shifted(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = nn.Conv1d(2, 2, 3)
+            self.b = nn.Conv1d(2, 2, 5)
+
+        def forward(self, x):                                 # reach [0, 2] (centre 1) and [0, 4] (centre 2)
+            return torch.relu(self.a(F.pad(x, (0, 2)))) + torch.relu(self.b(F.pad(x, (0, 4))))
+
+    torch.manual_seed(0)
+    (d,) = _sync_details(Shifted(), torch.randn(1, 2, 40)).values()
+    assert sorted(b["centre"] for b in d["branches"]) == [1, 2]
+    assert d["misaligned"] and d["centre_spread"] == 1
+
+
+def test_sync_details_an_unbounded_branch_has_no_centre():
+    """A recurrent branch reaches back to the start of the stream: no centre, and it cannot make the node misaligned."""
+    class Mixed(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g = nn.GRU(2, 2, batch_first=True)
+            self.c = nn.Conv1d(2, 2, 3, padding=1)
+
+        def forward(self, x):                                 # (B, C, T)
+            y, _ = self.g(x.transpose(1, 2))
+            return y.transpose(1, 2) + self.c(x)
+
+    torch.manual_seed(0)
+    (d,) = _sync_details(Mixed(), torch.randn(1, 2, 40)).values()
+    centres = {b["input"]: b["centre"] for b in d["branches"]}
+    assert sorted(centres.values(), key=lambda c: c is not None) == [None, 0]
+    assert not d["misaligned"] and d["centre_spread"] == 0
+
+
+def test_sync_details_all_branches_unbounded_have_zero_spread():
+    class TwoRnns(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g1 = nn.GRU(2, 2, batch_first=True)
+            self.g2 = nn.GRU(2, 2, batch_first=True)
+
+        def forward(self, x):
+            u = x.transpose(1, 2)
+            return (self.g1(u)[0] + self.g2(u)[0]).transpose(1, 2)
+
+    torch.manual_seed(0)
+    (d,) = _sync_details(TwoRnns(), torch.randn(1, 2, 40)).values()
+    assert all(b["centre"] is None for b in d["branches"])
+    assert not d["misaligned"] and d["centre_spread"] == 0
