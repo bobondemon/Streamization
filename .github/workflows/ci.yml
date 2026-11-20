@@ -26,7 +26,7 @@ jobs:
           enable-cache: true
       # dev = pytest, pt2e = torchao (test_pt2e / test_steady); everything else skips itself
       - run: uv sync --locked --extra dev --extra pt2e
-      - run: .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow" --durations=15
+      - run: .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow" -v --durations=15
 
   full:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -40,4 +40,4 @@ jobs:
       # executorch for test_lowering; the gtcrn / audio extras only serve the network tests and examples
       - run: uv sync --locked --extra dev --extra pt2e --extra executorch
       # `network` tests download pretrained weights / upstream code: kept out of CI
-      - run: .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not network" --durations=15
+      - run: .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not network" -v --durations=15
