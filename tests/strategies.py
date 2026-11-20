@@ -37,3 +37,13 @@ def chunk_sizes(draw, length: int, hop: int):
         rest -= c
     sizes += [0] * draw(st.integers(0, 2))
     return sizes
+
+
+def assume_not_degenerate(outputs, floor: float = 1e-6) -> None:
+    """Discard a generated model whose output is (nearly) all zeros -- a ReLU that is dead everywhere.
+
+    `verify_equivalence` refuses to vouch for an output it cannot tell from zeros, and rightly: such a
+    model would "stream exactly" under any bug.
+    """
+    from hypothesis import assume
+    assume(all(o.abs().max().item() >= floor for o in outputs if o.is_floating_point() and o.numel()))
