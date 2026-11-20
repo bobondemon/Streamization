@@ -282,7 +282,8 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    （`first_difference`、`cumsum` 被接受且正確，其餘一律 `UnsupportedOpError`，訊息都指名節點）。
    另有一個 meta 測試：在 `scoped()` 內把 `torch.flip` 註冊成 pointwise，斷言這個性質確實會失敗（`stream is wrong`），證明它抓得到「被錯誤放行」。
    **注意**：這證明的是「目前已知的不友善 op 都被正確處理」；清單之外的 op 要靠新增到 `_HOSTILE`。attention 的支援（P2 第 10 項）上線時，
-   `attention` / `causal_attention` 兩項會從「被拒絕」變成「被接受」，屆時這個測試會自動改成驗證它們的串流是否正確，不需要改測試。
+   `attention` / `causal_attention`（手刻的 matmul，T×T 張量）、`sdpa_full`、`sdpa_causal`（state 無上界）**上線後都仍然**被拒絕；
+   attention 實作時要在 `_HOSTILE` 新增一個視窗 attention 的項目，那一項才是「被拒絕 → 必須串流得精確」。
 
 **P2：加 attention 之前要完成**
 
@@ -320,7 +321,29 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    （被長度探針先擋下，整合測試碰不到）、`F.conv` 的權重不是節點、torchao 與只在 export 圖才有的常數分支、`getattr` 的防禦性
    `return None`。結論與第 8 項一致：**沒有發現沒被執行的真正串流邏輯**，缺的是「常數」與「被拒絕」兩種路徑。
    執行方式：`uv pip install pytest-cov`，`.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow" --cov=streamization --cov-branch --cov-report=term-missing:skip-covered`（約 3 分鐘）。
-10. Attention 前置：確認 property-based 框架能自動涵蓋新 op，再開始設計 attention 的 Kind、state 語意（KV cache 長度）與 mask。
+10. ✅ Attention 前置（2026-11-20 完成；只做驗證與設計，**尚未實作 attention**）：
+   **(a) 框架對新 op 的涵蓋**：`test_error_paths`（`_HOSTILE`）新增 `sdpa_full`、`sdpa_causal`，現在與上線後都被點名拒絕（回歸保護，防止被誤放行）；`test_model_zoo` / `test_export` / `test_pt2e` / `test_differential` / `test_metamorphic` 會自動撿起新的 zoo 項目；
+   **不會自動涵蓋**的只有生成模型（`test_property_fuzz.layer_specs`）：要手動加一個 `attn` layer spec。
+   **(b) 參考實作**：`tests/test_attention_prototype.py` 用純 torch 寫了「逐 chunk 的帶狀注意力」（不經過函式庫），Hypothesis 證明它在任意切法下
+   等於離線的帶遮罩注意力：過去 `past` 幀（或無限）、未來 `future` 幀、KV cache 有界、flush 用現有的 key 回答剩下的 query。另一個測試證明
+   **KV cache 不能像 FIFO 那樣用零初始化**（零 key 的分數是 0，會搶走 softmax 權重），必須「從空開始、長到視窗大小」。
+   **(c) 設計（待實作）**：
+   - **範圍（決定：只接受視窗 attention）**：只支援有界視窗的 self-attention，q / k / v 來自同一條串流且對齊（像 `cat` 的 `check_align`）。
+     以下**一律拒絕**：手刻的 T×T matmul、cross-attention（k / v 來自另一條串流）、全域（非因果）attention，以及
+     **純因果 `is_causal=True`（`past=None`，KV cache 沒有上界）**。`F.scaled_dot_product_attention` / `nn.MultiheadAttention` 只在
+     能確認 mask 是有界視窗時才接受，v1 先走下面的 `ops/` 模組。
+   - **Kind 與 spec**：新增 `Kind.ATTN`：`S=1`，感受野 `a = -past`（有限）、`b = future`（因果視窗為 0）。輸出延遲 `future` 幀，
+     與 WINDOW 的 `pr` 同一套 lag 機制；`StateSpec.role = "kv"`。
+   - **State**：K、V 兩個 cache，**從空開始**、修剪到 `past` 幀；因此不會有 FIFO 的 `init_frames` 零補。有 lookahead 時還要保留尚未能回答的 `future` 個 query。
+     這是現有的「起始為空的 state」（steady 圖的 warm-up 機制已支援）。
+   - **Mask**：不接受任意 tensor mask，也不接受 `is_causal=True`；視窗用一個明確的 `ops/` 模組（如 `WindowAttention(past, future)`，`past` 必須是有限整數）。
+     原因：`triu(ones(T, T))` 的長度是動態的，會被「動態長度只能餵 view / reshape / expand」擋下，而且任意 mask 無法保證有限感受野。
+   - **有限性（已決定）**：拒絕 state 沒有上界的 KV cache（`past=None`）。不提供 `max_context` 之類會讓結果偏離離線的退路；使用者要純因果就自己改成視窗 attention。
+     參考實作的 `past=None` 只用來證明代數，不會成為支援的功能。
+   - **不處理**：絕對位置編碼與 RoPE（需要「已處理幀數」計數器 state）、區塊式 mask（不是平移不變，只在 hop 為區塊倍數時成立，要走 `length_step`）。
+   - **實作清單**：handler 與 recipe、builder 的 cache concat 與帶狀 mask（由 state 長度算 offset）、`attn` layer spec、zoo（因果 SDPA、視窗 MHA、一個被拒的全域）、
+     steady 圖、course 與 README 同步、mutation 針對新 handler 再跑一次。
+   - **已知風險**：softmax 的正規化只在視窗內，沒有全域統計，所以精確；但加總順序不同，容差用 float64 的 `1e-9`。
 
 **暫不做**
 
