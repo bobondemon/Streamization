@@ -55,6 +55,11 @@ def _attention(x, causal=False):
     return x @ torch.softmax(a, -1).transpose(1, 2)
 
 
+def _sdpa(x, causal):
+    q = x.transpose(1, 2).unsqueeze(1)                 # (B, 1, T, C): one head, T queries and T keys of width C
+    return F.scaled_dot_product_attention(q, q, q, is_causal=causal).squeeze(1).transpose(1, 2)
+
+
 # name -> function of x (B, C, T). Hostile for one of: it reads the whole sequence, reads the future
 # through the time axis in a way the analysis cannot bound, depends on the length, or is simply not known.
 _HOSTILE = {
@@ -79,6 +84,11 @@ _HOSTILE = {
     "strided_slice": lambda x: x[..., ::2],
     "inner_slice": lambda x: x[..., 2:-2],
     "cat_along_time": lambda x: torch.cat([x, x], -1),
+    # fused attention. `attention` / `causal_attention` above are built from primitives (a matmul of two
+    # time-bearing operands is a T x T tensor), so they stay refused even after attention lands; these two are
+    # what P2 item 10 will turn into "accepted, and exact": causal SDPA streams, full SDPA never can.
+    "sdpa_full": lambda x: _sdpa(x, causal=False),
+    "sdpa_causal": lambda x: _sdpa(x, causal=True),
     "attention": _attention,
     "causal_attention": lambda x: _attention(x, causal=True),
     # the tool may support these, now or later; the property then requires them to be exact
