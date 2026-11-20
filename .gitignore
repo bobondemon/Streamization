@@ -10,3 +10,6 @@ examples/output/
 
 # macOS
 .DS_Store
+
+# Hypothesis example database (replays past failures locally)
+.hypothesis/
