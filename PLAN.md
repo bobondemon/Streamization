@@ -311,7 +311,15 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    `axis.py`、`steady.py`、`runner.py`、`rewrite.py`、`export.py`、`rnn_ops.py` 與整個 `registry/`（handlers 的判斷邏輯最多，下一步最值得跑）；
    只被 `slow` 測試覆蓋的 mutant 在快速子集下會顯示成存活（這次的 `emit_framewise_rnn` 就是）；mutmut 只做語法層的變異，
    不會產生「演算法換一種寫法」的錯誤。
-9. Coverage（`pytest-cov`）：找出 `registry/handlers/`、`recipes/` 中完全沒被執行的分支，尤其 PT2E / quant。
+9. ✅ Coverage（2026-11-20 完成，`pytest-cov`，`-m "not slow"`，含分支覆蓋）：整體 92%（3963 行、1362 個分支），`recipes/` 與核心 95% 以上，
+   最低的是 `registry/handlers/` 的 83–88%。未執行的行幾乎分成兩類：(a) 每個 handler 開頭的 `return const_spec(ctx)`——算子作用在沒有時間軸的
+   常數上，從沒被測過；attention 的 mask、位置編碼正是這樣算出來的（softmax / matmul / cat 作用在常數上），所以是第 10 項的前置。補了
+   `tests/test_constant_branches.py`（25 個算子對常數的案例）；(b) 可到達的 `raise ctx.err(...)` 拒絕分支，補了
+   `tests/test_rejections_by_name.py`（return_indices、負的 / 動態的時間 pad、`size=` 的 interpolate、非常數 h0、時間軸擺錯的 RNN、
+   tensor 索引、動態 `dim`）。補完後整體 93%，handlers 提高到 85–94%。**剩下的不補**：沿時間軸收縮的 matmul / LayerNorm / softmax
+   （被長度探針先擋下，整合測試碰不到）、`F.conv` 的權重不是節點、torchao 與只在 export 圖才有的常數分支、`getattr` 的防禦性
+   `return None`。結論與第 8 項一致：**沒有發現沒被執行的真正串流邏輯**，缺的是「常數」與「被拒絕」兩種路徑。
+   執行方式：`uv pip install pytest-cov`，`.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow" --cov=streamization --cov-branch --cov-report=term-missing:skip-covered`（約 3 分鐘）。
 10. Attention 前置：確認 property-based 框架能自動涵蓋新 op，再開始設計 attention 的 Kind、state 語意（KV cache 長度）與 mask。
 
 **暫不做**
