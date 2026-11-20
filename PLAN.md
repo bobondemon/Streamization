@@ -360,6 +360,16 @@ export 路徑、padding 不被注意）；生成模型加了 `attn` layer spec�
 補了「模組輸出等於獨立手寫的參考實作」、預設值為因果、各 projection 的 bias、任意 rank 的前導維度（`unfold(-2)` 對 4D 與 `unfold(2)` 等價，要用其他 rank
 才分得出來）、錯誤訊息的內容。補完後 174 個被殺，剩下 1 個等價（`float("-inf")` 與 `float("-INF")` 相同）。
 **教訓**：對只比較「串流 vs 離線」的測試，預設參數與傳參位置類的 mutant 要靠獨立的參考實作才抓得到；fork 模式的「被殺」對這類 mutant 不可信。
+**mutmut 的「被殺」不可信（2026-11-21 發現）**：從 `analysis.py`、`builder.py` 與各 handler 中 mutmut 報告「被殺」的 mutant 隨機抽 156 個，
+用 harness 重驗（每個 mutant 一個全新 pytest），**30 個（19%）其實存活**。其中 `analyze(..., int_state=True)` 改成 `False`（呼叫端永遠明確傳入）與
+`spec.extra.get("output")` 改成 `get(None)` 是不可能被殺的等價 mutant，卻被 mutmut 報成被殺，所以先前「2774 / 2787 被殺（99.5%）」與
+handlers 的被殺數都是**高估**，真實的被殺率大約是 81%（n=156，誤差範圍約 13–26 個百分點的存活率）。mutmut 為何誤判，沒有查出來；
+fork 模式下被殺的判定不能當作證據，要用 harness 重驗。對這 30 個：**補了 5 個真缺口**（`tests/test_core_gaps.py`：池化預設 stride = kernel、
+`ConstantPad1d` 的 `value`、一個元素的 padding list 套到每個空間維、`x.dtype` 等屬性、batch 與其他維合併時 state shape 記成 `B*k`），**25 個仍存活**：
+約 9 個是等價（預設值或不影響行為的 key / 名稱）、約 7 個只是錯誤訊息，另有 9 個看起來可能是真缺口但沒有補
+（`emit_copy` 的 reshape 參數形式、`_getitem` 的 `dyn_time`、`_fold_spec` 的條件、`emit_sync` 的 int8 state 解碼、`_time_src`、`window_spec` 的 `extra["k"]`、
+`emit_convt` 無 lookahead 時的 hold、`shape._size` 的 `dim` 關鍵字、`_getitem` 的 `shape_of`）。**尚未做**：對 `analysis.py`、`builder.py` 與 handlers
+約 4000 個「被殺」的 mutant 全面用 harness 重驗，所以上面所有 mutation 的數字都只能當下界參考。
 **限制**：視窗展開（`unfold`）會讓每個 chunk 暫時多出 `window` 倍的 key / value 記憶體；`WindowAttention` 目前只有 batch-first 的 `(B, T, E)` 版本。
 
 **暫不做**
