@@ -30,3 +30,11 @@ markers = [
     "slow: about a second or more per test, or needs executorch / pretrained weights (deselect with -m 'not slow')",
     "network: downloads pretrained weights or upstream code on first use (always also slow)",
 ]
+
+[tool.mutmut]
+# `mutmut run` mutates these two files only; the tests are the fast subset (a mutant covered only by a slow test is not killed)
+source_paths = ["streamization/analysis.py", "streamization/builder.py"]
+# the tests import the whole package and model_zoo, and read tests/registry_golden.json; mutmut runs them from a copy of the tree
+also_copy = ["streamization/", "model_zoo/", "tests/", "pyproject.toml"]
+pytest_add_cli_args_test_selection = ["tests/"]
+pytest_add_cli_args = ["-p", "no:logging", "-p", "no:warnings", "-m", "not slow"]
