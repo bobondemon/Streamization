@@ -84,9 +84,10 @@ _HOSTILE = {
     "strided_slice": lambda x: x[..., ::2],
     "inner_slice": lambda x: x[..., 2:-2],
     "cat_along_time": lambda x: torch.cat([x, x], -1),
-    # fused attention. `attention` / `causal_attention` above are built from primitives (a matmul of two
-    # time-bearing operands is a T x T tensor), so they stay refused even after attention lands; these two are
-    # what P2 item 10 will turn into "accepted, and exact": causal SDPA streams, full SDPA never can.
+    # fused attention. `attention` / `causal_attention` below are built from primitives (a matmul of two
+    # time-bearing operands is a T x T tensor); `sdpa_full` reads the whole sequence and `sdpa_causal` keeps an
+    # unbounded KV cache. All four stay refused after windowed attention lands (PLAN.md, P2 item 10): only a
+    # bounded window is supported, so those entries are regression guards against accepting them by mistake.
     "sdpa_full": lambda x: _sdpa(x, causal=False),
     "sdpa_causal": lambda x: _sdpa(x, causal=True),
     "attention": _attention,
