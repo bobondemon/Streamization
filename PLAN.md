@@ -345,6 +345,17 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
      steady 圖、course 與 README 同步、mutation 針對新 handler 再跑一次。
    - **已知風險**：softmax 的正規化只在視窗內，沒有全域統計，所以精確；但加總順序不同，容差用 float64 的 `1e-9`。
 
+**視窗 attention 實作（2026-11-20）**：實作結果與第 10 項的設計不同，而且更簡單：**不需要新的 `Kind.ATTN`，也不改 builder、analysis、registry**。
+視窗 attention 在數學上就是「零補 → `unfold` 取視窗 → 在視窗維上做 softmax」，而 `F.pad` 與 `Tensor.unfold` 都已經是 `Kind.WINDOW`，
+softmax 作用在視窗維所以對時間是逐幀的；補出來的格子用一個跟 key 一樣開視窗的 `valid` channel 遮掉（零 key 會搶權重，第 10 項已證明）。
+所以 `streamization.ops.WindowAttention` / `window_attention` 只是一個 `ops/` 模組（`ops/attention.py`，約 80 行），串流行為全由既有機制提供：
+state 是最近 `past + future` 幀的 key / value（由 WINDOW 的 FIFO 提供，不會長大）、輸出延遲 `future` 幀（SYNC 補齊殘差）、flush 用現有的 key 回答剩下的 query。
+驗證：zoo 新增 6 項（`model_zoo/attention.py`：因果、lookahead、堆疊、conv 之後、函式形式，外加被拒絕的 `bad_causal_sdpa`），自動被 chunking property、
+differential、metamorphic、export、steady 撿起；`tests/test_window_attention.py`（對照帶遮罩的離線 attention、各種窗口形狀、Hypothesis 任意切法、state 有界、
+export 路徑、padding 不被注意）；生成模型加了 `attn` layer spec；`_HOSTILE` 新增 `window_attention`（被接受且必須精確）。長搜尋（`STREAMIZATION_EXAMPLES=600`）無失敗。
+**仍然拒絕**：`past=None`（建構時就 `ValueError`）、融合的 `scaled_dot_product_attention` / `nn.MultiheadAttention`、手刻的 T×T attention、cross-attention、block-wise mask、絕對 / 旋轉位置。
+**限制**：視窗展開（`unfold`）會讓每個 chunk 暫時多出 `window` 倍的 key / value 記憶體；`WindowAttention` 目前只有 batch-first 的 `(B, T, E)` 版本。
+
 **暫不做**
 
 - TLA+：目前沒有並發或協定要驗證，FIFO 與對齊是確定性資料流，property-based 加 oracle 已涵蓋。

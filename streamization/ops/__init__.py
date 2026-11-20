@@ -8,6 +8,7 @@ running and sliding statistics over time that have no plain-torch form the tool 
 * `CumulativeLayerNorm`       cLN, the causal `GroupNorm(1, C)`
 * `ExponentialMovingAverage`  built on `linear_scan`
 * `SlidingWindowStat`         mean / sum / var / std / max / min over a sliding window (Tensor.unfold, Kind.WINDOW)
+* `window_attention`, `WindowAttention`  attention over `past` frames back and `future` ahead (pad + unfold, Kind.WINDOW)
 
 Where things live: what an op *does to the time axis* is a handler (`registry/handlers/`), how it is *recomputed on a chunk* is a
 recipe (`registry/recipes/builtin.py`), and an op or layer a model *calls* is here. An op of your own goes in your own project and
@@ -15,7 +16,8 @@ is registered with `streamization.registry` (README, "Teaching it an op of your 
 
 Everything here is re-exported from `streamization`.
 """
+from .attention import WindowAttention, window_attention
 from .layers import CumulativeLayerNorm, CumulativeMean, ExponentialMovingAverage, SlidingWindowStat
 from .linear_scan import LINEAR_SCAN_OPS, linear_scan
 
-__all__ = ["CumulativeLayerNorm", "CumulativeMean", "ExponentialMovingAverage", "SlidingWindowStat", "linear_scan", "LINEAR_SCAN_OPS"]
+__all__ = ["CumulativeLayerNorm", "CumulativeMean", "ExponentialMovingAverage", "SlidingWindowStat", "WindowAttention", "window_attention", "linear_scan", "LINEAR_SCAN_OPS"]
