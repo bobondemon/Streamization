@@ -13,3 +13,7 @@ examples/output/
 
 # Hypothesis example database (replays past failures locally)
 .hypothesis/
+
+# mutmut
+mutants/
+.mutmut-cache/

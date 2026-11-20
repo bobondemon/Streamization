@@ -286,8 +286,19 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 
 **P2：加 attention 之前要完成**
 
-8. Mutation testing（mutmut 或 cosmic-ray），先只跑 `analysis.py`、`builder.py` 核心邏輯：檢驗 off-by-one 被改掉時測試會不會失敗，
-   用來量化 P0、P1 補的測試是否真的堵住洞。
+8. ✅ Mutation testing（2026-11-20 完成，mutmut 3.8.1）：`[tool.mutmut]` 設定在 `pyproject.toml`，只對 `analysis.py` 與 `builder.py` 變異，
+   測試是 `-m "not slow"` 的快速子集。**結果**：2787 個 mutant，第一次跑 2774 個被殺（99.5%）、1 個逾時（無窮迴圈，等同被偵測）、12 個存活。
+   12 個存活者逐一判斷：
+   - **7 個是測試缺口，已補測試後殺掉**：`sync_details` 的 `centre_spread`（原測試的 centre 剛好有 0，`max-min` 與 `max+min` 分不出來）、
+     沒有 centre 的 RNN 分支、全是 RNN 分支；`getattr_recursive`（h0 放在巢狀子模組、get_attr 目標是 `sub.h0`，原本零覆蓋）；
+     `emit_framewise_rnn` 的 `batch_first=False`（唯一的覆蓋是 `slow`/`network` 的 GTCRN，快速子集看不到）。補了 8 個測試。
+   - **5 個等價，不處理**：`emit_scan` 多補一個之後會被 narrow 掉的 frame（2 個）、多傳 `dtype=None`（1 個）；`sync_details` 兩個 guard
+     （`spec is None`、`sync_surplus` 為空）在 90 個 zoo 模型的 693 個 SYNC 節點上一次都沒觸發，是防禦性程式碼。前三個我用 `mutmut apply`
+     把 mutant 套到原始碼、跑它們的 72 個測試確認（mutmut 自己跑這三個時 worker 會 segfault，是 fork 後 torch / OpenMP 的問題，與 mutant 無關）。
+   **這個分數的意義與限制**：它說明 P0、P1 加上原有測試，對這兩個檔案的運算子 / 常數 / 比較 / 布林變異幾乎都能偵測。沒涵蓋：
+   `axis.py`、`steady.py`、`runner.py`、`rewrite.py`、`export.py`、`rnn_ops.py` 與整個 `registry/`（handlers 的判斷邏輯最多，下一步最值得跑）；
+   只被 `slow` 測試覆蓋的 mutant 在快速子集下會顯示成存活（這次的 `emit_framewise_rnn` 就是）；mutmut 只做語法層的變異，
+   不會產生「演算法換一種寫法」的錯誤。
 9. Coverage（`pytest-cov`）：找出 `registry/handlers/`、`recipes/` 中完全沒被執行的分支，尤其 PT2E / quant。
 10. Attention 前置：確認 property-based 框架能自動涵蓋新 op，再開始設計 attention 的 Kind、state 語意（KV cache 長度）與 mask。
 

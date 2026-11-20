@@ -106,3 +106,55 @@ def test_reported_buffers_are_not_truncated_downstream_of_an_rnn(cls):
 
     sync = [s for s in res.state_specs if s.role == "sync"]
     assert [s.max_frames for s in sync] == [99]               # not the 63 of a 64-frame horizon
+
+
+class _AlongFrequency(nn.Module):
+    """(B, T, F, C): time folded into the batch, one GRU run along F for every frame."""
+
+    def __init__(self, batch_first):
+        super().__init__()
+        self.batch_first = batch_first
+        self.g = nn.GRU(3, 4, batch_first=batch_first)
+
+    def forward(self, x):
+        b, t, f, c = x.shape
+        y = x.reshape(b * t, f, c)
+        y = self.g(y if self.batch_first else y.transpose(0, 1))[0]
+        return (y if self.batch_first else y.transpose(0, 1)).reshape(b, t, f, 4)
+
+
+@pytest.mark.parametrize("batch_first", [True, False], ids=["batch_first", "seq_first"])
+@pytest.mark.parametrize("path", ["fx", "export"])
+def test_gru_along_frequency_with_time_folded_into_the_batch(batch_first, path):
+    """Frame-wise RNN: the folded batch is B*T rows, and the zero h0 must be re-sized to the rows of the live chunk.
+
+    The ATen form (path 'export') reads the row count from the batch axis, which is dim 0 for batch_first and dim 1
+    otherwise; getting that wrong passes for one layout and breaks the other.
+    """
+    from streamization import export_for_streaming
+    torch.manual_seed(0)
+    m, x = _AlongFrequency(batch_first).eval(), torch.randn(2, 20, 5, 3)
+    if path == "fx":
+        _, err = assert_streams_equal(m, x, time_dim=1)
+    else:
+        gm = export_for_streaming(m, x, 1, 0)
+        _, err = assert_streams_equal(gm, x, time_dim=1, gm=gm, dtype=None)
+    assert err < 1e-5
+
+
+def test_constant_h0_held_by_a_nested_submodule():
+    """h0 is a get_attr node whose target is dotted ('sub.h0'): resolved through the submodule, not on the root."""
+
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.sub = nn.Module()
+            self.sub.register_buffer("h0", torch.randn(1, 2, 4))
+            self.g = nn.GRU(3, 4, batch_first=True)
+
+        def forward(self, x):
+            return self.g(x, self.sub.h0)[0]
+
+    torch.manual_seed(0)
+    _, err = assert_streams_equal(M().eval(), torch.randn(2, 30, 3), time_dim=1)
+    assert err < 1e-5
