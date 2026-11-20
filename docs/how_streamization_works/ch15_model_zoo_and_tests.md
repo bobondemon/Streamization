@@ -69,7 +69,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
 | stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 131 |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 137 |
 | the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
 | zoo tests | `tests/test_model_zoo.py:11`, `:24` | 76 streamed + 23 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -242,7 +242,7 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 131
+len(ZOO) = 137
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
@@ -257,6 +257,7 @@ rf_backbones         8  ok=8 err=0
 dbmif                6  ok=3 err=3
 norms_and_factories  8  ok=6 err=2
 cumulative          18  ok=15 err=3
+attention            6  ok=5 err=1
 ```
 
 | file | # | models — and the one thing each exercises |
@@ -275,8 +276,9 @@ cumulative          18  ok=15 err=3
 | `dbmif.py` | 6 | `dbmif_stream`, `dbmif_stream_cumulative`, `dbmif_stream_ema` (a structure-faithful DBMIF backbone with random weights and its causal / running-statistics variants); `dbmif_orig_reflect_pad`, `dbmif_orig_global_avg_pool`, `dbmif_orig_groupnorm` must be rejected (`no_export`, `length_step` multiple) |
 | `norms_and_factories.py` | 8 | `like_factories`, `groupnorm_framewise`, `instancenorm_framewise`, `functional_norms_framewise`, `groupnorm_time_major`, `weight_norm_convs`; `bad_instancenorm_over_time` and `bad_functional_group_norm_over_time` must be rejected |
 | `cumulative.py` | 18 | running / sliding statistics over time: `cumsum_time`, `cumulative_mean(_2d)`, `cumulative_layernorm(_no_affine)`, `linear_scan_ops`, `ema(_2d)`, `sliding_stats_*`, `unfold_time_window`, `unfold_other_dim`, `tuple_reductions` (`Kind.SCAN` / `WINDOW`); `bad_cumprod_over_time`, `bad_cumsum_over_folded_time`, `bad_nn_unfold` must be rejected |
+| `attention.py` | 6 | bounded-window attention: `window_attention_causal`, `window_attention_lookahead` (SYNC on the residual), `window_attention_stack` (lookaheads add), `window_attention_after_conv` (time axis through a transpose), `window_attention_function`; `bad_causal_sdpa` must be rejected (unbounded cache) |
 
-100 models are streamed, 31 must fail. `test_model_zoo.py` therefore yields 131 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 1153 tests:
+105 models are streamed, 32 must fail. `test_model_zoo.py` therefore yields 137 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 1153 tests:
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
