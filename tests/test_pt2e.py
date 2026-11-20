@@ -19,7 +19,7 @@ from streamization import StreamizationError, UnsupportedOpError, export_for_str
 from streamization.runner import verify_equivalence  # noqa: E402
 from test_export import _EXPORT_BAKES_LENGTH  # noqa: E402
 
-_ENTRIES = [e for e in ZOO if e.expect_error is None and "pretrained" not in e.tags and e.name not in _EXPORT_BAKES_LENGTH]
+_ENTRIES = [e for e in ZOO if e.expect_error is None and not e.tags & {"pretrained", "no_export", "no_pt2e"} and e.name not in _EXPORT_BAKES_LENGTH]
 
 
 def _prepared(entry, quantizer=None, batch=None):

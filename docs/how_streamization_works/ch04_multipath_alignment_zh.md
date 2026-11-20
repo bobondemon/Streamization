@@ -128,7 +128,7 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 | 報表行 | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | 不需要 delay 時照常複製 | `streamization/builder.py:45` | `needs_sync == False` → 一般的 op（第 12 章） |
-| delay line 的串流程式碼 | `streamization/builder.py:252-276` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
+| delay line 的串流程式碼 | `streamization/builder.py:254-278` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |
 | 測試 | `tests/test_sync.py:9-19, 22-32, 61-70`、`tests/test_analysis.py:49-65, 77-112`、`tests/test_report.py:54-77` | |
 | zoo 模型 | `model_zoo/residual.py:9-18` `ResBlock`、`:26-28` causal 與非 causal 混合、`:75-87` 有 stride 的分支 | |
 

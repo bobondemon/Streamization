@@ -19,6 +19,7 @@ from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
                     _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
                     _UNARY_MODULES)
 from ..tables import P_FALLBACK
+from ...ops.linear_scan import LINEAR_SCAN_OPS
 from torch.fx import Node
 
 
@@ -48,8 +49,48 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
                 raise ctx.err("dynamic dim argument")
             if norm_dim(dd, rank) == t:
                 raise ctx.err("operates along the time axis (not streamable)")
+        if isinstance(ctx.runs.time_dim, tuple):        # max / min / median with a dim: (values, indices), both frame-wise
+            spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=ctx.runs.time_dim[0])
+            spec.extra["outputs"] = list(ctx.runs.time_dim)
+            return spec
         return elementwise_spec(ctx, tensors, check_align=is_cat)
     return h
+
+
+def _cumsum(ctx: NodeCtx) -> TemporalSpec:
+    """cumsum along any dim but time is pointwise in time; along time it is a running sum -- causal, so it streams with
+    one accumulator frame (Kind.SCAN). cumprod / cummax and the other scans over time stay rejected."""
+    ta = ctx.time_args()
+    if not ta:
+        return const_spec(ctx)
+    a, t = ta[0]
+    d = ctx.arg(1, "dim")
+    if isinstance(d, Node):
+        raise ctx.err("dynamic dim argument")
+    if norm_dim(d, tensor_rank(ctx.in_shape(a))) != t:
+        return elementwise_spec(ctx)
+    if ctx.out_time_dim is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in cumsum")
+    return TemporalSpec(Kind.SCAN, time_dim=t, out_time_dim=ctx.out_time_dim,
+                        recipe_args={"type": "cumsum", "dtype": ctx.arg(2, "dtype", None)})
+
+
+def _linear_scan(ctx: NodeCtx) -> TemporalSpec:
+    """streamization::linear_scan(x, decay, dim): a decaying running sum. Along time it is Kind.SCAN with the decay in the
+    recipe args; along another dim it is pointwise in time."""
+    ta = ctx.time_args()
+    if not ta:
+        return const_spec(ctx)
+    a, t = ta[0]
+    decay, d = ctx.arg(1, "decay"), ctx.arg(2, "dim")
+    if isinstance(d, Node) or isinstance(decay, Node):
+        raise ctx.err("dynamic decay / dim argument")
+    if norm_dim(d, tensor_rank(ctx.in_shape(a))) != t:
+        return elementwise_spec(ctx)
+    if ctx.out_time_dim is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in linear_scan")
+    return TemporalSpec(Kind.SCAN, time_dim=t, out_time_dim=ctx.out_time_dim,
+                        recipe_args={"type": "linear_scan", "decay": float(decay)})
 
 
 def _stack(ctx: NodeCtx) -> TemporalSpec:
@@ -136,6 +177,25 @@ def _layernorm_fn(ctx: NodeCtx) -> TemporalSpec:
     return elementwise_spec(ctx, [a])
 
 
+def _per_sample_norm(what: str, min_rank: int):
+    """GroupNorm / InstanceNorm normalise every sample of dim 0 over all its dims >= 1 (GroupNorm: channel groups
+    x every spatial dim; InstanceNorm: every spatial dim), so they are pointwise in time exactly when time is the
+    batch dim -- frames folded into it, or a time-major layout. Time on any other dim is a statistic over frames.
+
+    `min_rank`: the batched input rank (an unbatched InstanceNorm input treats dim 0 as channels).
+    """
+    def h(ctx: NodeCtx) -> TemporalSpec:
+        a, t = single_time_input(ctx)
+        if a is None:
+            return const_spec(ctx)
+        rank = tensor_rank(ctx.in_shape(a))
+        if t != 0 or rank < min_rank:
+            raise ctx.err(f"{what} normalises over time (only streamable when time is the batch dim, "
+                          f"e.g. frames folded into it)")
+        return elementwise_spec(ctx, [a])
+    return h
+
+
 def _softmax_module(ctx: NodeCtx) -> TemporalSpec:
     a, t = single_time_input(ctx)
     if a is None:
@@ -188,6 +248,10 @@ def install(reg) -> None:
     for f in (torch.cat, torch.concat):
         reg.function(f, _dim_op(1, is_cat=True))
     reg.function(torch.stack, _stack)
+    reg.function(torch.cumsum, _cumsum)
+    for op in LINEAR_SCAN_OPS:                  # the overload and the packet: fx records whichever the caller wrote
+        reg.function(op, _linear_scan)
+    reg.method("cumsum", _cumsum)
 
     reg.function(torch.matmul, _matmul)
     reg.function(operator.matmul, _matmul)
@@ -196,7 +260,12 @@ def install(reg) -> None:
     reg.function(F.linear, _linear)
     reg.function(F.layer_norm, _layernorm_fn)
     reg.function(F.batch_norm, _batchnorm_fn(5))
+    reg.function(F.group_norm, _per_sample_norm("GroupNorm", 2))
+    reg.function(F.instance_norm, _per_sample_norm("InstanceNorm", 3))
 
+    reg.module(nn.GroupNorm, _per_sample_norm("GroupNorm", 2))
+    reg.module(nn.InstanceNorm1d, _per_sample_norm("InstanceNorm", 3))
+    reg.module(nn.InstanceNorm2d, _per_sample_norm("InstanceNorm", 4))
     reg.module(nn.Linear, _linear)
     reg.module(nn.Bilinear, forbidden("Bilinear not supported"))
     reg.module(nn.modules.batchnorm._BatchNorm, _batchnorm)

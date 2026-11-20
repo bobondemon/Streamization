@@ -33,6 +33,8 @@
   "torch._ops.aten.aten::_upsample_nearest_exact1d.vec": "upsamplenearest(mode='nearest-exact')",
   "torch._ops.aten.aten::_upsample_nearest_exact2d": "upsamplebysize",
   "torch._ops.aten.aten::_upsample_nearest_exact2d.vec": "upsamplenearest(mode='nearest-exact')",
+  "torch._ops.aten.aten::_weight_norm": "elementwisespec",
+  "torch._ops.aten.aten::_weight_norm_interface": "elementwisespec",
   "torch._ops.aten.aten::abs": "elementwisespec",
   "torch._ops.aten.aten::adaptive_avg_pool1d": "forbidden(reason='adaptive pooling is not streamable')",
   "torch._ops.aten.aten::adaptive_avg_pool2d": "forbidden(reason='adaptive pooling is not streamable')",
@@ -144,7 +146,7 @@
   "torch._ops.aten.aten::cos.float": "elementwisespec",
   "torch._ops.aten.aten::cos.int": "elementwisespec",
   "torch._ops.aten.aten::cumprod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.aten::cumsum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
+  "torch._ops.aten.aten::cumsum": "cumsum",
   "torch._ops.aten.aten::detach": "elementwisespec",
   "torch._ops.aten.aten::diff": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.aten::div": "elementwisespec",
@@ -232,7 +234,7 @@
   "torch._ops.aten.aten::ge.str": "elementwisespec",
   "torch._ops.aten.aten::gelu": "elementwisespec",
   "torch._ops.aten.aten::glu": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.aten::group_norm": "forbidden(reason='GroupNorm normalises over time')",
+  "torch._ops.aten.aten::group_norm": "persamplenorm(minrank=2, what='GroupNorm')",
   "torch._ops.aten.aten::gru.input": "rnnfn(lstm=False)",
   "torch._ops.aten.aten::gru_cell": "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')",
   "torch._ops.aten.aten::gt": "elementwisespec",
@@ -259,7 +261,7 @@
   "torch._ops.aten.aten::index.list_str": "forbidden(reason='tensor-valued indexing is not supported')",
   "torch._ops.aten.aten::index.str": "forbidden(reason='tensor-valued indexing is not supported')",
   "torch._ops.aten.aten::index_select": "forbidden(reason='index_select is not supported')",
-  "torch._ops.aten.aten::instance_norm": "forbidden(reason='InstanceNorm normalises over time')",
+  "torch._ops.aten.aten::instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch._ops.aten.aten::isnan": "elementwisespec",
   "torch._ops.aten.aten::isnan.complex": "elementwisespec",
   "torch._ops.aten.aten::isnan.float": "elementwisespec",
@@ -399,6 +401,7 @@
   "torch._ops.aten.aten::norm.ScalarOpt_dim": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.aten::norm.ScalarOpt_dim_dtype": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.aten::norm.ScalarOpt_dtype": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.aten::norm_except_dim": "elementwisespec",
   "torch._ops.aten.aten::numpy_T": "layoutspec",
   "torch._ops.aten.aten::numpy_T.a": "layoutspec",
   "torch._ops.aten.aten::ones": "constspec",
@@ -561,7 +564,7 @@
   "torch._ops.aten.aten::type_as": "elementwisespec",
   "torch._ops.aten.aten::unbind.int": "forbidden(reason='split/chunk/unbind are not supported in v1')",
   "torch._ops.aten.aten::unflatten.int": "layoutspec",
-  "torch._ops.aten.aten::unfold": "forbidden(reason='unfold is not supported')",
+  "torch._ops.aten.aten::unfold": "unfold",
   "torch._ops.aten.aten::unsqueeze": "layoutspec",
   "torch._ops.aten.aten::upsample_bicubic2d": "forbidden(reason=\"interpolate mode 'bicubic' is not supported in v1 (only nearest / nearest-exact)\")",
   "torch._ops.aten.aten::upsample_bicubic2d.vec": "forbidden(reason=\"interpolate mode 'bicubic' is not supported in v1 (only nearest / nearest-exact)\")",
@@ -599,6 +602,8 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1._softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1._to_copy": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1._unsafe_view": "view",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1._weight_norm": "elementwisespec",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1._weight_norm_interface": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.abs": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.adaptive_avg_pool1d": "forbidden(reason='adaptive pooling is not streamable')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.adaptive_avg_pool2d": "forbidden(reason='adaptive pooling is not streamable')",
@@ -652,7 +657,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.copy_": "inplace",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.cos": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.cumprod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.cumsum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.cumsum": "cumsum",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.detach": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.diff": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.div": "elementwisespec",
@@ -684,7 +689,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.ge": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.gelu": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.glu": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.group_norm": "forbidden(reason='GroupNorm normalises over time')",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.group_norm": "persamplenorm(minrank=2, what='GroupNorm')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.gru_cell": "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.gt": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.hardshrink": "elementwisespec",
@@ -696,7 +701,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.imag": "layoutspec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.index": "forbidden(reason='tensor-valued indexing is not supported')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.index_select": "forbidden(reason='index_select is not supported')",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.instance_norm": "forbidden(reason='InstanceNorm normalises over time')",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.isnan": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.istft": "forbidden(reason='istft is not streamable')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.layer_norm": "layernormfn",
@@ -742,6 +747,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.ne": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.neg": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.norm": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.norm_except_dim": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.numpy_T": "layoutspec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.ones": "constspec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.ones_like": "elementwisespec",
@@ -812,7 +818,7 @@
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.type_as": "elementwisespec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.unflatten": "layoutspec",
-  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.unfold": "forbidden(reason='unfold is not supported')",
+  "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.unfold": "unfold",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.unsqueeze": "layoutspec",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.upsample_bicubic2d": "forbidden(reason=\"interpolate mode 'bicubic' is not supported in v1 (only nearest / nearest-exact)\")",
   "torch._ops.aten.pybind11_detail_function_record_v1_system_libcpp_abi1.upsample_bilinear2d": "forbidden(reason=\"interpolate mode 'bilinear' is not supported in v1 (only nearest / nearest-exact)\")",
@@ -846,7 +852,9 @@
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor2": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_token": "pertoken",
+  "torch._ops.streamization.pybind11_detail_function_record_v1_system_libcpp_abi1.linear_scan": "linearscan",
   "torch._ops.streamization.streamization::gru": "rnnfn(lstm=False)",
+  "torch._ops.streamization.streamization::linear_scan": "linearscan",
   "torch._ops.streamization.streamization::lstm": "rnnfn(lstm=True)",
   "torch._ops.streamization.streamization::rnn_relu": "rnnfn(lstm=False)",
   "torch._ops.streamization.streamization::rnn_tanh": "rnnfn(lstm=False)",
@@ -879,7 +887,7 @@
   "torch.conv_transpose2d|torch.nn.functional.conv_transpose2d": "convtfn(nd=2)",
   "torch.cos": "elementwisespec",
   "torch.cumprod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch.cumsum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
+  "torch.cumsum": "cumsum",
   "torch.detach": "elementwisespec",
   "torch.diff": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch.div": "elementwisespec",
@@ -893,6 +901,7 @@
   "torch.flip": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.floor": "elementwisespec",
   "torch.fmod": "elementwisespec",
+  "torch.full_like": "elementwisespec",
   "torch.gather": "forbidden(reason='gather/scatter are not supported')",
   "torch.ge": "elementwisespec",
   "torch.gt": "elementwisespec",
@@ -936,12 +945,12 @@
   "torch.nn.functional.fold": "forbidden(reason='fold/unfold are not supported')",
   "torch.nn.functional.gelu": "elementwisespec",
   "torch.nn.functional.glu": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch.nn.functional.group_norm": "forbidden(reason='GroupNorm normalises over time')",
+  "torch.nn.functional.group_norm": "persamplenorm(minrank=2, what='GroupNorm')",
   "torch.nn.functional.gumbel_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch.nn.functional.hardsigmoid": "elementwisespec",
   "torch.nn.functional.hardswish": "elementwisespec",
   "torch.nn.functional.hardtanh": "elementwisespec",
-  "torch.nn.functional.instance_norm": "forbidden(reason='InstanceNorm normalises over time')",
+  "torch.nn.functional.instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch.nn.functional.interpolate": "interpolatefn",
   "torch.nn.functional.layer_norm": "layernormfn",
   "torch.nn.functional.leaky_relu": "elementwisespec",
@@ -969,6 +978,7 @@
   "torch.nn.functional.unfold": "forbidden(reason='fold/unfold are not supported')",
   "torch.nn.functional.upsample": "interpolatefn",
   "torch.norm": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
+  "torch.ones_like": "elementwisespec",
   "torch.permute": "layoutspec",
   "torch.polar": "elementwisespec",
   "torch.pow": "elementwisespec",
@@ -1012,7 +1022,8 @@
   "torch.var_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.view_as_complex": "layoutspec",
   "torch.view_as_real": "layoutspec",
-  "torch.where": "elementwisespec"
+  "torch.where": "elementwisespec",
+  "torch.zeros_like": "elementwisespec"
  },
  "handlers": {
   "batchnorm": [
@@ -1246,6 +1257,18 @@
     "output_size"
    ]
   ],
+  "cumsum": [
+   "cumsum",
+   [],
+   [
+    "cumsum",
+    "cumsum along any dim but time is pointwise in time; along time it is a running sum -- causal, so it streams with\n    one accumulator frame (Kind.SCAN). cumprod / cummax and the other scans over time stay rejected.",
+    "dim",
+    "dtype",
+    "dynamic dim argument",
+    "time axis lost in cumsum"
+   ]
+  ],
   "dimmethod": [
    "dimmethod",
    [],
@@ -1281,6 +1304,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1313,6 +1337,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1345,6 +1370,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1377,6 +1403,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1409,6 +1436,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1441,6 +1469,7 @@
     "_dim_op.<locals>.h.<locals>.<listcomp>",
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
+    "outputs",
     "reduction over all dims (including time) is not streamable",
     "tensors"
    ]
@@ -1554,26 +1583,6 @@
     [
      "reason",
      "Embedding not supported"
-    ]
-   ],
-   []
-  ],
-  "forbidden(reason='GroupNorm normalises over time')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "GroupNorm normalises over time"
-    ]
-   ],
-   []
-  ],
-  "forbidden(reason='InstanceNorm normalises over time')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "InstanceNorm normalises over time"
     ]
    ],
    []
@@ -1884,7 +1893,9 @@
    [
     "' is not supported",
     "getattr '",
-    "shape"
+    "outputs",
+    "shape",
+    "values"
    ]
   ],
   "getitem": [
@@ -1983,6 +1994,18 @@
     "Linear applied along the time axis"
    ]
   ],
+  "linearscan": [
+   "linearscan",
+   [],
+   [
+    "decay",
+    "dim",
+    "dynamic decay / dim argument",
+    "linear_scan",
+    "streamization::linear_scan(x, decay, dim): a decaying running sum. Along time it is Kind.SCAN with the decay in the\n    recipe args; along another dim it is pointwise in time.",
+    "time axis lost in linear_scan"
+   ]
+  ],
   "matmul": [
    "matmul",
    [],
@@ -2043,6 +2066,54 @@
    [
     "axis",
     "per-channel quantization along the time axis: one scale per frame is not a fixed parameter"
+   ]
+  ],
+  "persamplenorm(minrank=2, what='GroupNorm')": [
+   "persamplenorm.<locals>.h",
+   [
+    [
+     "minrank",
+     2
+    ],
+    [
+     "what",
+     "GroupNorm"
+    ]
+   ],
+   [
+    " normalises over time (only streamable when time is the batch dim, e.g. frames folded into it)"
+   ]
+  ],
+  "persamplenorm(minrank=3, what='InstanceNorm')": [
+   "persamplenorm.<locals>.h",
+   [
+    [
+     "minrank",
+     3
+    ],
+    [
+     "what",
+     "InstanceNorm"
+    ]
+   ],
+   [
+    " normalises over time (only streamable when time is the batch dim, e.g. frames folded into it)"
+   ]
+  ],
+  "persamplenorm(minrank=4, what='InstanceNorm')": [
+   "persamplenorm.<locals>.h",
+   [
+    [
+     "minrank",
+     4
+    ],
+    [
+     "what",
+     "InstanceNorm"
+    ]
+   ],
+   [
+    " normalises over time (only streamable when time is the batch dim, e.g. frames folded into it)"
    ]
   ],
   "pertensor": [
@@ -2377,6 +2448,18 @@
     "tensors"
    ]
   ],
+  "unfold": [
+   "unfold",
+   [],
+   [
+    "Tensor.unfold(dimension, size, step): every window of `size` frames along `dimension` becomes a new trailing dim.\n\n    Along the time axis that is a plain WINDOW (k = size, stride = step, no padding of its own), and what is done to the new\n    window dim afterwards -- mean, var, max, median, any statistic -- is pointwise in time. Along another dim the time\n    axis is untouched, so it is a layout op.\n    ",
+    "dimension",
+    "size",
+    "step",
+    "unfold",
+    "unfold moved the time axis"
+   ]
+  ],
   "upsamplebysize": [
    "upsamplebysize",
    [],
@@ -2464,7 +2547,7 @@
   "contiguous": "elementwisespec",
   "cos": "elementwisespec",
   "cumprod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "cumsum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
+  "cumsum": "cumsum",
   "detach": "elementwisespec",
   "diff": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "dim": "dimmethod",
@@ -2566,7 +2649,7 @@
   "type_as": "elementwisespec",
   "unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
   "unflatten": "layoutspec",
-  "unfold": "forbidden(reason='unfold is not supported')",
+  "unfold": "unfold",
   "unsqueeze": "layoutspec",
   "var": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "view": "view",
@@ -2707,13 +2790,13 @@
    [
     "torch.nn.modules.instancenorm.InstanceNorm1d"
    ],
-   "forbidden(reason='InstanceNorm normalises over time')"
+   "persamplenorm(minrank=3, what='InstanceNorm')"
   ],
   [
    [
     "torch.nn.modules.instancenorm.InstanceNorm2d"
    ],
-   "forbidden(reason='InstanceNorm normalises over time')"
+   "persamplenorm(minrank=4, what='InstanceNorm')"
   ],
   [
    [
@@ -2731,7 +2814,7 @@
    [
     "torch.nn.modules.normalization.GroupNorm"
    ],
-   "forbidden(reason='GroupNorm normalises over time')"
+   "persamplenorm(minrank=2, what='GroupNorm')"
   ],
   [
    [

@@ -334,7 +334,7 @@ official vs offline SNR = 7.7 dB
 
 <details><summary>Answer</summary>
 
-`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry/handlers/pointwise.py:49-50`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
+`std(dim=-1)` is a reduction over the time axis: `_dim_op` (`registry/handlers/pointwise.py:50-51`) raises `UnsupportedOpError("std", "operates along the time axis (not streamable)")`. It is the same rejection as `bad_mean_over_time` in `model_zoo/unsupported.py:23` (ch18). This is exactly why normalisation is a *caller* responsibility in the adapter. You do not need to load dns48 to see the same error; a tiny module that does only this normalisation is enough:
 
 ```python
 class Norm(nn.Module):
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>Answer</summary>
 
-`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:406-406`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
+`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:411-411`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
 </details>
 
 **E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why does the max during warm-up (595 frames) exceed the steady value?

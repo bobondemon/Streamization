@@ -29,10 +29,10 @@ from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
-from .pointwise import _batchnorm_fn, _dim_op, _layernorm_fn, _linear, _matmul, _stack
+from .pointwise import _batchnorm_fn, _dim_op, _cumsum, _layernorm_fn, _linear, _matmul, _per_sample_norm, _stack
 from .resample import _convt_fn, upsample_spec
 from .shape import _flatten, _size, _view
-from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn
+from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn, _unfold
 from ..tables import P_FALLBACK, P_FORBIDDEN
 
 aten = torch.ops.aten
@@ -62,6 +62,7 @@ _UNARY = [
     "threshold", "logical_not", "isnan", "addcmul", "addcdiv", "lerp", "hardshrink", "softshrink", "masked_fill",
     "clone", "detach", "alias", "contiguous", "to", "_to_copy", "type_as", "zeros_like", "ones_like", "full_like",
     "empty_like", "lift_fresh_copy",
+    "_weight_norm", "_weight_norm_interface", "norm_except_dim",     # a torch.export-ed weight_norm: ops on the parameters
 ]
 _BINARY = [
     "add", "sub", "mul", "div", "true_divide", "floor_divide", "rsub", "pow", "maximum", "minimum", "where",
@@ -77,7 +78,7 @@ _VIEW = ["view", "reshape", "_unsafe_view", "expand"]      # sizes that may hold
 _CONST = ["zeros", "ones", "full", "empty", "scalar_tensor", "eye"]
 _INPLACE = ["add_", "sub_", "mul_", "div_", "copy_", "fill_", "zero_", "clamp_", "relu_"]
 _REDUCE = {                                                 # packet -> position of `dim`
-    "sum": 1, "mean": 1, "amax": 1, "amin": 1, "max": 1, "min": 1, "std": 1, "var": 1, "prod": 1, "cumsum": 1,
+    "sum": 1, "mean": 1, "amax": 1, "amin": 1, "max": 1, "min": 1, "std": 1, "var": 1, "prod": 1,
     "cumprod": 1, "logsumexp": 1, "argmax": 1, "argmin": 1, "softmax": 1, "log_softmax": 1, "_softmax": 1,
     "_log_softmax": 1, "flip": 1, "roll": 2, "norm": 2, "any": 1, "all": 1, "median": 1, "var_mean": 1,
     "std_mean": 1,
@@ -91,13 +92,11 @@ _FORBIDDEN = {
     "split": "split/chunk/unbind are not supported in v1", "split_with_sizes": "split/chunk/unbind are not supported in v1",
     "chunk": "split/chunk/unbind are not supported in v1", "unbind": "split/chunk/unbind are not supported in v1",
     "arange": "arange over a dynamic length",
-    "group_norm": "GroupNorm normalises over time", "instance_norm": "InstanceNorm normalises over time",
     "adaptive_avg_pool1d": "adaptive pooling is not streamable", "adaptive_max_pool1d": "adaptive pooling is not streamable",
     "adaptive_avg_pool2d": "adaptive pooling is not streamable", "adaptive_max_pool2d": "adaptive pooling is not streamable",
     "max_pool1d_with_indices": "return_indices=True not supported",
     "max_pool2d_with_indices": "return_indices=True not supported",
     "col2im": "fold/unfold are not supported", "im2col": "fold/unfold are not supported",
-    "unfold": "unfold is not supported",
     "fft_fft": "fft over time is not streamable", "fft_rfft": "fft over time is not streamable",
     "stft": "stft over time is not streamable", "istft": "istft is not streamable",
     "gather": "gather/scatter are not supported", "scatter": "gather/scatter are not supported",
@@ -253,6 +252,9 @@ def install(reg) -> None:
     each(["linear"], _linear)
     each(["matmul", "mm"], _matmul)
     each(["layer_norm"], _layernorm_fn)
+    each(["cumsum"], _cumsum)
+    each(["group_norm"], _per_sample_norm("GroupNorm", 2))
+    each(["instance_norm"], _per_sample_norm("InstanceNorm", 3))
     each(["batch_norm"], _batchnorm_fn(5))
     each(["prelu"], _prelu)
     each(_INPLACE, _inplace)
@@ -270,6 +272,7 @@ def install(reg) -> None:
             reg.function(op.default, _upsample_by_size)
     each(["pad"], _pad_fn)                  # aten.pad(self, pad, mode, value): F.pad's own signature
     each(["constant_pad_nd"], _constant_pad_nd)
+    each(["unfold"], _unfold)               # Tensor.unfold(dimension, size, step): the same signature
 
     for name, why in _FORBIDDEN.items():
         each([name], forbidden(why), P_FORBIDDEN)

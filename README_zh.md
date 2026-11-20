@@ -93,6 +93,9 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * `nn.RNN / GRU / LSTM`（單向；攜帶 hidden state），batch 與其他維度合併時也可以（`(B·F, T, C)`，每個頻率一條序列）
 * 把時間摺進 batch 維，用 `reshape` / `view` / `flatten` 做 `(B, T, F, C) -> (B·T, F, C)`：這些 row 是 batch-major 的幀，所以直到反向 reshape 之前都必須是逐幀的 op — pointwise / layout op，以及把這些 row 當成 *batch* 的 RNN（雙向也可以），就像 dual-path RNN 的 intra-frame 路徑
 * `ConvTranspose1d / 2d`（overlap-add，或 sub-pixel 改寫）、`nn.Upsample / F.interpolate`（`nearest`、整數倍），以及把時間與內側維度交錯的 reshape / flatten（`(…, T, s) -> (…, T·s)`，rate × s）
+* 沿時間的滑動統計，因果，帶一個 accumulator frame 串流（`Kind.SCAN`）：沿時間的 `torch.cumsum`，以及 `streamization.linear_scan`（`s_j = decay·s_{j-1} + x_j`，不透明 op，任何長度都精確、可訓練）。建立在上面的現成 module（子套件 `streamization.ops`，也從 `streamization` 匯出）：`CumulativeMean`（累積平均，因果的 global average pool）、`CumulativeLayerNorm`（Conv-TasNet 的 cLN，因果版的 `GroupNorm(1, C)`）、`ExponentialMovingAverage`
+* 滑動視窗統計：沿時間的 `Tensor.unfold(time_dim, size, step)` 就是一般的 window op，對視窗維做任何 reduction（mean、var、max、`median(dim).values`…）都是逐幀的。`SlidingWindowStat("mean" | "sum" | "var" | "std" | "max" | "min", window, causal=...)` 只對真的存在的幀取平均，不像 `F.pad` + `avg_pool1d` 會把 padding 的 0 平均進去
+* 時間是 batch 維（幀被摺進 batch）時的 `GroupNorm` / `InstanceNorm`；`max / min / median(dim)` 的 `(values, indices)`；`zeros_like / ones_like / full_like`；`weight_norm`（`export_for_streaming` 時烘進權重）
 
 以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（attention、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
@@ -185,7 +188,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 
 ## Model zoo
 
-`model_zoo/` 有 99 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
+`model_zoo/` 有 131 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
 
 ```bash
 .venv/bin/python -m pytest -p no:logging -p no:warnings

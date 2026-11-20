@@ -47,7 +47,7 @@
 * `steady_frames = frames[T_max]`：warm-up 之後，每次呼叫之間固定存幾幀（前提是 `T_max` 已進入 steady state，例外見 §2 的「`T_max` 不保證已進入 steady state」）。
 * `max_frames = frames.max()`：任何一次呼叫結束時最多存著幾幀，warm-up 期間可能比 steady 大。它不算初始內容：`init_frames` 不一定等於 `frames[0]`，例如 `F.pad(x, (4, 0))` 在收到任何輸入之前就能吐出 4 幀 padding，所以 init 是 4 幀，`frames` 卻一直是 0。
 
-bytes 就是幀數 × 每幀元素數 × dtype 大小（`temporal.py:77-91`）。
+bytes 就是幀數 × 每幀元素數 × dtype 大小（`temporal.py:78-92`）。
 
 以 §3.1 小模型的第一層 `_0 = Conv1d(k=3, s=1, pl=1)` 為例。它的輸入是網路輸入，所以 `N_in = T`、`N = max(0, T − 1)`：
 
@@ -121,7 +121,7 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 
 幀，與 $m$ 無關；state 大小也不變，所以 `cat(state, x)` 之類的中間 tensor 長度也固定。這個 $H/S_n$ 就是報表的 `in/call` / `out/call` 欄（第 5 章練習 E3）。§3.3 用 CRNN 驗證：$H = 4$，$T = 4m$ 時 `c1`、`c2`、`pool` 的 $N$ 是 $2m - 1$、$2m - 2$、$m - 1$，斜率 $2, 2, 1 = 4/S$（$S = 2, 2, 4$），各 state 大小都是常數。
 
-**hop 不是 $H$ 的倍數。** 每次餵 hop 幀，第 $m$ 次呼叫結束在 $T = m \cdot \mathrm{hop}$。令 $L = \operatorname{lcm}(\mathrm{hop}, H)$。每過 $L/\mathrm{hop}$ 次呼叫，$T$ 前進 $L$；$L$ 是 $H$ 的倍數，所以每個 $N_n$ 恰好增加整數 $L/S_n$，state 回到同樣的大小。因此大小以 $L/\mathrm{hop}$ 次呼叫為週期 **週期性變化**（實際週期可能更短）。但週期內每次呼叫吐出的幀數不可能固定：平均每次 $\mathrm{hop}/S_n$ 幀，不是整數時只能忽多忽少。例如 CRNN 用 $\mathrm{hop} = 3$：`pool` 的 $S = 4$，平均每次 $3/4$ 幀，只能在 0 與 1 之間輪流（§3.3）。結果仍然 exact，只是 shape 會變，所以 `analysis.py:406-406` 只發出警告。`tests/test_window.py:85-97` 斷言 hop 是 $H$ 的倍數時，warm-up 後 shape 固定。
+**hop 不是 $H$ 的倍數。** 每次餵 hop 幀，第 $m$ 次呼叫結束在 $T = m \cdot \mathrm{hop}$。令 $L = \operatorname{lcm}(\mathrm{hop}, H)$。每過 $L/\mathrm{hop}$ 次呼叫，$T$ 前進 $L$；$L$ 是 $H$ 的倍數，所以每個 $N_n$ 恰好增加整數 $L/S_n$，state 回到同樣的大小。因此大小以 $L/\mathrm{hop}$ 次呼叫為週期 **週期性變化**（實際週期可能更短）。但週期內每次呼叫吐出的幀數不可能固定：平均每次 $\mathrm{hop}/S_n$ 幀，不是整數時只能忽多忽少。例如 CRNN 用 $\mathrm{hop} = 3$：`pool` 的 $S = 4$，平均每次 $3/4$ 幀，只能在 0 與 1 之間輪流（§3.3）。結果仍然 exact，只是 shape 會變，所以 `analysis.py:411-411` 只發出警告。`tests/test_window.py:85-97` 斷言 hop 是 $H$ 的倍數時，warm-up 後 shape 固定。
 
 ### 1.7 Keeping 與 working buffer
 
@@ -135,15 +135,15 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 | 每種 kind 的 `N(T)` | `streamization/analysis.py:189-271` `_pass_counts` | 每個 node 一個陣列 |
 | placeholder / pointwise | `analysis.py:198-200, 209-210` | `T`、`N_in` |
 | window 計數與 FIFO 大小 | `analysis.py:217-222` | `k_fwd`、`pl + N_in − s·N` |
-| `k_fwd` | `streamization/temporal.py:48-51` | `max(k_eff, s)` |
-| padding 值 | `streamization/temporal.py:37`、`registry/handlers/window.py:127, 152` | `NEG_INF if kind == "max" else 0.0` |
+| `k_fwd` | `streamization/temporal.py:49-52` | `max(k_eff, s)` |
+| padding 值 | `streamization/temporal.py:38`、`registry/handlers/window.py:127, 152` | `NEG_INF if kind == "max" else 0.0` |
 | convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`、`drop`、`hold`、`h`/`c` |
-| init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:73-76` | `frames[T_steady]`、`frames.max()` |
-| bytes | `temporal.py:77-91` | 幀數 × 每幀元素數 × dtype 大小 |
-| 初始 state | `streamization/temporal.py:172-186` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`、`T_steady` | `analysis.py:381-384` | 第 11 章 |
-| hop 警告 | `analysis.py:406-406` | 非倍數 → 週期性 |
-| forward 與 flush 的 window | `streamization/builder.py:279-300` `emit_window` | 第 12 章 §1.6 |
+| init / steady / max | `analysis.py:181-186` `_mk_state`、`temporal.py:74-77` | `frames[T_steady]`、`frames.max()` |
+| bytes | `temporal.py:78-92` | 幀數 × 每幀元素數 × dtype 大小 |
+| 初始 state | `streamization/temporal.py:173-187` `init_state` | `torch.full(shape, init_value)` |
+| `T_max`、`T_steady` | `analysis.py:386-389` | 第 11 章 |
+| hop 警告 | `analysis.py:411-411` | 非倍數 → 週期性 |
+| forward 與 flush 的 window | `streamization/builder.py:281-302` `emit_window` | 第 12 章 §1.6 |
 | keeping bytes | `analysis.py:73-79` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | 先 warm-up，再量一次呼叫 |
 | 測試 | `tests/test_analysis.py:33-46`、`tests/test_window.py:30-38, 53-56, 85-97`、`tests/test_rnn.py:35-56`、`tests/conftest.py:42-49` | |
@@ -176,7 +176,7 @@ elif k is Kind.WINDOW:
 2. `frames = …`：FIFO 在每個 `T` 存幾幀，就是 `frames(T) = pl + N_in − s·N`。
 3. `states.append(_mk_state(…))`：登記這個 FIFO。`_mk_state` 產生的是一個 `StateSpec`，**只是描述，不是 tensor**：名稱（`sname` 產生，如 `s0_c1_fifo`）、角色 `fifo`、符號 shape（時間維換成 `'T'`、batch 維換成 `'B'`）與 dtype、初始內容（`pl` 幀 `pad_value`），以及從 `frames` 讀出的三個大小（下面）。FIFO 存的是 *輸入* 的幀，所以 shape、dtype 與每幀元素數（`_frame_numel`）都取自 `src`，不是這個 node 的輸出：上例 `_2` 的 FIFO `s1__2_fifo` 是 `('B', 4, 'T')`，每幀 4 個元素（輸入 `_1` 的 4 個 channel），而不是輸出的 1 個。
 
-真正的 tensor 要到執行時才建立：`init_state()` 依每個 `StateSpec` 用 `torch.full` 做出 `init_frames` 幀、值為 `init_value` 的初始 state（`temporal.py:172-186`），之後每次呼叫由串流 graph 更新。
+真正的 tensor 要到執行時才建立：`init_state()` 依每個 `StateSpec` 用 `torch.full` 做出 `init_frames` 幀、值為 `init_value` 的初始 state（`temporal.py:173-187`），之後每次呼叫由串流 graph 更新。
 
 **每個 state 的三個大小。** `_mk_state` 不自己算幀數：它收下呼叫者算好的 `frames` 陣列與 `init_frames`，在 `return` 的最後兩行讀出三個大小，其餘參數原封不動存進 `StateSpec`：
 
@@ -200,9 +200,9 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
 
 只有 `init_frames` 是呼叫者直接指定的（window 是 `pl` 幀 padding）；另外兩個都從同一個 `frames` 陣列讀出，一個取 `T_steady` 那一格，一個取最大值。以 §1.2 的 `_0 = Conv1d(k=3, s=1, pl=1)` 為例：傳進 `init_frames = 1`、`frames = [1, 2, 2, 2, …]`，得到 init 1、steady 2、max 2。
 
-`T_steady` 就是 `T_max`（`analysis.py:383`）。
+`T_steady` 就是 `T_max`（`analysis.py:388`）。
 
-**`T_max` 不保證已進入 steady state。** `T_max` 是一個經驗公式：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再往上取到 hop 的倍數，其中 `span` 是所有 node 中最大的 `b − a`（`analysis.py:378-382`）。它假設 warm-up 不會比這個長度久。大多數模型成立：`a ≤ 0` 時 `span ≥ b`，而 warm-up 通常由 lookahead `b` 決定。但有兩種 op 會讓 `a`、`b` 一起往右移，`span` 很小、warm-up 卻很長：
+**`T_max` 不保證已進入 steady state。** `T_max` 是一個經驗公式：`max(4·hop, 2·⌈span⌉ + 2·hop, 64)`，再往上取到 hop 的倍數，其中 `span` 是所有 node 中最大的 `b − a`（`analysis.py:383-387`）。它假設 warm-up 不會比這個長度久。大多數模型成立：`a ≤ 0` 時 `span ≥ b`，而 warm-up 通常由 lookahead `b` 決定。但有兩種 op 會讓 `a`、`b` 一起往右移，`span` 很小、warm-up 卻很長：
 
 * **開頭裁切** `x[..., c:]`：`conv(x)[..., 100:]` 的 `span = 2`、`T_max = 64`，但 `drop` 要到 `T = 101` 才丟完。報表因此說 steady 是 37 幀（實際 0），steady keeping buffer 53 bytes（實際 16）。
 * **padding 大於 `k − 1` 的 transposed conv**（PyTorch 接受）：`ConvTranspose1d(k=3, s=1, p=100)` 的 `T_max = 64`，但 `hold` 要到 `T = 100` 之後才開始裝，`T = 199` 才裝滿 98 幀。報表卻說 `hold` steady 0、max 0（`max_frames` 只看 `T ≤ T_max`），steady keeping buffer 52 bytes，實際是 800，**低估** 了常駐記憶體。
@@ -403,7 +403,7 @@ print(" ".join(f"({p},{q},{u},{v})" for p, q, u, v in out))
 8 幀：`N_out(8m) = ⌊(8m − 7)/4⌋ + 1 = 2m − 1` → 每次 `1, 2, 2, 2, …`（第一次 1，之後每次 2）。6 幀：`N_out(6m) = ⌊(6m − 7)/4⌋ + 1 = 0, 2, 3, 5, 6, 8, …` → 每次 `0, 2, 1, 2, 1, 2, …`，以 2 次呼叫為週期（`lcm(6, 4)/6 = 2`）。runner 印出的正是 `[1, 2, 2, 2, 2, 2]` 與 `[0, 2, 1, 2, 1, 2]`。
 </details>
 
-**E3.** `k_fwd = max(k_eff, s)`（`temporal.py:48-51`）。以 `Conv1d(k=1, s=2)` 為例，FIFO 裡有 3 幀（第 0、1、2 幀）時，用 `k_eff = 1` 與用 `k_fwd = 2` 計數各吐幾幀？前者為什麼是錯的？
+**E3.** `k_fwd = max(k_eff, s)`（`temporal.py:49-52`）。以 `Conv1d(k=1, s=2)` 為例，FIFO 裡有 3 幀（第 0、1、2 幀）時，用 `k_eff = 1` 與用 `k_fwd = 2` 計數各吐幾幀？前者為什麼是錯的？
 
 <details><summary>參考解答</summary>
 

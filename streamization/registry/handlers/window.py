@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from ...temporal import NEG_INF, Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import bind_args, const_spec, ntuple, single_time_input, spatial_index, tensor_rank
+from .helpers import bind_args, const_spec, layout_spec, norm_dim, ntuple, single_time_input, spatial_index, tensor_rank
 
 
 def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
@@ -190,8 +190,28 @@ def _pad_module(ctx: NodeCtx) -> TemporalSpec:
     return _pad_spec(ctx, a, t, tuple(m.padding), mode, value)
 
 
+def _unfold(ctx: NodeCtx) -> TemporalSpec:
+    """Tensor.unfold(dimension, size, step): every window of `size` frames along `dimension` becomes a new trailing dim.
+
+    Along the time axis that is a plain WINDOW (k = size, stride = step, no padding of its own), and what is done to the new
+    window dim afterwards -- mean, var, max, median, any statistic -- is pointwise in time. Along another dim the time
+    axis is untouched, so it is a layout op.
+    """
+    a, t = single_time_input(ctx)
+    if a is None:
+        return const_spec(ctx)
+    b = bind_args(ctx, ["input", "dimension", "size", "step"], {})
+    rank = tensor_rank(ctx.in_shape(a))
+    if norm_dim(b["dimension"], rank) != t:
+        return layout_spec(ctx)
+    if ctx.out_time_dim != t:
+        raise ctx.err("unfold moved the time axis")
+    return window_spec(ctx, t, b["size"], b["step"], 1, 0, 0, 0.0, None, {"type": "unfold", "dim": t, "size": b["size"], "step": b["step"]})
+
+
 def install(reg) -> None:
     """Register the conv / pool / pad handlers."""
+    reg.method("unfold", _unfold)
     reg.function(F.pad, _pad_fn)
     reg.function(torch.conv1d, _conv_fn(1))
     reg.function(torch.conv2d, _conv_fn(2))

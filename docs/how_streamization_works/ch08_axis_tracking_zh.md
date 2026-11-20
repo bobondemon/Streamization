@@ -255,7 +255,7 @@ node 'mha': more than one dim ([1, 2]) varies with the sequence length: time axi
 UnsupportedOpError node 'mha': attention over the time axis is not streamable
 ```
 
-`run_shape_props` 發現 `mha` 的結果（`(y, attention 權重)`，後者是 `(B, T, T)`）有兩維在變，並把這個錯誤「存起來」。但 `classify_graph` 先跑 handler（`_FORBIDDEN_MODULES`，`registry/handlers/names.py:84`），使用者看到的是它的 `UnsupportedOpError`。
+`run_shape_props` 發現 `mha` 的結果（`(y, attention 權重)`，後者是 `(B, T, T)`）有兩維在變，並把這個錯誤「存起來」。但 `classify_graph` 先跑 handler（`_FORBIDDEN_MODULES`，`registry/handlers/names.py:83`），使用者看到的是它的 `UnsupportedOpError`。
 
 ### 3.4 `length_step` 搜尋與它的警告
 
@@ -381,7 +381,7 @@ print(inf["transpose"].out_time_dim, inf["transpose"].batch_dim)      # 0 2
 
 <details><summary>參考解答</summary>
 
-`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry/handlers/names.py:66`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry/handlers/helpers.py:93-95`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
+`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry/handlers/names.py:67`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry/handlers/helpers.py:93-95`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
 </details>
 
 ## 下一章

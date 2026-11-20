@@ -135,6 +135,15 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
   (bidirectional too) whose *batch* those rows are, as in the intra-frame path of a dual-path RNN
 * `ConvTranspose1d / 2d` (overlap-add, or the sub-pixel rewrite), `nn.Upsample / F.interpolate` (`nearest`, integer
   factor), and a reshape / flatten that interleaves time with inner dims (`(…, T, s) -> (…, T·s)`, rate × s)
+* running statistics over time, which are causal and stream with one accumulator frame (`Kind.SCAN`): `torch.cumsum` along
+  time and `streamization.linear_scan` (`s_j = decay·s_{j-1} + x_j`, an opaque op that is exact over any length and trains).
+  Ready-made modules on top (the package `streamization.ops`, re-exported from `streamization`): `CumulativeMean` (running mean, a causal global average pool), `CumulativeLayerNorm`
+  (Conv-TasNet's cLN, the causal `GroupNorm(1, C)`), `ExponentialMovingAverage`
+* sliding-window statistics: `Tensor.unfold(time_dim, size, step)` is a plain window op, and any reduction of its window dim
+  (mean, var, max, `median(dim).values`, ...) is frame-wise. `SlidingWindowStat("mean" | "sum" | "var" | "std" | "max" | "min",
+  window, causal=...)` averages only the frames that exist, unlike `F.pad` + `avg_pool1d`
+* `GroupNorm` / `InstanceNorm` when time is the batch dim (frames folded into it); `max / min / median(dim)` with their
+  `(values, indices)`; `zeros_like / ones_like / full_like`; `weight_norm` (folded into the weight on `export_for_streaming`)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
 whole sequence (attention, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
@@ -257,7 +266,7 @@ STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one ST
 
 ## Model zoo
 
-`model_zoo/` holds 99 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+`model_zoo/` holds 131 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
 composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the

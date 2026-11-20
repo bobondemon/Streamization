@@ -4,7 +4,7 @@
 
 ## 目標
 
-* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），以及 99 個模型各分類是為了什麼而存在。
+* 了解模型是怎麼進入回歸語料庫（regression corpus）的（`ZooEntry`、`register`、`by_name`、`ZooUnavailable`），以及 131 個模型各分類是為了什麼而存在。
 * 看懂所有測試共用的那個等價性 oracle（`assert_streams_equal`）：試哪些 hop、隨機切塊怎麼抽、為什麼刻意包含空 chunk。
 * 讀懂「有教學意義」的測試 —— 驗證公式而不只是驗證「能串流」的那些：閉式解 vs 模擬幀數、autograd 驗 receptive field、sync surplus、transposed-conv 全網格、隨機 DAG fuzzer、外部 receptive-field 參考表。
 * 新增一個模型到 zoo，並看到測試套件自動納入它。
@@ -15,7 +15,7 @@
 
 ### 1.1 一個 oracle，很多模型
 
-這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（99 個具名模型，每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 —— 那些正是教你公式的測試。
+這個 library 承諾的事只有一句話：*不論怎麼切塊，`cat(串流輸出 + flush) == offline`（allclose）且長度完全一致*。所以測試套件只有一個 oracle：`assert_streams_equal`，並用兩種方式餵它：一個固定的 **model zoo**（131 個具名模型，每個針對一種功能）和一個 **fuzzer**（隨機串接支援的 op）。另外有少數測試驗的是 *analysis* 而不是串流出來的數值 —— 那些正是教你公式的測試。
 
 ### 1.2 Zoo entry
 
@@ -69,7 +69,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | 註冊 | `model_zoo/__init__.py:35-43` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
 | 查詢 | `model_zoo/__init__.py:46` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
 | 穩定名稱 | `model_zoo/__init__.py:53` `Seq` | node 為 `body_0`、`body_1`、… |
-| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 99 個 |
+| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 131 個 |
 | oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop 集合在第 37 行，隨機切塊在 39-46 行 |
 | zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 76 個串流 + 23 個預期報錯 |
 | 閉式解 | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -242,17 +242,21 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 93
+len(ZOO) = 131
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
 layout               9  ok=9 err=0
 rnn                 10  ok=10 err=0
 upsample            12  ok=12 err=0
-speech               6  ok=6 err=0
-unsupported         20  ok=0 err=20
+speech               8  ok=8 err=0
+unsupported         23  ok=0 err=23
 pretrained_demucs    1  ok=1 err=0
+pretrained_gtcrn     1  ok=1 err=0
 rf_backbones         8  ok=8 err=0
+dbmif                6  ok=3 err=3
+norms_and_factories  8  ok=6 err=2
+cumulative          18  ok=15 err=3
 ```
 
 | 檔案 | # | 模型 —— 以及每個模型針對的那一件事 |
@@ -268,16 +272,19 @@ rf_backbones         8  ok=8 err=0
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained`（`hops`、`length_step`、`ZooUnavailable`）—— 第 16 章 |
 | `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained`（GTCRN，ICASSP 2024；STFT 上 `time_dim=2`，沒有網路時 `ZooUnavailable`） |
 | `rf_backbones.py` | 8 | `alexnet_v2`、`vgg_16`、`mobilenet_v1`、`mobilenet_v1_075`、`resnet_v1_50/101/152/200`（`time_dim=2`、`hops=[32, 64]`）—— 第 17 章 |
+| `dbmif.py` | 6 | `dbmif_stream`、`dbmif_stream_cumulative`、`dbmif_stream_ema`（結構忠實的 DBMIF backbone，隨機權重，及其因果 / running statistics 變體）；`dbmif_orig_reflect_pad`、`dbmif_orig_global_avg_pool`、`dbmif_orig_groupnorm` 必須被拒絕（`no_export`、`length_step` 倍數） |
+| `norms_and_factories.py` | 8 | `like_factories`、`groupnorm_framewise`、`instancenorm_framewise`、`functional_norms_framewise`、`groupnorm_time_major`、`weight_norm_convs`；`bad_instancenorm_over_time`、`bad_functional_group_norm_over_time` 必須被拒絕 |
+| `cumulative.py` | 18 | 沿時間的 running / sliding 統計：`cumsum_time`、`cumulative_mean(_2d)`、`cumulative_layernorm(_no_affine)`、`linear_scan_ops`、`ema(_2d)`、`sliding_stats_*`、`unfold_time_window`、`unfold_other_dim`、`tuple_reductions`（`Kind.SCAN` / `WINDOW`）；`bad_cumprod_over_time`、`bad_cumsum_over_folded_time`、`bad_nn_unfold` 必須被拒絕 |
 
-76 個模型要串流、23 個必須失敗，所以 `test_model_zoo.py` 產生 99 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）與其他檔案，全套件共 384 個測試：
+100 個模型要串流、31 個必須失敗，所以 `test_model_zoo.py` 產生 131 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 1153 個測試：
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
 ...
-384 passed in 15.05s
+1153 passed in 455.59s (0:07:35)
 ```
 
-`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、axis 10、convtranspose 161、fuzz 24、model_zoo 93、pretrained 3、receptive_field_reference 18、registry 10、report 4、rnn 17、smoke 2、sync 5、upsample 8、window 14。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
+`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、axis 10、convtranspose 161、ema_and_windows 95、export 149、extension_api 12、fuzz 24、lowering 17、model_zoo 131、norms_and_factories 16、pretrained_demucs_dns48 3、pretrained_gtcrn 7、pt2e 145、receptive_field_reference 18、recipe_registry 6、registry 9、registry_tables 20、report 4、rnn 17、rnn_ops 10、scan 14、smoke 2、steady 207、subpixel 34、sync 5、upsample 8、window 14。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
 
 ### 3.2 親手重播有教學意義的測試
 

@@ -20,7 +20,7 @@
 **(a) op 需要整條序列（或未來）。** 輸出幀 `j` 依賴任意遠的未來幀，不存在有限的 lookahead `b`，`streamize` 只能拒絕：
 
 * *attention*（`nn.MultiheadAttention`、`F.scaled_dot_product_attention`、`TransformerEncoder*`）：每個 query 都看所有 key，包含未來的。
-* *沿時間的 softmax / normalisation / reduction*（`F.softmax(dim=time)`、`x.mean(dim=time)`、`x.abs().max()`、`GroupNorm`、`InstanceNorm`、`F.normalize`、`torch.norm`、`cumsum`、`cumprod`）：幀 `j` 的值被所有幀的統計量除過、或累加了所有幀。（`cumsum` 這種因果的 op *可以* 用 `a = −inf` 的 state 串流，見 E3。）
+* *沿時間的 softmax / normalisation / reduction*（`F.softmax(dim=time)`、`x.mean(dim=time)`、`x.abs().max()`、時間不在 batch 維的 `GroupNorm` / `InstanceNorm`、`F.normalize`、`torch.norm`、`cumprod`）：幀 `j` 的值被所有幀的統計量除過、或累加了所有幀。（沿時間的 `cumsum` 是例外：它是因果的，以 `Kind.SCAN` 帶一個 accumulator frame 串流，見 E3；`CumulativeMean` 與 `CumulativeLayerNorm` 就建立在它上面。）
 * *adaptive pooling*（`AdaptiveAvgPool*`）：kernel 大小是 `ceil(L / out)`，即依賴總長度。
 * adapter 裡的 *全訊號統計量*（`x / x.std()`）與 *training mode 的 BatchNorm*：整條時間軸的統計量 —— README「Streamizing your own backbone」要你把它們移到 module 外 / 呼叫 `.eval()`。
 * 沿時間的 *bidirectional RNN*：反向那一路從最後一幀開始。（沿別的軸就沒問題：dual-path 模型的 intra-frame RNN 沿頻率跑、時間摺進它的 batch 維，可以逐幀串流。）
@@ -44,13 +44,13 @@
 * `linear` / `bilinear` interpolation —— 分數 rate 的 window op（roadmap）。`reflect` / `replicate` / `circular` padding 與 `padding_mode != 'zeros'` —— pad 的值是 *幀的複本*，所以是帶 lookahead 的 window op（roadmap）。
 * 帶 `output_size` 的 `ConvTranspose`、`*Cell` module（改用 `nn.LSTM/GRU/RNN`）、`split/chunk/unbind`、`einsum`、`bmm`、`gather/scatter`、`repeat/tile`、`PixelShuffle`、`Embedding`，以及任何 *未知* op：未知的 leaf module 即使形狀相符也 **不** 假設為 pointwise（`registry/core.py:146-147`），錯誤訊息會提示你若它是 pointwise 就呼叫 `register_pointwise`。
 
-`GroupNorm` / `InstanceNorm` 在禁止表裡與 (c) 的項目排在一起，但其實屬於 (a)：它們沿 `(C, T)` / `T` 做 normalise。
+`GroupNorm` / `InstanceNorm` 屬於 (a)：它們對每個 sample 沿 `(C, T)` / `T` 做 normalise。因此 handler（`pointwise.py` 的 `_per_sample_norm`）只在時間*就是* batch 維時放行——把 frame 折進 batch，或 time-major 的排列——這時每個 frame 自成一個 sample，op 對時間是逐點的。注意：PyTorch 的 `InstanceNorm1d(affine=True)` 在空 batch 上會崩潰，而有 lookahead 的串流在 warm-up 時會餵出空 batch；請用 `affine=False` 或 `GroupNorm(C, C)`。
 
 ### 1.2 「Notes / limitations」解讀（`README.md:317-323`）
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`StreamConv`、`StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
-3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:383`）。
+3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:388`）。
 4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
 ### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:325-334`；PT2E 相關項目在 `docs/pt2e_zh.md` 的「Roadmap」）
@@ -59,7 +59,7 @@
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `upsample_spec`（`registry/handlers/resample.py:58-59`）的 mode 檢查。
 * **Reflect / replicate / circular padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的 WINDOW；今天由 `_pad_spec`（`registry/handlers/window.py:166-167`）拒絕。`circular` 需要 *整條* 序列，留在 (a) 組。
 * **帶 KV cache 的 causal / block-wise attention。** 新的 `Kind`（例如 `ATTN`），state 是一個不斷成長的 key/value tensor：`S' = S`、`a = −inf`（像 RNN，`analysis.py:151`）、causal mask 時 `b` 不變，block 大小 `B` 時 `b + B−1`。Registry 必須檢查 mask；builder 發出 cache 的 concat 與切片後的 attention。照 §3.4 的清單做。
-* **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:87-98`）已經會收集一個節點的多個輸入，但 placeholder 的處理假設只有一個（`registry/core.py:133-137`、`analysis.py:383`、`wrappers.py:110-112`），`StreamRunner.feed` 也只吃一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
+* **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:87-98`）已經會收集一個節點的多個輸入，但 placeholder 的處理假設只有一個（`registry/core.py:133-137`、`analysis.py:388`、`wrappers.py:110-112`），`StreamRunner.feed` 也只吃一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
 * **分數 rate 路徑上的精確 receptive-field 集合。** 把區間 `[a, b]` 換成逐輸出相位的集合（stride-`s` 的 CONVT 有 `s` 個區間）；`Report.receptive_field` 同時報聯集與各相位。
 * **window 範圍的量化統計量，以及 int8 state**（PT2E 之下尚未完成的項目；`docs/pt2e.md`）。在 `W` 幀的有限 window 上取的動態 scale 或 observer 統計量，就是 window 上的 reduction — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以它的 `[a, b]`、lookahead 與 FIFO 直接由第 3 / 6 章得出；目前整個 tensor 的形式由 `_dynamic_per_tensor`（`registry/handlers/quant.py:96-101`）拒絕，moving-average observer 由 `_observer`（`registry/handlers/quant.py:238-250`）拒絕。running 統計量則是因果的遞迴 state（`a = −inf`，和 RNN 一樣）。另外，量化 graph 的 FIFO 存的是 dequantize 後的 float 幀；把 state 移到 `dequantize` 之前就能存 int8，keeping buffer 降為四分之一。
 
@@ -75,17 +75,17 @@
 | RNN 最終 state | `axis.py:330-333` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
 | 長度檢查 | `axis.py:211-223` `_expected_out_len`、`:225-255` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
 | 禁止表 | `registry/handlers/names.py:60-74` `_FORBIDDEN_FNS`、`registry/handlers/names.py:75-80` `_FORBIDDEN_METHODS`、`registry/handlers/names.py:81-96` `_FORBIDDEN_MODULES` | attention、adaptive pool、fft/stft、sort/topk、split/chunk、`*Cell`、reflect/replicate/circular pad、Embedding … |
-| 帶 `dim` 的 op | `registry/handlers/names.py:48-59` 表 → `_dim_op` `registry/handlers/pointwise.py:25-49` | 沿時間的 reduction / softmax / flip / roll / cumsum / cat / stack；`dim=None` 的 reduction |
+| 帶 `dim` 的 op | `registry/handlers/names.py:48-59` 表 → `_dim_op` `registry/handlers/pointwise.py:26-50` | 沿時間的 reduction / softmax / flip / roll / cumprod / cat / stack；`dim=None` 的 reduction |
 | conv | `registry/handlers/window.py:31-32`、`:239-240`、`:260`、`:265`、`:274-275` | `padding_mode != 'zeros'`、帶 stride 的 `'same'`、時間軸在 weight 上 |
 | pooling | `registry/handlers/window.py:86-95` `_pool_params`、`:307-308`、`:329-330` | `ceil_mode`、`count_include_pad=False` + padding、`return_indices` |
 | pad | `registry/handlers/window.py:164-169` `_pad_spec` | 動態數量、沿時間的非 constant mode、負 pad |
 | convT / upsample | `registry/handlers/resample.py:27-28`、`registry/handlers/resample.py:55-65` `upsample_spec` | 明確 `output_size`、明確 `size`、非 nearest mode、非整數倍率 |
 | RNN | `registry/handlers/recurrent.py:19-31` `_rnn_module` | bidirectional、時間軸不在 module 預期的位置、非常數 `h0` |
 | getitem | `registry/handlers/shape.py:27-28`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
-| linear / matmul / norms | `registry/handlers/pointwise.py:69-70` `_linear`、`registry/handlers/pointwise.py:82-90` `_matmul`、`registry/handlers/pointwise.py:99-100` `_batchnorm`、`registry/handlers/pointwise.py:122-123`、`registry/handlers/pointwise.py:134-135` `_layernorm_*`、`registry/handlers/pointwise.py:145-146` `_softmax_module`、`registry/handlers/pointwise.py:155-156` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
+| linear / matmul / norms | `registry/handlers/pointwise.py:110-111` `_linear`、`registry/handlers/pointwise.py:123-131` `_matmul`、`registry/handlers/pointwise.py:140-141` `_batchnorm`、`registry/handlers/pointwise.py:163-164`、`registry/handlers/pointwise.py:175-176` `_layernorm_*`、`registry/handlers/pointwise.py:205-206` `_softmax_module`、`registry/handlers/pointwise.py:215-216` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
 | elementwise | `registry/handlers/helpers.py:58`、`registry/handlers/helpers.py:63`、`registry/handlers/helpers.py:73` `elementwise_spec`；`registry/handlers/helpers.py:40` `single_time_input`；`registry/handlers/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
-| rate / builder | `analysis.py:123-126`；`builder.py:178`、`builder.py:183`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
+| rate / builder | `analysis.py:123-126`；`builder.py:180`、`builder.py:185`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
 拒絕語料庫 `model_zoo/unsupported.py`（23 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
@@ -227,16 +227,16 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry/handlers/pointwise.py:50`）、`2L` shape 探測（`axis.py:41` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:333`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下 —— 下面第一行驗證這點；接著對 zoo 裡全部 23 個拒絕模型印出例外型別與出錯的節點（§2 的表）：
+三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry/handlers/pointwise.py:51`）、`2L` shape 探測（`axis.py:41` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:333`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下 —— 下面第一行驗證這點；接著對 zoo 裡全部 23 個拒絕模型印出例外型別與出錯的節點（§2 的表）：
 
 ```python
-from model_zoo import Seq, ZOO
+from model_zoo import Seq, ZOO, unsupported
 try:
     streamize(Seq(nn.Flatten(1)), torch.randn(1, 2, 20))
 except AxisTrackingError as err:
     print(type(err).__name__, err)
 for e in ZOO:
-    if e.expect_error is None:
+    if e.name not in vars(unsupported):                         # the entries of model_zoo/unsupported.py
         continue
     try:
         streamize(e.build(), e.example_input(), time_dim=e.time_dim, batch_dim=e.batch_dim)
@@ -390,7 +390,7 @@ max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 * `avg` 的 FIFO 以 `pl = 3` 個零幀初始化（第 6 章），steady state 保留 3 幀 —— 正是 offline module 的 `F.pad(x, (3, 0))`，只是分散到各次呼叫。
 * 誤差是 `5.96e-08` 而非 0：`avg_pool1d` 在 chunk 長度 1/3/8/32 上挑到不同 kernel（§1.2 第 1 點）。
 
-`res.forward_gm.code` 顯示標準的 `emit_window` 區塊出現兩次（與 FIFO `cat`、`size`、`pad`、`narrow`，第 12 章），中間包著 recipe 的 `avg_pool1d` 呼叫。如果你的 op 除了緩衝之外不需要額外計算，內建的 `"pad"` recipe（`registry/recipes/builtin.py:76-94`）就是一個可以直接按名稱重用的純 FIFO。
+`res.forward_gm.code` 顯示標準的 `emit_window` 區塊出現兩次（與 FIFO `cat`、`size`、`pad`、`narrow`，第 12 章），中間包著 recipe 的 `avg_pool1d` 呼叫。如果你的 op 除了緩衝之外不需要額外計算，內建的 `"pad"` recipe（`registry/recipes/builtin.py:83-101`）就是一個可以直接按名稱重用的純 FIFO。
 
 ### 3.4 新增一種 `Kind` —— 檢查清單
 
@@ -478,29 +478,31 @@ stream max abs err (hops 1, 4, 7) = 0.0
 `ones` 那條路是 pointwise，所以兩個分支的 `S, a, b` 完全相同，最後的 `truediv` 是不需延遲的 SYNC。串流時左邊界由 `pad` 的 FIFO 處理（初始零 → 幀 0 的計數為 2），右邊界由 `flush()` 處理，它把右 pad 注入兩個分支。這就是 README「Streamizing your own backbone」的「等價改寫」模式。
 </details>
 
-**E3.** 預測 `torch.cumsum(x, dim=-1)` 在 `(1, 2, 20)` 上的錯誤，以及 `dim=1` 的情況。沿時間的 `cumsum` 可以被支援嗎？會是哪種 `Kind`？
+**E3.** 預測 `torch.cumsum(x, dim=-1)`、`dim=1` 與 `torch.cumprod(x, dim=-1)` 在 `(1, 2, 20)` 上的行為。沿時間的累加是什麼 `Kind`？呼叫之間帶著什麼？
 
 <details><summary>參考解答</summary>
 
-`torch.cumsum` 在 `_REDUCE_FNS` 裡、dim 位置為 1（`registry/handlers/names.py:50`），所以 `_dim_op(1)` 會正規化 `dim` 並與時間軸比較（`registry/handlers/pointwise.py:49-50`）：
+`cumsum` 有自己的 handler `_cumsum`（`registry/handlers/pointwise.py`），它把 `dim` 和時間軸比較。沿 channel（`dim=1`）時對時間逐點。沿時間時它是累加，所以是*因果*的：幀 `j` 的值是 state 加上 `j` 以前的輸入。它屬於 `Kind.SCAN`：`S' = S`、`a = −inf`、`b' = b`、`N(T) = N_in(T)`，帶一個一幀大的 state，即 accumulator（`role="acc"`，起始為 0）。每次呼叫發射 `cumsum(chunk) + acc`，並把最後一個輸出幀留作新的 accumulator（`Builder.emit_scan`）。`cumprod` 與其他沿時間的 scan 仍被拒絕。
 
 ```python
-for label, f in [("torch.cumsum(x, dim=-1)", lambda x: torch.cumsum(x, dim=-1)), ("torch.cumsum(x, dim=1)", lambda x: torch.cumsum(x, dim=1))]:
+for label, f in [("torch.cumsum(x, dim=-1)", lambda x: torch.cumsum(x, dim=-1)), ("torch.cumsum(x, dim=1)", lambda x: torch.cumsum(x, dim=1)),
+                 ("torch.cumprod(x, dim=-1)", lambda x: torch.cumprod(x, dim=-1))]:
     class M(nn.Module):
         def forward(self, x):
             return f(x)
     try:
-        streamize(M(), torch.randn(1, 2, 20)); print(f"{label:26s} OK")
+        r = streamize(M(), torch.randn(1, 2, 20)); print(f"{label:26s} OK, states: {[s.role for s in r.state_specs]}")
     except UnsupportedOpError as e:
         print(f"{label:26s} UnsupportedOpError: {e}")
 ```
 
 ```
-torch.cumsum(x, dim=-1)    UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)
-torch.cumsum(x, dim=1)     OK
+torch.cumsum(x, dim=-1)    OK, states: ['acc']
+torch.cumsum(x, dim=1)     OK, states: []
+torch.cumprod(x, dim=-1)   UnsupportedOpError: node 'cumprod': operates along the time axis (not streamable)
 ```
 
-沿 channel（`dim=1`）它沿時間是 pointwise。沿時間它是 *因果的*，所以可以用一個累加和 state 精確串流：`S' = S`、`a = −inf`、`b' = b`、`N(T) = N_in(T)`，一個一幀大小的 state（最後的部分和）—— 與 `Kind.RNN`（`analysis.py:151`、`:250-268`）同樣的形狀，只是 cell 很平凡。它被拒絕只因為沒有 handler / builder recipe（其實是偽裝的 (c) 組）；適用 §3.4 的清單。
+因為它就是普通的 `cumsum`，建立在它上面的滑動統計不需要自己的 op：`streamization.CumulativeMean` 是 `cumsum(x) / cumsum(ones_like(x))`，`streamization.CumulativeLayerNorm` 是 Conv-TasNet 的 cLN，即 `GroupNorm(1, C)` 的因果版本（`ops/layers.py`）。*帶衰減*的累加不能這樣組（`decay ** -j` 會溢位），所以是自訂 op `streamization.linear_scan`（`ops/linear_scan.py`），同樣是 `Kind.SCAN`，`ExponentialMovingAverage` 用的就是它；「最近 `W` 幀」的統計則是 `WINDOW`，即 `Tensor.unfold`（`SlidingWindowStat`）。
 </details>
 
 ## 下一章

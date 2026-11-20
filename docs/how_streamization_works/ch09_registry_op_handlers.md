@@ -8,7 +8,7 @@
 * Read every handler family of `registry.py` in turn: elementwise, layout, window (conv / pool / pad), transposed conv, upsample, RNN, `getitem` / `getattr` / `size`, ops with a `dim`, and the forbidden tables.
 * Know how `extract` dispatches by the kind of node, and how `register_pointwise` / `register_handler` extend the library.
 
-Prerequisites: [ch02](ch02_torch_fx_primer.md) (`node.op` and `node.target`), [ch07](ch07_pipeline_and_data_structures.md) (the ten `Kind`s and the `TemporalSpec` fields), [ch08](ch08_axis_tracking.md) (`ShapeRuns`, when `classify_graph` calls a handler, `_check`).
+Prerequisites: [ch02](ch02_torch_fx_primer.md) (`node.op` and `node.target`), [ch07](ch07_pipeline_and_data_structures.md) (the eleven `Kind`s and the `TemporalSpec` fields), [ch08](ch08_axis_tracking.md) (`ShapeRuns`, when `classify_graph` calls a handler, `_check`).
 
 ## 1. Concept
 
@@ -34,9 +34,9 @@ Two design principles run through the whole registry:
 
 A miss raises "unknown …; use register_pointwise() if it is pointwise along time".
 
-The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:40-45`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 185 function, 143 method and 51 module entries (77 types), plus 9 recipes (§2.11). On top of the 185 Python-API functions there are several hundred ATen `OpOverload` entries (`registry/handlers/aten.py`, `quant.py`) for graphs from `torch.export` — one per overload, so their count follows the installed torch; see `docs/pt2e.md`.
+The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:40-45`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 188 function, 143 method and 51 module entries (77 types), plus 11 recipes (§2.11). On top of the 188 Python-API functions there are several hundred ATen `OpOverload` entries (`registry/handlers/aten.py`, `quant.py`) for graphs from `torch.export` — one per overload, so their count follows the installed torch; see `docs/pt2e.md`.
 
-The count of function entries is 185 rather than the 186 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
+The count of function entries is 188 rather than the 189 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
 
 ### 1.3 The shape of a handler
 
@@ -64,7 +64,7 @@ registry/
 │   └── window.py  resample.py  recurrent.py  pointwise.py  shape.py     one per op family
 └── recipes/        how to compute it on a buffered chunk: prepared input node -> output node
     ├── emit.py       EmitCtx, and register_recipe / recipe_for / lookup_recipe
-    └── builtin.py    the nine shipped recipes (§2.11)
+    └── builtin.py    the eleven shipped recipes (§2.11)
 ```
 
 There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the RNN is the one op family with no recipe (ch13 §1.2 says why). Every row of the table below sits in one of the boxes above.
@@ -74,18 +74,18 @@ There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the 
 | handler context | `registry/handlers/context.py:14-88` `NodeCtx` | `in_time`, `in_shape`, `time_args`, `out_time_dim`, `arg` |
 | helpers | `registry/handlers/helpers.py:17-114` `ntuple`, `norm_dim`, `tensor_rank`, `single_time_input`, `const_spec`, `forbidden`, `spatial_index`, `bind_args` | |
 | elementwise | `registry/handlers/helpers.py:50-78` `elementwise_spec` | `POINTWISE` or `SYNC`; alignment checks |
-| layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`, `registry/handlers/shape.py:137-140` `_view` | `rewrite_time_size` |
+| layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`, `registry/handlers/shape.py:144-146` `_view` | `rewrite_time_size` |
 | window ops | `registry/handlers/window.py:15-20` `window_spec`, `registry/handlers/window.py:23-48` `_conv_module`, `registry/handlers/window.py:54-83` `_conv_fn`, `registry/handlers/window.py:86-139` pool, `registry/handlers/window.py:158-190` pad | |
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`, `h0` |
-| indexing / shape ints | `registry/handlers/shape.py:18-102` `_getitem`, `registry/handlers/shape.py:105-115` `_getattr`, `registry/handlers/shape.py:118-127` `_size`, `registry/handlers/shape.py:130-135` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and keeps `dyn_time`, see §2.8 |
-| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:64-71` `_linear`, `registry/handlers/pointwise.py:74-95` `_matmul`, `registry/handlers/pointwise.py:95-142` norm / softmax / GLU | |
+| indexing / shape ints | `registry/handlers/shape.py:18-102` `_getitem`, `registry/handlers/shape.py:105-115` `_getattr`, `registry/handlers/shape.py:124-133` `_size`, `registry/handlers/shape.py:136-141` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:20-21`) and keeps `dyn_time`, see §2.8 |
+| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:105-112` `_linear`, `registry/handlers/pointwise.py:115-136` `_matmul`, `registry/handlers/pointwise.py:118-165` norm / softmax / GLU | |
 | tables | `registry/handlers/names.py` lists; each op module's `install(reg)` | |
 | registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
 | extension API | `registry/core.py:76-118` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
 | dispatch | `registry/core.py:120-158` `_lookup_module`, `extract` | |
-| recipes | `registry/recipes/emit.py` `EmitCtx`, `registry/recipes/builtin.py` the nine built-ins | §2.11 |
+| recipes | `registry/recipes/emit.py` `EmitCtx`, `registry/recipes/builtin.py` the eleven built-ins | §2.11 |
 
 ### 2.1 `NodeCtx`
 
@@ -196,9 +196,9 @@ The `tensors` and `check_align` parameters let other handlers reuse the function
 
 `layout_spec` (`registry/handlers/helpers.py:81-88`) handles ops such as `transpose`, `permute`, `unsqueeze` and `flatten` that only move dims around without changing values: it requires a single time-bearing input and takes the output time dim straight from the shape runs — the op may move the time axis anywhere as long as it stays a dim of its own. If the time axis is merged with another dim (`flatten(1)` turns `(B, C, T)` into `(B, C·T)`), the shape runs still see exactly one varying dim and `layout_spec` cannot tell; ch08's `_check` catches it because the output length is not `L` (ch07 exercise E4).
 
-`_view` (`registry/handlers/shape.py:181-187`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`builder.py:207-219`, ch12 §1.5).
+`_view` (`registry/handlers/shape.py:187-193`) is `layout_spec` plus `extra["rewrite_time_size"] = True`. The reason: the `T` in `x.view(B, C, T)` is usually an int taken from `x.shape` offline, or even a hard-coded constant; in streaming every call has a different length, so the builder replaces the time entry of the shape with this call's actual length `x.size(t)` (`builder.py:209-221`, ch12 §1.5).
 
-One reshape is not a layout op: one that merges the time axis with the dims just *inside* it, `(…, T, s) → (…, T·s)`. Row-major, input frame `j`'s `s` elements become output frames `j·s … j·s+s−1`, so the length is multiplied by `s` and output frame `o` depends on input frame `o // s` — the nearest-upsample rule. `time_merge_factor` (`registry/handlers/shape.py:145-165`) recognises it (the dims outside time must keep their product, and so must the dims after the merged block), and `_view` / `_flatten` then return a `Kind.UPSAMPLE` spec with `f = s` and the `interleave` recipe, which re-emits the reshape with the time entry set to the chunk's length times `s`. Merging time with the dims *outside* it (`flatten(1)` of `(B, C, T)`) is still an error. This is the interleave of a transposed conv rewritten to sub-pixel form (`streamization/rewrite.py`, `docs/pt2e.md`).
+One reshape is not a layout op: one that merges the time axis with the dims just *inside* it, `(…, T, s) → (…, T·s)`. Row-major, input frame `j`'s `s` elements become output frames `j·s … j·s+s−1`, so the length is multiplied by `s` and output frame `o` depends on input frame `o // s` — the nearest-upsample rule. `time_merge_factor` (`registry/handlers/shape.py:151-171`) recognises it (the dims outside time must keep their product, and so must the dims after the merged block), and `_view` / `_flatten` then return a `Kind.UPSAMPLE` spec with `f = s` and the `interleave` recipe, which re-emits the reshape with the time entry set to the chunk's length times `s`. Merging time with the dims *outside* it (`flatten(1)` of `(B, C, T)`) is still an error. This is the interleave of a transposed conv rewritten to sub-pixel form (`streamization/rewrite.py`, `docs/pt2e.md`).
 
 ### 2.5 Window ops
 
@@ -344,11 +344,11 @@ if st in (None, 0) and sp is not None:
 raise ctx.err("slicing the time axis with both start and stop is not supported")
 ```
 
-When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:451-455`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:52-56`, `registry/handlers/shape.py:84-85`).
+When the time entry is `:` (e.g. `x[:, 0]`, where `0` lands on the channel dim) the time axis survives, possibly at another position → `LAYOUT`. `x[..., c:]` drops the first `c` frames → `CROP_HEAD`; `x[..., :-c]` drops the last `c` frames → `CROP_TAIL`. Every other form depends on the total length or removes the time axis, so it is rejected: `x[..., :c]` keeps only the first `c` frames (a fixed output length that does not grow with the input), `x[..., -c:]` keeps the last `c` (which ones is known only when the sequence ends), `x[..., ::2]` skips frames, and `x[..., 0]` removes the time axis altogether. `rest_index` is the index on the non-time dims (the `(:, :1, :)` of `x[:, :1, 1:]`); the builder applies it after dealing with time (`builder.py:492-496`). Slices whose bounds are nodes (`x[..., :x.size(-1)//2]`) and tensor / boolean indices are rejected too (`registry/handlers/shape.py:52-56`, `registry/handlers/shape.py:84-85`).
 
-`_getattr` (`registry/handlers/shape.py:105-115`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:118-127`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:244-246`) carries `dyn_time` too, since the element count includes the time length.
+`_getattr` (`registry/handlers/shape.py:105-115`) also treats `.T` / `.mT` as layout and `.dtype` / `.device` / `.ndim` as plain constants, and rejects any other attribute. `_size` (`registry/handlers/shape.py:124-133`) is the method version: `x.size()` carries `shape_of` like `x.shape`, and `x.size(d)` carries `dyn_time` when `d` is the time dim. `_numel_method` (`registry/handlers/shape.py:250-252`) carries `dyn_time` too, since the element count includes the time length.
 
-What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:19-20`) and mapped to `_int_arith` (`registry/handlers/shape.py:130-135`, registered at `registry/handlers/shape.py:256-257`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:317`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
+What about further arithmetic on the int (`T // 2`)? `operator.add`, `sub`, `mul`, `truediv`, `floordiv`, `pow`, `neg` and `mod` act on tensors and on Python ints alike, so they are listed in `_INT_ARITH_FNS` (`registry/handlers/names.py:20-21`) and mapped to `_int_arith` (`registry/handlers/shape.py:136-141`, registered at `registry/handlers/shape.py:262-263`). When the result is a tensor (`ctx.out_rank` is not `None`), `_int_arith` simply calls `elementwise_spec`; when the result is an int, it returns a `CONST` whose `dyn_time` is true if any input carries `dyn_time`. So `T // 2` is still a time length: ch08's rule lets it flow into further int arithmetic (`axis.py:317`) or `view`, but rejects `x * (x.size(-1) // 2)` just like `x * x.size(-1)` (§3.5). `C // 2` gets `dyn_time = False` and stays a plain int. The `torch.*` functions (`torch.add`, `torch.mul`, …) stay on `elementwise_spec`, since they only accept tensors.
 
 ### 2.9 Ops with a `dim`
 
@@ -384,7 +384,7 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
     return h
 ```
 
-`_dim_op` is the factory shared by reductions, softmax, `cumsum`, `flip`, `cat` and `stack`. `dim_pos` is the index of `dim` among the positional arguments: the node arguments of both `x.sum(1)` and `torch.sum(x, 1)` are `(x, 1)`, so it is 1; for `torch.roll(x, 3, 1)` it is 2. The lists `_REDUCE_FNS` / `_REDUCE_METHODS` (`registry/handlers/names.py:48-59`) record each op's `dim_pos`.
+`_dim_op` is the factory shared by reductions, softmax, `cumprod`, `flip`, `cat` and `stack`. `dim_pos` is the index of `dim` among the positional arguments: the node arguments of both `x.sum(1)` and `torch.sum(x, 1)` are `(x, 1)`, so it is 1; for `torch.roll(x, 3, 1)` it is 2. The lists `_REDUCE_FNS` / `_REDUCE_METHODS` (`registry/handlers/names.py:48-59`) record each op's `dim_pos`.
 
 * No `dim` (`x.mean()`), or an empty dim list (`torch.amax(x, dim=())`, which is how a torch.export graph writes "every dim") → for a reduction that means all dims, time included; rejected. (No caller passes `allow_none=True` at present.) `default_dim` is for the ops whose `dim` has a default of its own when omitted — the ATen `glu` (`-1`) and `cat` (`0`).
 * Any dim that normalises to the time dim → "operates along the time axis".
@@ -392,11 +392,11 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 The other handlers with dim restrictions:
 
-* `_linear` (`registry/handlers/pointwise.py:64-71`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
-* `_matmul` (`registry/handlers/pointwise.py:74-95`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
-* `_batchnorm` (`registry/handlers/pointwise.py:98-101`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
-* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:116-136`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
-* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:139-157`): rejected when `dim` is time.
+* `_linear` (`registry/handlers/pointwise.py:105-112`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
+* `_matmul` (`registry/handlers/pointwise.py:115-136`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
+* `_batchnorm` (`registry/handlers/pointwise.py:139-142`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
+* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:157-177`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
+* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:199-217`): rejected when `dim` is time.
 
 ### 2.10 Tables, dispatch, extension
 
@@ -494,13 +494,13 @@ says **who should read this note**. The half that reads it is a **recipe**.
 #### The note is a table lookup too
 
 Recipes live in the same `Registry` as the handlers (§2.10), keyed by
-`(Kind, the note's "type")`. There are nine built in, all in `registry/recipes/builtin.py`:
+`(Kind, the note's "type")`. There are eleven built in, all in `registry/recipes/builtin.py`:
 
 | Kind | `"type"` |
 |---|---|
-| `WINDOW` | `conv_module`, `conv_fn`, `pool_module`, `pool_fn`, `pad` |
+| `WINDOW` | `conv_module`, `conv_fn`, `pool_module`, `pool_fn`, `pad`, `unfold` |
 | `CONVT` | `convt_module`, `convt_fn` |
-| `UPSAMPLE` | `upsample_module`, `interpolate_fn` |
+| `UPSAMPLE` | `upsample_module`, `interpolate_fn`, `interleave` |
 
 So teaching the library a new op is two things, and both are registrations: a handler saying
 what it does to time, and a recipe saying how to compute it. Neither needs a library edit.
@@ -926,23 +926,25 @@ show(last(lambda x: F.pad(x, (1, 2, 3, 4)), torch.randn(1, 20, 6, 5), time_dim=1
 window time_dim=1 out_time_dim=1 extra={'k': 1, 'd': 1}
 ```
 
-It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes/builtin.py:76-89`).
+It is still a `WINDOW` (`k = s = 1`, `pl = pr = 0`), because `_pad_spec` always returns `WINDOW`; the builder zeroes the time pair of the pad (already zero here) and re-emits `F.pad` with the remaining pads (`registry/recipes/builtin.py:83-96`).
 </details>
 
-**E3.** On `(B, C, T)`, `x.cumsum(dim=1)` is accepted and `x.cumsum(dim=-1)` is not. Where is that decided, and what `Kind` does the accepted one get?
+**E3.** On `(B, C, T)`, `x.cumsum(dim=1)` and `x.cumsum(dim=-1)` are both accepted, but `x.cumprod(dim=-1)` is not. Where is that decided, and what `Kind` does each accepted one get?
 
 <details><summary>Answer</summary>
 
-`"cumsum"` is in `_REDUCE_METHODS` with dim position 1 (`registry/handlers/names.py:56`), so its handler is `_dim_op(1)`. `norm_dim(1, 3) = 1 ≠ t = 2` → `elementwise_spec` → `POINTWISE` (one time-bearing input). With `dim=-1`, `norm_dim(-1, 3) = 2 == t` → "operates along the time axis (not streamable)" (`registry/handlers/pointwise.py:49-50`).
+`cumsum` has a handler of its own, `_cumsum` (`registry/handlers/pointwise.py`); `cumprod` is still in `_REDUCE_FNS` / `_REDUCE_METHODS` with dim position 1, so its handler is `_dim_op(1)`. `_cumsum` normalises `dim` and compares it with the time axis: `norm_dim(1, 3) = 1 ≠ t = 2` → `elementwise_spec` → `POINTWISE`; `norm_dim(-1, 3) = 2 == t` → a running sum along time, `Kind.SCAN`. The same sum is causal, so it streams with one accumulator frame. `cumprod` along time goes through `_dim_op(1)` and is refused: "operates along the time axis".
 
 ```python
 show(last(lambda x: x.cumsum(dim=1), x))
-attempt("x.cumsum(dim=-1)", lambda x: x.cumsum(dim=-1), x)
+show(last(lambda x: x.cumsum(dim=-1), x))
+attempt("x.cumprod(dim=-1)", lambda x: x.cumprod(dim=-1), x)
 ```
 
 ```
 pointwise time_dim=2 out_time_dim=2 extra={'time_inputs': [('x', 2)]}
-x.cumsum(dim=-1)             -> UnsupportedOpError: node 'cumsum': operates along the time axis (not streamable)
+scan time_dim=2 out_time_dim=2
+x.cumprod(dim=-1)            -> UnsupportedOpError: node 'cumprod': operates along the time axis (not streamable)
 ```
 </details>
 

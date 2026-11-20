@@ -24,4 +24,4 @@ def test_zoo_model_streams_exactly(entry):
 def test_zoo_model_errors(entry):
     m = entry.build()
     with pytest.raises(entry.expect_error):
-        streamize(fx.symbolic_trace(m), entry.example_input(), entry.time_dim, batch_dim=entry.batch_dim)
+        streamize(fx.symbolic_trace(m), entry.example_input(), entry.time_dim, batch_dim=entry.batch_dim, length_step=entry.length_step)
