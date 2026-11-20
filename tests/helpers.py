@@ -46,3 +46,9 @@ def prepare_stream(model, x, time_dim=-1, batch_dim=0, length_step=None, dtype=t
 def tolerances(x):
     """The (rtol, atol) `assert_streams_equal` uses for an input of this dtype."""
     return (1e-9, 1e-10) if x.dtype == torch.float64 else (1e-5, 1e-6)
+
+
+def long_input(x, t, frames):
+    """x repeated along time to at least `frames` frames, plus a few so the flush gets a remainder."""
+    reps = -(-(frames + 3) // x.shape[t])
+    return torch.cat([x] * reps, dim=t)

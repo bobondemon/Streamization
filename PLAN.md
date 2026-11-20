@@ -257,11 +257,22 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 
 **P1：驗證別的層次**
 
-4. Differential oracle：同一個 test 比對 offline、`forward_gm`、`SteadyRunner` 三者（steady 與 forward_gm 應 bit-exact）。
-5. Metamorphic 性質：輸入前面補 k 個 hop 的零 → 輸出位移固定幀數；`reset` 後重跑結果相同（抓殘留 state）；
-   整段跑等於分段跑再串接。
-6. 分析層獨立驗證：把「autograd 量出的依賴區間等於 `[a, b]`」從單一 resnet 擴到所有 zoo 與 fuzz 模型；
-   lookahead、state 大小也做經驗驗證。這驗證的是分析本身，不依賴串流 runtime。
+4. ✅ Differential oracle（2026-11-20 完成）：`tests/test_differential.py`：生成的模型上比對 offline、eager stream、`SteadyRunner`
+   （steady 的輸入與 zoo 無關，這是 `test_steady.py` 沒涵蓋的）。**發現**：多 channel 的 2D conv 上 steady 與 `forward_gm` 並非逐 bit 相同，
+   差約 2e-16（float64 的 1 ULP）：steady state 餵給 conv 的是 strided view，eager 圖裡是 contiguous 拷貝，backend 換了 kernel / 加總順序。
+   1D 模型與整個 zoo 仍逐 bit 相同；測試對 2D 模型改用 1e-12 容差，CLAUDE.md 的 bit-exact 規則已註明這個例外。
+5. ✅ Metamorphic 性質（2026-11-20 完成）：`tests/test_metamorphic.py`：(a) 同一個 runner 跑兩種 chunking、中間還丟棄一個沒 flush 的 stream，
+   第二次仍等於 offline（抓 `reset` / `flush` 沒清乾淨的 state）；(b) 輸入前面補 `m·min_hop` 個零，RF 完全在訊號內的輸出 frame 在 `P/S` 個 frame
+   之後原樣出現（只對整數 S、有限 `a` 的模型；含 head crop 的模型排除，因為 crop 之後再 pad 會在被清空的位置補零，破壞前提）。
+   原計畫的「整段跑等於分段跑再串接」就是 chunking 本身，已被 P0 的 chunking property 涵蓋，不另做。
+6. ✅ 分析層獨立驗證（2026-11-20 完成）：`tests/test_analysis_empirical.py`，不經過串流 runtime：
+   (a) RF：對輸出 frame j 的隨機投影做 autograd，在許多組輸入（尺度 0.1 到 100 輪流）上取有梯度的輸入時間步聯集。實測集合必須落在宣稱的
+   `[jS+a, jS+b]` 內（否則串流會缺資料）；zoo 模型在只有整數 rate 的 WINDOW 時，極值必須等於宣稱（含 convT / upsample 的只檢查 subset，見「分數 rate 路徑」）。
+   生成的模型只檢查 subset：多層單 channel ReLU 串在一起時，最外側 tap 要每一層同時打開才有梯度，要求頂到邊在統計上不可靠。
+   (b) state：暖機後實際持有的 state bytes 等於 `keeping_bytes`，且任何一次呼叫都不超過 `keeping_bytes_max`。
+   **過程中的教訓**：先用「對單一輸入加大擾動」量 RF，在 `dense_concat` 與 `maxpool_dilated_negative_input` 上量不到最外側的 tap
+   （ReLU 方向性、`-abs(x)` 只會降低值），改用多輸入的梯度才對。沒有找到分析本身的錯誤。
+   不在範圍：`hops` / `length_step` 指定的重模型（resnet、dbmif 等）；lookahead 的經驗驗證（`lookahead == b` 已由 RF 測試固定）。
 7. 錯誤路徑性質：無法精確串流的模型必須報 `UnsupportedOpError` / `AxisTrackingError`，不能靜默給錯誤結果
    （fuzz 混入刻意不支援的 op）。
 

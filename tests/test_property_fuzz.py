@@ -19,7 +19,7 @@ from hypothesis import HealthCheck, assume, given, settings
 
 from helpers import prepare_stream, tolerances
 from streamization.runner import verify_equivalence
-from strategies import chunk_sizes, examples
+from strategies import assume_not_degenerate, chunk_sizes, examples
 from test_fuzz import Branch, Causal, Crop, GRUWrap
 
 
@@ -154,7 +154,8 @@ def models(draw):
     c, b, length = draw(st.integers(1, 4)), draw(st.integers(1, 3)), draw(st.integers(30, 150))
     layers = draw(layer_specs(base))
     two_out = draw(st.booleans()) and len(layers) >= 2
-    torch.manual_seed(draw(st.integers(0, 2 ** 16)))
+    seed = draw(st.integers(0, 2 ** 16))
+    torch.manual_seed(seed)
     mods = [_build_layer(sp, c, base) for sp in layers]
     if two_out:
         cut = draw(st.integers(1, len(mods) - 1))
@@ -167,7 +168,7 @@ def models(draw):
         body, x, time_dim = TimeMiddle(body, two_out), torch.randn(b, length, c), 1
     else:
         x, time_dim = torch.randn(b, c, length), -1
-    return body.eval(), x, time_dim, 0, f"{family} c={c} b={b} L={length} two_out={two_out} layers={layers}"
+    return body.eval(), x, time_dim, 0, f"{family} seed={seed} c={c} b={b} L={length} two_out={two_out} layers={layers}"
 
 
 @settings(max_examples=examples(60), deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large])
@@ -182,6 +183,7 @@ def test_generated_model_streams_exactly(case, data):
     outs = y if isinstance(y, tuple) else (y,)
     td = time_dim % x.dim()
     assume(all(o.shape[td] >= 2 for o in outs))
+    assume_not_degenerate(outs)
     gm, res, xd = prepare_stream(model, x, time_dim, batch_dim)
     rtol, atol = tolerances(xd)
     L = xd.shape[td]
