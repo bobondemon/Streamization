@@ -18,7 +18,7 @@ uv project, Python 3.10, use `.venv/bin/python` (extras already installed).
 
 Any downloaded dataset or audio goes in `examples/data/` (gitignored, like `examples/output/`), never elsewhere in the repo.
 
-Setup, extras and dependency changes: README and `pyproject.toml`. Optional-dependency / network tests skip themselves. Markers: `slow` (module `pytestmark`, or the heavy-zoo list `_SLOW_ZOO` in `tests/conftest.py`: re-measure with `--durations` when a new model is slow) and `network` (downloads weights / code; CI never runs these). CI: `.github/workflows/ci.yml`, fast job on PRs / pushes to `master`, `-m "not network"` on `workflow_dispatch` and weekly. Don't run `examples/gtcrn_*.py` unprompted (about 1 hour, large downloads).
+Setup, extras and dependency changes: README and `pyproject.toml`. Optional-dependency / network tests skip themselves. Property tests (`tests/test_property_*.py`, Hypothesis, strategies in `tests/strategies.py`): `STREAMIZATION_EXAMPLES=1500` makes them a long search; a failure prints the shrunk case. Markers: `slow` (module `pytestmark`, or the heavy-zoo list `_SLOW_ZOO` in `tests/conftest.py`: re-measure with `--durations` when a new model is slow) and `network` (downloads weights / code; CI never runs these). CI: `.github/workflows/ci.yml`, fast job on PRs / pushes to `master`, `-m "not network"` on `workflow_dispatch` and weekly. Don't run `examples/gtcrn_*.py` unprompted (about 1 hour, large downloads).
 
 ## Architecture
 

@@ -287,7 +287,11 @@ offline model; see `examples/crnn.py` for an end-to-end walk-through.
 Test markers (registered in `pyproject.toml`): `slow` covers `tests/test_lowering.py`, the pre-trained tests and the
 tests of the heaviest zoo models (the list is in `tests/conftest.py`, measured with `--durations`); `network` marks
 the tests that download pre-trained weights or upstream code (always also `slow`). A plain `pytest` still runs
-everything. CI (`.github/workflows/ci.yml`) runs `-m "not slow"` with the `dev` and `pt2e` extras on every pull
+everything. `tests/test_property_chunking.py` and `tests/test_property_fuzz.py` are Hypothesis property tests: the
+first streams every zoo model under generated chunkings (empty chunks, one frame either side of the minimal hop, a
+single chunk for the whole input), the second generates the model, its shapes and the chunking. On a failure
+Hypothesis shrinks to the smallest case; `STREAMIZATION_EXAMPLES=1500 pytest tests/test_property_fuzz.py` runs the
+same tests as a long search. CI (`.github/workflows/ci.yml`) runs `-m "not slow"` with the `dev` and `pt2e` extras on every pull
 request and push to `master`, and `-m "not network"` with `executorch` added when started by hand
 (`workflow_dispatch`) and once a week.
 
