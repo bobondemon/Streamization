@@ -239,7 +239,9 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 
 **P0：最便宜、CP 值最高（放在同一個 PR）**
 
-1. 加最小 CI workflow：跑快速子集，慢的測試（pretrained、lowering）另外標記。
+1. ✅ 加最小 CI workflow：跑快速子集，慢的測試（pretrained、lowering）另外標記。（2026-11-20 完成）`.github/workflows/ci.yml`：
+   PR 與 push 到 master 跑 `-m "not slow"`（本機約 1 分鐘）；手動與每週跑 `-m "not network"`。
+   `slow` / `network` marker 登記在 `pyproject.toml`，名單依 `--durations` 實測（`tests/conftest.py` 的 `_SLOW_ZOO`）。
 2. 以 Hypothesis 讓 chunk 序列成為生成輸入，取代每模型 1 到 2 組固定 seed 的隨機切法。要涵蓋：空 chunk、長度 1、`min_hop` 加減 1、
    單一超長 chunk、切在 flush 邊界；Hypothesis 的 shrinking 直接給最小反例。
 3. 擴大 fuzz：目前只有 Conv1d、batch=1、channel=3、長度固定 120。要加入 batch>1、不同輸入長度（尤其不整除 stride 的尾端）、

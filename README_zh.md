@@ -191,7 +191,9 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 `model_zoo/` 有 131 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
 
 ```bash
-.venv/bin/python -m pytest -p no:logging -p no:warnings
+.venv/bin/python -m pytest -p no:logging -p no:warnings                  # 全套測試（數分鐘）
+.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"    # 快速子集（約一分鐘），CI 在每個 PR 上跑的就是這個
+.venv/bin/python -m pytest -p no:logging -p no:warnings -m slow          # 只跑慢的測試
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # 需要安裝章節的選用套件，以及下載權重 / 音檔的網路
 .venv/bin/python examples/gtcrn_dns3.py     # 需要下載 GTCRN 程式碼 / checkpoint 與音檔的網路
@@ -199,6 +201,8 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 .venv/bin/python examples/gtcrn_xnnpack.py  # 同樣的 int8 模型在 XNNPACK 上，串流與 offline 逐 bit 比較（約 55 分鐘）
 .venv/bin/python examples/rf_backbones.py
 ```
+
+測試 marker（登記在 `pyproject.toml`）：`slow` 涵蓋 `tests/test_lowering.py`、pre-trained 測試，以及最重的幾個 zoo 模型的測試（名單在 `tests/conftest.py`，依 `--durations` 實測決定）；`network` 標記會下載 pre-trained 權重或上游程式碼的測試（一定同時是 `slow`）。直接跑 `pytest` 仍然會跑全部。CI（`.github/workflows/ci.yml`）在每個 pull request 與推到 `master` 時，用 `dev` 與 `pt2e` extra 跑 `-m "not slow"`；手動觸發（`workflow_dispatch`）與每週一次時，再加上 `executorch` 跑 `-m "not network"`。
 
 ## 對照 `google-research/receptive_field` 驗證
 
