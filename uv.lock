@@ -2367,6 +2367,7 @@ audio = [
     { name = "soundfile" },
 ]
 dev = [
+    { name = "hypothesis" },
     { name = "pytest" },
 ]
 executorch = [
@@ -2386,6 +2387,7 @@ pt2e = [
 requires-dist = [
     { name = "einops", marker = "extra == 'gtcrn'" },
     { name = "executorch", marker = "extra == 'executorch'" },
+    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "numpy" },
     { name = "pesq", marker = "extra == 'gtcrn'" },
     { name = "pyarrow", marker = "extra == 'gtcrn'" },

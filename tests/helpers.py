@@ -25,3 +25,24 @@ def trace_with_leaves(model, *leaf_types):
             return isinstance(m, leaf_types) or super().is_leaf_module(m, qualname)
 
     return fx.GraphModule(model, T().trace(model))
+
+
+def prepare_stream(model, x, time_dim=-1, batch_dim=0, length_step=None, dtype=torch.float64):
+    """(gm, StreamizeResult, x): `model` traced, cast to `dtype` (None keeps its own) and streamized once.
+
+    The property tests stream the same model under many generated chunkings, so the setup is done once
+    here and only `verify_equivalence` is repeated. See `assert_streams_equal` for why float64.
+    """
+    import copy
+
+    from streamization import streamize
+    gm = fx.symbolic_trace(model.eval())
+    if dtype is not None:
+        gm = copy.deepcopy(gm).to(dtype)
+        x = x.to(dtype) if x.is_floating_point() else x
+    return gm, streamize(gm, x, time_dim, batch_dim=batch_dim, length_step=length_step), x
+
+
+def tolerances(x):
+    """The (rtol, atol) `assert_streams_equal` uses for an input of this dtype."""
+    return (1e-9, 1e-10) if x.dtype == torch.float64 else (1e-5, 1e-6)

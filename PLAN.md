@@ -242,10 +242,18 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 1. ✅ 加最小 CI workflow：跑快速子集，慢的測試（pretrained、lowering）另外標記。（2026-11-20 完成）`.github/workflows/ci.yml`：
    PR 與 push 到 master 跑 `-m "not slow"`（本機約 1 分鐘）；手動與每週跑 `-m "not network"`。
    `slow` / `network` marker 登記在 `pyproject.toml`，名單依 `--durations` 實測（`tests/conftest.py` 的 `_SLOW_ZOO`）。
-2. 以 Hypothesis 讓 chunk 序列成為生成輸入，取代每模型 1 到 2 組固定 seed 的隨機切法。要涵蓋：空 chunk、長度 1、`min_hop` 加減 1、
-   單一超長 chunk、切在 flush 邊界；Hypothesis 的 shrinking 直接給最小反例。
-3. 擴大 fuzz：目前只有 Conv1d、batch=1、channel=3、長度固定 120。要加入 batch>1、不同輸入長度（尤其不整除 stride 的尾端）、
-   `time_dim` 不在最後一維（2D 時頻圖）、多輸入 / 多輸出、更多 op。
+2. ✅ 以 Hypothesis 讓 chunk 序列成為生成輸入，取代每模型 1 到 2 組固定 seed 的隨機切法。（2026-11-20 完成）
+   `tests/strategies.py` 的 `chunk_sizes(length, hop)`：大小集中在空、1、`hop` 加減 1、`2·hop`、整段，其餘均勻；任何位置（含最後一個 frame 之後）
+   都可出現空 chunk。`tests/test_property_chunking.py` 對每個非報錯、非 pretrained、未指定 `hops` 的 zoo entry 各生成 12 組 chunking
+   （重模型依 `_SLOW_ZOO` 標 `slow`）。
+3. ✅ 擴大 fuzz。（2026-11-20 完成）`tests/test_property_fuzz.py`：模型、shape 與 chunking 全部由 Hypothesis 生成，失敗時 shrink 成最小模型。
+   涵蓋 batch 1..3、channel 1..4、長度 30..150、三種 layout（`(B,C,T)`、`(B,T,C)` 時間在中間、`(B,C,T,F)` 的 2D conv / pool，time_dim=2）、
+   一或兩個輸出（第二個從網路中段取出，rate 不同）、conv / pool / residual / causal / crop / activation / convT / upsample / GRU。
+   **未涵蓋：多輸入**——`streamize` 本來就只支援單一帶時間軸的輸入（見「已知限制」）。
+   深跑：`STREAMIZATION_EXAMPLES=1500 pytest tests/test_property_fuzz.py`（本機約 1 分鐘）。首次 1500 例沒有發現新問題；
+   fast 子集耗時約 58 → 67 秒。
+   **注意**：人為把 builder 的消耗 frame 數改錯時，新舊測試（`test_fuzz`、`test_model_zoo`）都會失敗，所以這個破壞量不出新測試的增量價值，
+   那要等第 8 項 mutation testing。
 
 **P1：驗證別的層次**
 
