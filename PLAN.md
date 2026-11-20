@@ -217,3 +217,59 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
 - warm-up 期間 shape 會變；steady state 在 H 倍數 hop 下 shape 固定（可考慮 `torch.compile` 靜態版本）。
 - 「bit-exact」實際為 allclose（不同 chunk 長度可能走不同 kernel）。
 - 分數 rate 路徑的 RF 區間為 superset；若需精確依賴集合需改為逐 frame 追蹤。
+
+## [新增] 後續計畫：驗證強化，再支援 attention（2026-11-20 規劃，尚未實作）
+
+目標有兩個，順序固定：**(A)** 確認程式碼架構清晰、沒有錯誤，並建立可靠的驗證機制；**(B)** 驗證做完後，支援 attention block 與更多 op。
+先做 A 的原因：attention 會讓 state 不再是定長（KV cache）、也牽涉 causal mask 與 lookahead 語意，
+新 op 進來之前，要先有能自動探索「任意 chunking」的測試框架，新 op 才會自動被 fuzz 到。
+
+要證明的契約：任意 chunking 之下，`concat(stream outputs) + flush` 等於 offline 輸出。
+
+### 現有防線（盤點）
+
+- 等價性 oracle：`assert_streams_equal`（float64、固定 hop 組合加少量隨機 chunking，並要求輸出不小到與全 0 無法區分）。
+- Zoo 回歸：`test_model_zoo.py` / `test_export.py` / `test_pt2e.py` 自動掃描 `model_zoo`（數量見 `len(ZOO)`）。
+- `test_fuzz.py`：固定 seed 的隨機 Sequential 鏈（只有一個 test function）。
+- RF 外部參照：對照 Google receptive_field 表；autograd 實證只對 `resnet_v1_50`。
+- steady graph（`test_steady.py`、`test_lowering.py`）與 registry golden fingerprint。
+- **沒有 CI**（無 `.github/`），全套測試要跑數分鐘，容易被跳過。
+
+### 缺口與優先順序
+
+**P0：最便宜、CP 值最高（放在同一個 PR）**
+
+1. 加最小 CI workflow：跑快速子集，慢的測試（pretrained、lowering）另外標記。
+2. 以 Hypothesis 讓 chunk 序列成為生成輸入，取代每模型 1 到 2 組固定 seed 的隨機切法。要涵蓋：空 chunk、長度 1、`min_hop` 加減 1、
+   單一超長 chunk、切在 flush 邊界；Hypothesis 的 shrinking 直接給最小反例。
+3. 擴大 fuzz：目前只有 Conv1d、batch=1、channel=3、長度固定 120。要加入 batch>1、不同輸入長度（尤其不整除 stride 的尾端）、
+   `time_dim` 不在最後一維（2D 時頻圖）、多輸入 / 多輸出、更多 op。
+
+**P1：驗證別的層次**
+
+4. Differential oracle：同一個 test 比對 offline、`forward_gm`、`SteadyRunner` 三者（steady 與 forward_gm 應 bit-exact）。
+5. Metamorphic 性質：輸入前面補 k 個 hop 的零 → 輸出位移固定幀數；`reset` 後重跑結果相同（抓殘留 state）；
+   整段跑等於分段跑再串接。
+6. 分析層獨立驗證：把「autograd 量出的依賴區間等於 `[a, b]`」從單一 resnet 擴到所有 zoo 與 fuzz 模型；
+   lookahead、state 大小也做經驗驗證。這驗證的是分析本身，不依賴串流 runtime。
+7. 錯誤路徑性質：無法精確串流的模型必須報 `UnsupportedOpError` / `AxisTrackingError`，不能靜默給錯誤結果
+   （fuzz 混入刻意不支援的 op）。
+
+**P2：加 attention 之前要完成**
+
+8. Mutation testing（mutmut 或 cosmic-ray），先只跑 `analysis.py`、`builder.py` 核心邏輯：檢驗 off-by-one 被改掉時測試會不會失敗，
+   用來量化 P0、P1 補的測試是否真的堵住洞。
+9. Coverage（`pytest-cov`）：找出 `registry/handlers/`、`recipes/` 中完全沒被執行的分支，尤其 PT2E / quant。
+10. Attention 前置：確認 property-based 框架能自動涵蓋新 op，再開始設計 attention 的 Kind、state 語意（KV cache 長度）與 mask。
+
+**暫不做**
+
+- TLA+：目前沒有並發或協定要驗證，FIFO 與對齊是確定性資料流，property-based 加 oracle 已涵蓋。
+  若之後做多執行緒或 on-device ring buffer 排程再評估。
+- 全面型別 / 形式驗證：成本高，現階段不划算。
+
+### 注意
+
+以上優先順序是閱讀測試入口、`conftest.py`、`test_fuzz.py` 與 `runner.verify_equivalence` 後的判斷；
+尚未實際跑過 coverage 與 mutation，「哪些分支沒被測到」是推測，第 8、9 項做完才有數據。
+建議執行順序：1 到 3 → 4 到 6 → 7 → 8、9 → 10（attention）。
