@@ -3,8 +3,8 @@
 * One runner, two chunkings (and an abandoned stream in between): the second run is still the offline
   output. A state that `flush` / `reset` forgets to clear survives into the next run and shows up here.
 * Shift equivariance: prepend P = m * (min_hop) zeros; every output frame whose receptive field lies
-  inside the original signal reappears, `P / S` frames later, unchanged (models with a head crop are
-  skipped: padding applied after a crop breaks the premise). It says the stream does not
+  inside the original signal reappears, `P / S` frames later, unchanged (models with a head crop or a
+  transposed conv are skipped: padding applied after frames were dropped breaks the premise). It says the stream does not
   depend on how long it has been running, and (for the same reason) that the analysis's left offset `a`
   does not claim less reach than the model has.
 """
@@ -68,9 +68,11 @@ def test_prepending_zeros_shifts_the_output(case, m, data):
     gm, res, xd = prepare_stream(model, x, time_dim, batch_dim)
     infos = res.analysis.analysis.output_infos
     assume(infos and all(o.S.denominator == 1 and o.a > -float("inf") for o in infos))
-    # a crop followed by a padded conv puts a zero where the prepended signal has data (the conv pads at the
-    # position the crop just emptied), so the frames the analysis calls "inside the signal" differ
-    assume(not any(i.spec is not None and i.spec.kind is Kind.CROP_HEAD for i in res.analysis.analysis.infos.values()))
+    # an op that drops leading frames (a head crop, or the `padding` of a transposed conv) followed by a padded conv
+    # puts a zero where the prepended signal has data -- the conv pads at the position the drop just emptied --
+    # so the frames the analysis calls "inside the signal" differ although its interval is a valid superset
+    assume(not any(i.spec is not None and i.spec.kind in (Kind.CROP_HEAD, Kind.CONVT)
+                   for i in res.analysis.analysis.infos.values()))
     rtol, atol = tolerances(xd)
     t, H = res.time_dim, res.min_hop
     pad = m * H

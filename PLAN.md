@@ -263,7 +263,7 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    1D 模型與整個 zoo 仍逐 bit 相同；測試對 2D 模型改用 1e-12 容差，CLAUDE.md 的 bit-exact 規則已註明這個例外。
 5. ✅ Metamorphic 性質（2026-11-20 完成）：`tests/test_metamorphic.py`：(a) 同一個 runner 跑兩種 chunking、中間還丟棄一個沒 flush 的 stream，
    第二次仍等於 offline（抓 `reset` / `flush` 沒清乾淨的 state）；(b) 輸入前面補 `m·min_hop` 個零，RF 完全在訊號內的輸出 frame 在 `P/S` 個 frame
-   之後原樣出現（只對整數 S、有限 `a` 的模型；含 head crop 的模型排除，因為 crop 之後再 pad 會在被清空的位置補零，破壞前提）。
+   之後原樣出現（只對整數 S、有限 `a` 的模型；含 head crop 或 ConvTranspose 的模型排除：crop 或轉置卷積的 `padding` 丟掉開頭 frame，之後再 pad 會在被清空的位置補零，破壞前提）。
    原計畫的「整段跑等於分段跑再串接」就是 chunking 本身，已被 P0 的 chunking property 涵蓋，不另做。
 6. ✅ 分析層獨立驗證（2026-11-20 完成）：`tests/test_analysis_empirical.py`，不經過串流 runtime：
    (a) RF：對輸出 frame j 的隨機投影做 autograd，在許多組輸入（尺度 0.1 到 100 輪流）上取有梯度的輸入時間步聯集。實測集合必須落在宣稱的
@@ -295,6 +295,18 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    - **5 個等價，不處理**：`emit_scan` 多補一個之後會被 narrow 掉的 frame（2 個）、多傳 `dtype=None`（1 個）；`sync_details` 兩個 guard
      （`spec is None`、`sync_surplus` 為空）在 90 個 zoo 模型的 693 個 SYNC 節點上一次都沒觸發，是防禦性程式碼。前三個我用 `mutmut apply`
      把 mutant 套到原始碼、跑它們的 72 個測試確認（mutmut 自己跑這三個時 worker 會 segfault，是 fork 後 torch / OpenMP 的問題，與 mutant 無關）。
+   **延伸到 `registry/handlers/`（2026-11-20）**：mutmut 的 fork 模式不會變異 import 時就執行的 closure（工廠函式、`install()`），
+   那些 mutant 會假性存活，forkserver 又會因 torch / executorch 而 abort，所以改用自製 harness：每個 mutant 用 `mutmut apply` 套到
+   私有 repo 副本、各跑一次全新的 pytest（可續跑、七個 worker）。1040 個判斷邏輯 mutant：661 被殺、379 存活；724 個 `install` mutant：
+   345 個因 import 崩潰視為被殺、331 被殺、48 存活。**最重要的發現**：`matmul`、`softmax`、`GLU` 在 zoo 與 tests 裡只有被拒絕的反例，
+   沒有任何「接受並串流得精確」的測試（matmul 是 attention 的前置）。補了 `tests/test_call_forms.py`（算子在各種寫法下串流：模組 /
+   `F.` / `torch.` / 方法、位置 / 關鍵字參數、負 dim；slice 的 fx 與 export 兩條路徑；pool、conv padding 的各種寫法與函式形式 conv）、
+   `tests/test_quant_handlers.py`（torchao affine、per-token、dynamic per-tensor、observer、FakeQuantize）與 `tests/test_rnn.py`
+   的各 RNN 種類（LSTM / GRU / RNN tanh / relu）折進 batch 與常數 h0。剩下的存活者大多是等價（`F.conv1d is torch.conv1d`，註冊了兩次）、
+   錯誤訊息被換成 `None`，或被長度探針擋在前面的防禦分支（沿時間軸收縮的 matmul、沿時間軸的 LayerNorm / per-channel observer，
+   整合測試碰不到）。**測試過程發現的限制**：(1) fx 路徑下折進 batch 的 `nn.LSTM`，若使用它的 `h` / `c`，巢狀 tuple 的 `getitem`
+   會丟掉 `folded` 標記，被點名拒絕（不會算錯；ATen 形式正常）；(2) torchao 的 `quantize_affine` 本身對 flush 餵的零長度 chunk 會崩潰；
+   (3) torchao 的算子只有在 registry 首次安裝前 torchao 已被 import 才會註冊，因此 `test_quant_handlers.py` 用 `scoped()` 重新安裝 quant 家族。
    **這個分數的意義與限制**：它說明 P0、P1 加上原有測試，對這兩個檔案的運算子 / 常數 / 比較 / 布林變異幾乎都能偵測。沒涵蓋：
    `axis.py`、`steady.py`、`runner.py`、`rewrite.py`、`export.py`、`rnn_ops.py` 與整個 `registry/`（handlers 的判斷邏輯最多，下一步最值得跑）；
    只被 `slow` 測試覆蓋的 mutant 在快速子集下會顯示成存活（這次的 `emit_framewise_rnn` 就是）；mutmut 只做語法層的變異，

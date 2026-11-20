@@ -32,9 +32,21 @@ markers = [
 ]
 
 [tool.mutmut]
-# `mutmut run` mutates these two files only; the tests are the fast subset (a mutant covered only by a slow test is not killed)
-source_paths = ["streamization/analysis.py", "streamization/builder.py"]
+# `mutmut run` mutates these files against the fast subset (a mutant covered only by a slow test is not killed).
+# names.py is name tables (data), and recipes/ is not in scope yet.
+source_paths = ["streamization/analysis.py", "streamization/builder.py",
+                "streamization/registry/handlers/aten.py", "streamization/registry/handlers/context.py",
+                "streamization/registry/handlers/helpers.py", "streamization/registry/handlers/pointwise.py",
+                "streamization/registry/handlers/quant.py", "streamization/registry/handlers/recurrent.py",
+                "streamization/registry/handlers/resample.py", "streamization/registry/handlers/shape.py",
+                "streamization/registry/handlers/window.py"]
 # the tests import the whole package and model_zoo, and read tests/registry_golden.json; mutmut runs them from a copy of the tree
 also_copy = ["streamization/", "model_zoo/", "tests/", "pyproject.toml"]
 pytest_add_cli_args_test_selection = ["tests/"]
-pytest_add_cli_args = ["-p", "no:logging", "-p", "no:warnings", "-m", "not slow"]
+# test_registry_tables.py identifies handlers by name and fingerprint (qualname, body), and mutmut wraps each function in a
+# trampoline renamed `x..mutmutorig`: those tests would fail on the unmutated tree, or "kill" every handler mutant for a
+# reason that has nothing to do with the mutation. What they pin (which handler a target resolves to) is not logic.
+pytest_add_cli_args = ["-p", "no:logging", "-p", "no:warnings", "-m", "not slow",
+                       "--ignore", "tests/test_registry_tables.py",
+                       # slow anyway, and importing executorch's C++ extension aborts a forked worker
+                       "--ignore", "tests/test_lowering.py"]
