@@ -35,6 +35,26 @@ def _reject(model, x, match):
     assert e.value.node
 
 
+@pytest.fixture(autouse=True)
+def _torchao_ops_registered():
+    """The torchao ops register only if torchao was imported before the registry was first installed (importing it
+    costs most of a second, so streamization does not). Whatever ran earlier in the session decides that, so register
+    them here, inside `scoped()` so that nothing leaks."""
+    from streamization.registry import REGISTRY, scoped
+    from streamization.registry.handlers import quant
+    from streamization.registry.handlers.aten import overloads
+    import torchao.quantization.quant_primitives  # noqa: F401 -- defines the torchao::*_affine ops
+    with scoped():
+        for names, block_pos in ((["quantize_affine", "dequantize_affine"], 1), (["choose_qparams_affine"], 2)):
+            for name in names:
+                ops = overloads(name, torch.ops.torchao)
+                assert ops, f"torch.ops.torchao.{name} has no overloads"
+                for op in ops:
+                    REGISTRY.function(op, quant._affine(block_pos))
+                    assert REGISTRY.lookup_function(op) is not None, f"{op} did not register"
+        yield
+
+
 class _Pre(nn.Module):
     def __init__(self, f):
         super().__init__()
