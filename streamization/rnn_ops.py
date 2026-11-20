@@ -58,9 +58,25 @@ def _recompute_backward(aten_op, lstm: bool):
     return backward, setup_context
 
 
+def _check_hx_batch(input: Tensor, hs: list, batch_first: bool) -> None:
+    """Raise where ATen raises on macOS but aborts the whole process on Linux (oneDNN).
+
+    A graph exported at batch 1 bakes the initial state's batch in; `streamize` then probes with batch + 1
+    to find the batch axis and relies on getting a RuntimeError back to disable it, so the mismatch must
+    be an error here, not a crash inside the kernel.
+    """
+    if input.dim() != 3:                # unbatched (T, C): hx is (layers, H), nothing to compare
+        return
+    batch = input.shape[0 if batch_first else 1]
+    for h in hs:
+        if h.dim() == 3 and h.shape[1] != batch:
+            raise RuntimeError(f"RNN initial state has batch {h.shape[1]} but the input has batch {batch}")
+
+
 @torch.library.custom_op("streamization::gru", mutates_args=())
 def gru(input: Tensor, hx: Tensor, params: List[Tensor], has_biases: bool, num_layers: int, dropout: float,
         train: bool, bidirectional: bool, batch_first: bool) -> Tuple[Tensor, Tensor]:
+    _check_hx_batch(input, [hx], batch_first)
     out, h = aten.gru.input(input, hx, params, has_biases, num_layers, dropout, train, bidirectional, batch_first)
     return out, h
 
@@ -68,6 +84,7 @@ def gru(input: Tensor, hx: Tensor, params: List[Tensor], has_biases: bool, num_l
 @torch.library.custom_op("streamization::lstm", mutates_args=())
 def lstm(input: Tensor, hx: List[Tensor], params: List[Tensor], has_biases: bool, num_layers: int, dropout: float,
          train: bool, bidirectional: bool, batch_first: bool) -> Tuple[Tensor, Tensor, Tensor]:
+    _check_hx_batch(input, hx, batch_first)
     out, h, c = aten.lstm.input(input, hx, params, has_biases, num_layers, dropout, train, bidirectional, batch_first)
     return out, h, c
 
@@ -75,6 +92,7 @@ def lstm(input: Tensor, hx: List[Tensor], params: List[Tensor], has_biases: bool
 @torch.library.custom_op("streamization::rnn_tanh", mutates_args=())
 def rnn_tanh(input: Tensor, hx: Tensor, params: List[Tensor], has_biases: bool, num_layers: int, dropout: float,
              train: bool, bidirectional: bool, batch_first: bool) -> Tuple[Tensor, Tensor]:
+    _check_hx_batch(input, [hx], batch_first)
     out, h = aten.rnn_tanh.input(input, hx, params, has_biases, num_layers, dropout, train, bidirectional, batch_first)
     return out, h
 
@@ -82,6 +100,7 @@ def rnn_tanh(input: Tensor, hx: Tensor, params: List[Tensor], has_biases: bool, 
 @torch.library.custom_op("streamization::rnn_relu", mutates_args=())
 def rnn_relu(input: Tensor, hx: Tensor, params: List[Tensor], has_biases: bool, num_layers: int, dropout: float,
              train: bool, bidirectional: bool, batch_first: bool) -> Tuple[Tensor, Tensor]:
+    _check_hx_batch(input, [hx], batch_first)
     out, h = aten.rnn_relu.input(input, hx, params, has_biases, num_layers, dropout, train, bidirectional, batch_first)
     return out, h
 

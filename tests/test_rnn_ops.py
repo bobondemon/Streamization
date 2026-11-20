@@ -64,3 +64,15 @@ def test_gradients_match_the_module(case):
     assert grads[0].keys() == grads[1].keys()
     for k in grads[0]:
         assert torch.allclose(grads[0][k], grads[1][k], atol=1e-5), (k, (grads[0][k] - grads[1][k]).abs().max())
+
+
+@pytest.mark.parametrize("cls", [nn.GRU, nn.LSTM, nn.RNN], ids=lambda c: c.__name__)
+def test_initial_state_with_the_wrong_batch_is_an_error_not_a_crash(cls):
+    """The batch probe of `streamize` feeds batch + 1 to a graph whose h0 was baked at batch 1; on Linux the ATen
+    kernel aborts the process on that mismatch, so the opaque op must raise first."""
+    rnn = cls(3, 4, batch_first=True).eval()
+    x, h = torch.randn(2, 20, 3), torch.zeros(1, 1, 4)           # input batch 2, state batch 1
+    op = {nn.GRU: torch.ops.streamization.gru, nn.LSTM: torch.ops.streamization.lstm, nn.RNN: torch.ops.streamization.rnn_tanh}[cls]
+    hx = [h, h] if cls is nn.LSTM else h
+    with pytest.raises(RuntimeError, match="batch"):
+        op(x, hx, list(rnn._flat_weights), True, 1, 0.0, False, False, True)

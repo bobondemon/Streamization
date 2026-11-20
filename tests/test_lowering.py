@@ -11,6 +11,8 @@ import math
 import pytest
 import torch
 
+pytestmark = pytest.mark.slow   # ~150 s, the largest share of the full suite
+
 pytest.importorskip("torchao")
 pytest.importorskip("executorch")
 

@@ -273,7 +273,9 @@ hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclo
 offline model; see `examples/crnn.py` for an end-to-end walk-through.
 
 ```bash
-.venv/bin/python -m pytest -p no:logging -p no:warnings
+.venv/bin/python -m pytest -p no:logging -p no:warnings                  # full suite (several minutes)
+.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"    # fast subset (about a minute), what CI runs on every PR
+.venv/bin/python -m pytest -p no:logging -p no:warnings -m slow          # only the slow tests
 .venv/bin/python examples/crnn.py
 .venv/bin/python examples/demucs_dns48.py   # needs the optional packages from Setup and network for the weights / clip
 .venv/bin/python examples/gtcrn_dns3.py     # network for the GTCRN code / checkpoint and the clip
@@ -281,6 +283,13 @@ offline model; see `examples/crnn.py` for an end-to-end walk-through.
 .venv/bin/python examples/gtcrn_xnnpack.py  # the same int8 models on XNNPACK, stream vs offline bit for bit (~55 min)
 .venv/bin/python examples/rf_backbones.py
 ```
+
+Test markers (registered in `pyproject.toml`): `slow` covers `tests/test_lowering.py`, the pre-trained tests and the
+tests of the heaviest zoo models (the list is in `tests/conftest.py`, measured with `--durations`); `network` marks
+the tests that download pre-trained weights or upstream code (always also `slow`). A plain `pytest` still runs
+everything. CI (`.github/workflows/ci.yml`) runs `-m "not slow"` with the `dev` and `pt2e` extras on every pull
+request and push to `master`, and `-m "not network"` with `executorch` added when started by hand
+(`workflow_dispatch`) and once a week.
 
 ## Validation against `google-research/receptive_field`
 

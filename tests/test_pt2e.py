@@ -204,6 +204,7 @@ class _ConvBnNet(torch.nn.Module):
         return self.c3(y)
 
 
+@pytest.mark.slow   # ~15 s of QAT training
 def test_qat_graph_streams_after_training():
     """QAT: fake-quant graph (observers frozen), its convert_pt2e graph, and the reference representation."""
     import copy

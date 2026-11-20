@@ -33,6 +33,7 @@ def _grid_1d():
             yield k, s, d, p, op, g
 
 
+@pytest.mark.slow   # ~3.5 s over the whole parameter grid
 def test_subpixel_equals_convtranspose1d_on_the_grid():
     torch.manual_seed(0)
     n = 0

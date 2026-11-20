@@ -25,3 +25,8 @@ testpaths = ["tests"]
 addopts = "-q"
 pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning"]
+# Plain `pytest` still runs everything; CI's fast job deselects with -m "not slow".
+markers = [
+    "slow: about a second or more per test, or needs executorch / pretrained weights (deselect with -m 'not slow')",
+    "network: downloads pretrained weights or upstream code on first use (always also slow)",
+]
