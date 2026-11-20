@@ -273,8 +273,16 @@ Conv-TasNet 式分離器、WaveNet gated、enhancement encoder-decoder、time-fi
    **過程中的教訓**：先用「對單一輸入加大擾動」量 RF，在 `dense_concat` 與 `maxpool_dilated_negative_input` 上量不到最外側的 tap
    （ReLU 方向性、`-abs(x)` 只會降低值），改用多輸入的梯度才對。沒有找到分析本身的錯誤。
    不在範圍：`hops` / `length_step` 指定的重模型（resnet、dbmif 等）；lookahead 的經驗驗證（`lookahead == b` 已由 RF 測試固定）。
-7. 錯誤路徑性質：無法精確串流的模型必須報 `UnsupportedOpError` / `AxisTrackingError`，不能靜默給錯誤結果
-   （fuzz 混入刻意不支援的 op）。
+7. ✅ 錯誤路徑性質（2026-11-20 完成）：`tests/test_error_paths.py`：生成的 `(B,C,T)` 鏈中，在隨機位置混入一個刻意不友善的 op（25 種：
+   沿時間的 mean / std / sum / softmax / layer_norm / adaptive pool / flip / roll / sort / cummax、reflect / replicate / circular pad、
+   動態切片與 `arange`、線性插值與非整數 upsample、`ceil_mode` pool、有 step 或前後都有界的時間切片、沿時間 cat、attention 與 causal attention，
+   另加 bidirectional GRU 與固定 `in_features` 的 Linear 作用在時間軸；`first_difference` 與 `cumsum` 是工具可能支援的，用來涵蓋「被接受」那一側）。
+   `streamize` 只有兩種可接受的結果：丟出**指名節點**的 `StreamizationError`，或回傳一個在生成的 chunking 下與 offline 相等的 stream；
+   其他型別的例外、或被接受卻串流錯誤，都算失敗。**結果**：1500 例與另外 3 個 seed 各 800 例，沒有找到違反；25 種 op 全部被抽到
+   （`first_difference`、`cumsum` 被接受且正確，其餘一律 `UnsupportedOpError`，訊息都指名節點）。
+   另有一個 meta 測試：在 `scoped()` 內把 `torch.flip` 註冊成 pointwise，斷言這個性質確實會失敗（`stream is wrong`），證明它抓得到「被錯誤放行」。
+   **注意**：這證明的是「目前已知的不友善 op 都被正確處理」；清單之外的 op 要靠新增到 `_HOSTILE`。attention 的支援（P2 第 10 項）上線時，
+   `attention` / `causal_attention` 兩項會從「被拒絕」變成「被接受」，屆時這個測試會自動改成驗證它們的串流是否正確，不需要改測試。
 
 **P2：加 attention 之前要完成**
 
