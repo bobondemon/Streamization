@@ -354,6 +354,12 @@ state 是最近 `past + future` 幀的 key / value（由 WINDOW 的 FIFO 提供�
 differential、metamorphic、export、steady 撿起；`tests/test_window_attention.py`（對照帶遮罩的離線 attention、各種窗口形狀、Hypothesis 任意切法、state 有界、
 export 路徑、padding 不被注意）；生成模型加了 `attn` layer spec；`_HOSTILE` 新增 `window_attention`（被接受且必須精確）。長搜尋（`STREAMIZATION_EXAMPLES=600`）無失敗。
 **仍然拒絕**：`past=None`（建構時就 `ValueError`）、融合的 `scaled_dot_product_attention` / `nn.MultiheadAttention`、手刻的 T×T attention、cross-attention、block-wise mask、絕對 / 旋轉位置。
+**視窗 attention 的 mutation testing**：`ops/attention.py` 共 175 個 mutant。mutmut 自己的 fork 模式回報全部被殺，但用自製 harness 重驗
+（每個 mutant 一個全新 pytest）有 20 個存活，兩者不一致。**原因**：預設參數被改掉（`future=0` → `1`、`bias=True` → `None`）時，mutmut 在 fork 模式下
+回報被殺，但實際的測試並不會失敗——「串流等於離線」比的是**同一個**被改過的模組，預設值、bias、window 參數傳錯位置對兩邊的影響一樣。
+補了「模組輸出等於獨立手寫的參考實作」、預設值為因果、各 projection 的 bias、任意 rank 的前導維度（`unfold(-2)` 對 4D 與 `unfold(2)` 等價，要用其他 rank
+才分得出來）、錯誤訊息的內容。補完後 174 個被殺，剩下 1 個等價（`float("-inf")` 與 `float("-INF")` 相同）。
+**教訓**：對只比較「串流 vs 離線」的測試，預設參數與傳參位置類的 mutant 要靠獨立的參考實作才抓得到；fork 模式的「被殺」對這類 mutant 不可信。
 **限制**：視窗展開（`unfold`）會讓每個 chunk 暫時多出 `window` 倍的 key / value 記憶體；`WindowAttention` 目前只有 batch-first 的 `(B, T, E)` 版本。
 
 **暫不做**
