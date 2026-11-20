@@ -6,6 +6,8 @@ from conftest import assert_streams_equal
 from model_zoo import ZooUnavailable
 from model_zoo.pretrained_demucs import DNS48_PERIOD, SincDownsample2, SincUpsample2, load_dns48, valid_length
 
+pytestmark = [pytest.mark.slow, pytest.mark.network]   # the dns48 weights (71 MB) are downloaded on first use
+
 denoiser = pytest.importorskip("denoiser")
 
 

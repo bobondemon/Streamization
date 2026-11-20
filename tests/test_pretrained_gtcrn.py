@@ -9,6 +9,8 @@ from model_zoo import ZooUnavailable
 from model_zoo.pretrained_gtcrn import SFE, import_upstream, load_gtcrn, load_state_dict, stft
 from streamization import streamize
 
+pytestmark = [pytest.mark.slow, pytest.mark.network]   # the GTCRN code and checkpoints are downloaded on first use
+
 
 def test_sfe_conv_matches_unfold():
     torch.manual_seed(0)

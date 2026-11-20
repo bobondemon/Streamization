@@ -74,3 +74,33 @@ def _registry_clean():
     before = _registry_digest()
     yield
     assert _registry_digest() == before, "test leaked a registry registration; undo it"
+
+
+# Zoo models whose tests take about a second or more each (measured with `pytest --durations`).
+# Every test parametrized over one of them is marked `slow` so the fast CI subset stays at a few
+# minutes; the full suite still runs them.
+_SLOW_ZOO = {"dbmif_stream", "dbmif_stream_ema", "dbmif_stream_cumulative",
+             "resnet_v1_50", "resnet_v1_101", "resnet_v1_152", "resnet_v1_200",
+             "mobilenet_v1", "mobilenet_v1_075", "tasnet_like_separator"}
+
+
+def pytest_collection_modifyitems(config, items):
+    """Mark zoo-parametrized tests: heavy models `slow`, pretrained ones (download on first use) `slow` + `network`."""
+    from model_zoo import ZooEntry, by_name
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        if callspec is None:
+            continue
+        for v in callspec.params.values():
+            if isinstance(v, str):      # some tests parametrize over zoo names rather than entries
+                try:
+                    v = by_name(v)
+                except KeyError:
+                    continue
+            if not isinstance(v, ZooEntry):
+                continue
+            if "pretrained" in v.tags:
+                item.add_marker(pytest.mark.slow)
+                item.add_marker(pytest.mark.network)
+            elif v.name in _SLOW_ZOO:
+                item.add_marker(pytest.mark.slow)
