@@ -370,15 +370,15 @@ fork 模式下被殺的判定不能當作證據，要用 harness 重驗。對這
 （`emit_copy` 的 reshape 參數形式、`_getitem` 的 `dyn_time`、`_fold_spec` 的條件、`emit_sync` 的 int8 state 解碼、`_time_src`、`window_spec` 的 `extra["k"]`、
 `emit_convt` 無 lookahead 時的 hold、`shape._size` 的 `dim` 關鍵字、`_getitem` 的 `shape_of`）。**後續全面重驗（2026-11-21，已做）**：`analysis.py`、`builder.py` 與 handlers 共 4964 個 mutant 全部用 harness 重驗（每個 mutant 一個全新 pytest，`--hypothesis-seed=0`，
 逾時 200 秒算被殺）。第一輪 3924 被殺、1040 存活；harness 的 `selected` 模式只跑覆蓋率快照指到的測試，而那份快照早於後來新增的測試檔，所以存活判定偏悲觀，
-後面改用 `full` 模式（跑整個快速子集）重跑，結果以 `full` 為準。**補測試後的數字（PR #16 到 #18）**：約 4480 個被殺（約 90%）、約 490 個存活。
+後面改用 `full` 模式（跑整個快速子集）重跑，結果以 `full` 為準。**補測試後的數字（PR #16 到 #20）**：約 4510 個被殺（約 91%）、約 450 個存活。
 新增測試檔：`test_getitem_gaps.py`、`test_copy_gaps.py`、`test_state_specs.py`（PR #16）、`test_shape_gaps.py`、`test_analysis_gaps.py`（PR #17）、
-`test_mutation_gaps_5.py`（PR #18）；其中找到一個真缺口（LSTM 最終狀態以 `(h, c)` 被消耗時被默默接受，現在會拒絕）。
-**存活者的性質**：約 390 個在 builder / helpers / recurrent / resample / window / quant / aten / pointwise（分類：logic 143、literal 124、message 100，PR #18 已殺 23 個 logic），
+`test_mutation_gaps_5.py`（PR #18）、`test_quant_sync_gaps.py`、`test_kwarg_forms.py`、`test_observer_inplace_gaps.py`（PR #20）；其中找到一個真缺口（LSTM 最終狀態以 `(h, c)` 被消耗時被默默接受，現在會拒絕）。
+**存活者的性質**：328 個在 builder / helpers / recurrent / resample / window / quant / aten / pointwise（分類：logic 131、literal 100、message 97；PR #18 與 #20 共殺約 60 個），
 另有約 120 個在 shape / analysis。查證後有一批是等價或走不到：`emit_convt` 的 hold 分支（`hold` 存在時 `keep>0` 必成立）、`emit_copy` 的 `bsz<=0 / <=1`
 （明確整數 batch 會讓 batch 軸追蹤停用，走不到 unfold 分支）、`_pad_module` 的 mode / value（Reflection / Replication pad 整個被禁用）、
 `interpolate_fn` 的 `antialias` / `align_corners`（recipe 直接 `copy_node`）、`const_spec(None)`（`ctx` 被忽略）、長度探測會先擋下的錯誤訊息
-（「has no time axis but varies along it」、Linear / LayerNorm 作用在時間軸）。**仍未處理**：`emit_sync` / `decoder_of` 的 int8 路徑、
-錯誤路徑的參數個數（少傳 `n.name`）、`max_(0, ...)` → `max_(1, ...)` 那組、`Builder.max_ / min_ / add` 的純 int 分支（可能是 dead code）。
+（「has no time axis but varies along it」、Linear / LayerNorm 作用在時間軸）。**PR #20 查證**：`emit_sync` / `decoder_of` 的 int8 路徑已補（含 `forward_gm` 寫回 state 的 dtype）；關鍵字 / 省略參數的呼叫形式大多走不到，因為 `torch.fx.symbolic_trace` 會把 `F.interpolate` 之類包裝函式的參數全部補成明確值，預設值與參數名從不被讀，實務上等價；per-channel observer 沿時間軸的拒絕也走不到（observer 狀態形狀由 T 決定，長度探測先失敗）。
+**仍未處理**：錯誤路徑的參數個數（少傳 `n.name`）、`max_(0, ...)` → `max_(1, ...)` 那組、`Builder.max_ / min_ / add` 的純 int 分支（可能是 dead code）。
 **已知未修**：以具名變數呼叫 in-place 方法再重複使用該變數，串流輸出會默默出錯（`emit_copy` 把 `x.add_()` 改成 out-of-place），還沒決定要偵測並拒絕。
 **這些數字仍是近似值**：分類與「被殺」的區分用的是 harness 的單次結果，沒有逐個人工複查；mutmut 本身的「被殺」判定不可信。
 **限制**：視窗展開（`unfold`）會讓每個 chunk 暫時多出 `window` 倍的 key / value 記憶體；`WindowAttention` 目前只有 batch-first 的 `(B, T, E)` 版本。
