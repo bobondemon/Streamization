@@ -29,7 +29,7 @@ from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
-from .pointwise import _batchnorm_fn, _dim_op, _cumsum, _layernorm_fn, _linear, _matmul, _per_sample_norm, _stack
+from .pointwise import _batchnorm_fn, _dim_op, _cumsum, _layernorm_fn, _linear, _matmul, _sdpa, _per_sample_norm, _stack
 from .resample import _convt_fn, upsample_spec
 from .shape import _flatten, _size, _view
 from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn, _unfold
@@ -87,7 +87,6 @@ _FORBIDDEN = {
     "einsum": "einsum is not supported in v1",
     "bmm": "bmm mixes batch/time; use matmul with time as a batch dim",
     "baddbmm": "bmm mixes batch/time; use matmul with time as a batch dim",
-    "scaled_dot_product_attention": "attention over the time axis is not streamable",
     "_native_multi_head_attention": "attention over the time axis is not streamable",
     "split": "split/chunk/unbind are not supported in v1", "split_with_sizes": "split/chunk/unbind are not supported in v1",
     "chunk": "split/chunk/unbind are not supported in v1", "unbind": "split/chunk/unbind are not supported in v1",
@@ -251,6 +250,7 @@ def install(reg) -> None:
 
     each(["linear"], _linear)
     each(["matmul", "mm"], _matmul)
+    each(["scaled_dot_product_attention"], _sdpa)
     each(["layer_norm"], _layernorm_fn)
     each(["cumsum"], _cumsum)
     each(["group_norm"], _per_sample_norm("GroupNorm", 2))

@@ -84,3 +84,37 @@ def bad_causal_sdpa():
             q = x.unsqueeze(1)
             return F.scaled_dot_product_attention(q, q, q, is_causal=True).squeeze(1)
     return M()
+
+
+@register("sdpa_over_frequency", randn(2, 4, 30, 6), time_dim=2, tags={"attention"})
+def sdpa_over_frequency():
+    """Fused SDPA across frequency bins within each frame (time is a batch dim), after a causal conv: no frame mixing."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(4, 8, (3, 1))
+            self.qkv = nn.Linear(8, 24)
+
+        def forward(self, x):                                      # (B, C, T, F)
+            y = self.conv(F.pad(x, (0, 0, 2, 0))).permute(0, 2, 3, 1)        # (B, T, F, 8)
+            q, k, v = self.qkv(y).unflatten(-1, (3, 2, 4)).permute(3, 0, 1, 4, 2, 5)   # 3 x (B, T, heads, F, 4)
+            o = F.scaled_dot_product_attention(q, k, v)            # attention over F, per frame and head
+            return o.transpose(-3, -2).flatten(-2).permute(0, 3, 1, 2)          # (B, 8, T, F)
+    return M()
+
+
+@register("sdpa_query_memory", randn(2, 24, 8), time_dim=1, tags={"attention"})
+def sdpa_query_memory():
+    """Each frame queries a learned memory of 5 slots (time on q's L dim only): pointwise in time, with a residual."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q = nn.Linear(8, 8)
+            self.mem_k = nn.Parameter(torch.randn(1, 2, 5, 4))
+            self.mem_v = nn.Parameter(torch.randn(1, 2, 5, 4))
+
+        def forward(self, x):                                      # (B, T, 8)
+            q = self.q(x).unflatten(-1, (2, 4)).transpose(1, 2)    # (B, heads, T, 4)
+            o = F.scaled_dot_product_attention(q, self.mem_k, self.mem_v)
+            return x + o.transpose(1, 2).flatten(-2)
+    return M()

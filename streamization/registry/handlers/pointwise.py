@@ -1,6 +1,6 @@
 """Ops that are pointwise along time once their own dim is checked.
 
-Reductions / softmax / cat with a `dim`, Linear, matmul, the norms, GLU and flatten.
+Reductions / softmax / cat with a `dim`, Linear, matmul, scaled_dot_product_attention, the norms, GLU and flatten.
 """
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ...errors import AxisTrackingError
+from ...errors import AxisTrackingError, UnsupportedOpError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import (const_spec, elementwise_spec, forbidden, layout_spec, norm_dim,
+from .helpers import (bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim,
                       single_time_input, tensor_rank)
 from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
                     _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
@@ -133,6 +133,55 @@ def _matmul(ctx: NodeCtx) -> TemporalSpec:
     kind = Kind.SYNC if len(ta) > 1 else Kind.POINTWISE
     spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
     spec.extra["time_inputs"] = [(n.name, tt) for n, tt in ta]
+    return spec
+
+
+_SDPA_ARGS = ["query", "key", "value", "attn_mask", "dropout_p", "is_causal"]
+_SDPA_DEFAULTS = {"attn_mask": None, "dropout_p": 0.0, "is_causal": False}
+
+
+def _sdpa(ctx: NodeCtx) -> TemporalSpec:
+    """scaled_dot_product_attention, streamable only when no frame attends to another frame.
+
+    q / k / v are (..., L, E) / (..., S, E) / (..., S, Ev), the mask (..., L, S). Two layouts keep each output
+    frame a function of its own input frame: time on a batch dim of every operand (attention within a frame,
+    e.g. over frequency bins), or time on q's L dim with key / value free of time (each frame queries a fixed
+    memory). Time on S means attending across frames: refused, the same as for nn.MultiheadAttention.
+    """
+    a = bind_args(ctx, _SDPA_ARGS, _SDPA_DEFAULTS)
+    # Checked per role, not per node: q, k and v are often the same node (self-attention).
+    roles = [(r, a[r]) for r in ("query", "key", "value", "attn_mask") if isinstance(a[r], Node)]
+    timed = [(r, x, ctx.in_time(x)) for r, x in roles if ctx.in_time(x) is not None]
+    if not timed:
+        return const_spec(ctx)
+    for r, x, t in timed:                               # rank minus time dim: 1 is E (or S), 2 is L (or S), >= 3 batch
+        if r in ("key", "value") and tensor_rank(ctx.in_shape(x)) - t <= 2:
+            raise ctx.err("attention over the time axis is not streamable")
+    out_t, out_rank = ctx.out_time_dim, ctx.out_rank
+    if out_t is None or out_rank is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in scaled_dot_product_attention")
+    from_right = out_rank - out_t
+    for r, x, t in timed:
+        right = tensor_rank(ctx.in_shape(x)) - t
+        if right == 1 or right != from_right:
+            raise AxisTrackingError(ctx.name, f"input '{x.name}' time axis misaligned with output")
+    if from_right == 2 and a["is_causal"]:              # the causal mask is anchored at frame 0 of the sequence
+        raise ctx.err("is_causal over the time axis is not streamable")
+    if not isinstance(a["dropout_p"], (int, float)) or a["dropout_p"] != 0:
+        raise ctx.err("dropout_p != 0 (scaled_dot_product_attention applies dropout even in eval)")
+    for r, x in roles:                                  # operands without time must broadcast along it
+        if ctx.in_time(x) is not None or (from_right == 2 and r in ("key", "value")):
+            continue                                    # key / value's S dim is not the output's L dim
+        # Also catches enable_gqa with time on the heads dim: a fixed number of key heads would map query
+        # head h to key head h // group, an absolute position.
+        shp = ctx.in_shape(x)
+        pos = tensor_rank(shp) - from_right
+        if pos >= 0 and shp[pos] != 1:
+            raise UnsupportedOpError(ctx.name, f"input '{x.name}' has no time axis but varies along it (size {shp[pos]})")
+    ta = list({x.name: (x, t) for _, x, t in timed}.values())
+    kind = Kind.SYNC if len(ta) > 1 else Kind.POINTWISE
+    spec = TemporalSpec(kind, time_dim=ta[0][1], out_time_dim=out_t)
+    spec.extra["time_inputs"] = [(x.name, t) for x, t in ta]
     return spec
 
 
@@ -257,6 +306,7 @@ def install(reg) -> None:
     reg.function(operator.matmul, _matmul)
     reg.method("matmul", _matmul)
     reg.method("__matmul__", _matmul)
+    reg.function(F.scaled_dot_product_attention, _sdpa)
     reg.function(F.linear, _linear)
     reg.function(F.layer_norm, _layernorm_fn)
     reg.function(F.batch_norm, _batchnorm_fn(5))

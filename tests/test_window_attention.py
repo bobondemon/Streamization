@@ -106,7 +106,9 @@ def test_a_padding_frame_is_never_attended_to():
 
 @pytest.mark.parametrize("causal", [True, False])
 def test_fused_sdpa_stays_refused(causal):
-    """The fused op has no bounded window we can check (is_causal=True means an unbounded cache): refused by name."""
+    """Fused self-attention over time (time on L and S) has no bounded window we can check: refused, naming the node.
+
+    The fused op itself is accepted when no frame attends to another (tests/test_sdpa.py)."""
     import torch.nn.functional as F
 
     class M(nn.Module):
