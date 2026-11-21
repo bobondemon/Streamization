@@ -42,6 +42,9 @@ download weights and CI never runs them.
 
 ## Mutation testing is not part of the routine
 
-mutmut's "killed" is not trustworthy under fork mode, and a per-mutant harness is slow (about 80 s per mutant) with
-survivors that are mostly equivalent. Use it only to check one small function whose tests look weak, never a whole file.
-Coverage (layer 5) finds "never tested" branches much more cheaply.
+mutmut's "killed" is not trustworthy under fork mode: re-running its "killed" mutants with a fresh pytest per mutant
+showed about one in five actually survives. A full pass is slow and the survivors are mostly equivalent or unreachable, so
+do not run it over whole files. To check one small function whose tests look weak, apply a single mutant and run plain
+pytest (see the mutation paragraph in `CLAUDE.md`: `mutmut apply <name>`, run the tests, then `git checkout` the file);
+a surviving mutant is a real gap only if it is not equivalent to the original. Coverage (layer 5) finds "never tested"
+branches much more cheaply.
