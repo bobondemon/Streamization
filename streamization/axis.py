@@ -273,16 +273,25 @@ _DYN_OK_INT_FNS = ("getitem", "add", "sub", "mul", "floordiv", "truediv", "neg",
 def _propagate_fold(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
     """Keep a region whose time axis is folded into the batch dim frame-wise (see handlers/shape.py `_fold_spec`).
 
-    Inside the region the time-bearing dim holds batch-major (b, t) rows, so the only ops that stream are those
+    Inside the region the time-bearing dim holds (b, t) or (t, b) rows, so the only ops that stream are those
     that treat it as a batch: pointwise and layout ops (their own handlers have already rejected a reduction or
     a softmax over it, as over time), and RNNs whose batch it is (handlers/recurrent.py). A window, an RNN over
     it, a resampling or a crop would run along rows that are not consecutive frames; a delay line (SYNC) cannot
-    be kept in batch-major order either (analysis.py). A handler that decides the question itself -- the fold
-    and unfold reshapes, the frame-wise RNN -- sets extra["folded"].
+    be kept in folded order either (analysis.py). A handler that decides the question itself -- the fold
+    and unfold reshapes, the frame-wise RNN -- sets extra["folded"]; the row order (extra["fold_major"]) is
+    carried along so that the unfold can check it restores the same one.
     """
     folded = [a for a in ctx.arg_nodes()
               if ctx.info(a) is not None and ctx.info(a).spec is not None and ctx.info(a).spec.extra.get("folded")]
-    if not folded or "folded" in spec.extra or spec.kind is Kind.CONST:
+    if not folded or spec.kind is Kind.CONST:
+        return
+    majors = {ctx.info(a).spec.extra.get("fold_major", "batch") for a in folded}
+    if len(majors) > 1:
+        raise UnsupportedOpError(ctx.name, f"mixes '{folded[0].name}' and '{folded[-1].name}', whose time axes are "
+                                           "folded into the batch dim in different orders (batch- and time-major)")
+    if "folded" in spec.extra:
+        if spec.extra["folded"]:
+            spec.extra.setdefault("fold_major", majors.pop())
         return
     if spec.extra.get("output"):
         raise UnsupportedOpError(ctx.name, f"returns '{folded[0].name}', whose time axis is folded into the batch dim; "
@@ -301,6 +310,7 @@ def _propagate_fold(spec: TemporalSpec, ctx: registry.NodeCtx) -> None:
         raise UnsupportedOpError(ctx.name, f"unfolds '{folded[0].name}' (time folded into the batch dim) with an op "
                                            "other than view / reshape / flatten")
     spec.extra["folded"] = True
+    spec.extra["fold_major"] = majors.pop()
 
 
 # --------------------------------------------------------------------------------------

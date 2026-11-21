@@ -60,7 +60,7 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 * **Reflect / replicate / circular padding.** The left pad of `reflect` copies frames `1..pl` — so the first outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec` (`registry/handlers/window.py:166-167`) rejects it today. `circular` needs the *whole* sequence and stays in group (a).
 * **Plain causal / block-wise attention with a KV cache.** *Bounded-window* attention is done, and needed no new `Kind`: `WindowAttention` (`ops/attention.py`) is `F.pad` + `Tensor.unfold` (a WINDOW of `past + future + 1` frames) with the softmax over the window dim, so frame `i` sees frames `i − past .. i + future`, the state is the last `past + future` keys / values and the lookahead is `future`. The padded slots are masked through a `valid` channel windowed like the keys, since a zero key would take softmax weight. What stays rejected: `past = None` (plain causal: exact, but the cache grows with the sequence, so there is no bounded state to give), a fused `scaled_dot_product_attention` over time without a mask, or with one that is not a bounded band (see below), block-wise masks (not shift-invariant: only valid when the chunk is a multiple of the block, i.e. `length_step`), and absolute / rotary positions (they need a frame counter as state). A new `Kind` (say `ATTN`) would only be needed for the unbounded cache.
 
-  The fused op with a banded mask is rewritten into this window before the analysis (`streamization/sdpa_rewrite.py`, run by `streamize()` after `normalize_exported`). A hand-built sliding window (`arange`, comparisons), a slice of a max-length buffer (`self.band[:T, :T]`, through `torch.export`) or a relative-position bias such as ALiBi (a float mask, per head) are functions of the length alone. If the mask's sub-graph never reads an input's *values*, it is evaluated by itself at several lengths, and it must be one Toeplitz band `bias[j − i]`, the same at every length and attending offset 0. It then becomes `window_attention(q, k, v, past, future, bias=..., scale=...)` exactly. The band is located at a length at least four times its reach, so plain causal (`tril`) shows up as unbounded rather than as a wide window. A mask that is `(T, T)` but no such band is refused at the SDPA node with the reason ("not a band", "not a bounded band", "does not let a frame attend to itself"), and so is one written in place by an op outside its own computation, which evaluating it alone would not see. `nn.MultiheadAttention` with a banded mask gets as far as the rewrite through `torch.export`, but its out-projection folds time into the batch time-major (`(T·B, E)`), which the folded-axis tracking does not support yet.
+  The fused op with a banded mask is rewritten into this window before the analysis (`streamization/sdpa_rewrite.py`, run by `streamize()` after `normalize_exported`). A hand-built sliding window (`arange`, comparisons), a slice of a max-length buffer (`self.band[:T, :T]`, through `torch.export`) or a relative-position bias such as ALiBi (a float mask, per head) are functions of the length alone. If the mask's sub-graph never reads an input's *values*, it is evaluated by itself at several lengths, and it must be one Toeplitz band `bias[j − i]`, the same at every length and attending offset 0. It then becomes `window_attention(q, k, v, past, future, bias=..., scale=...)` exactly. The band is located at a length at least four times its reach, so plain causal (`tril`) shows up as unbounded rather than as a wide window. A mask that is `(T, T)` but no such band is refused at the SDPA node with the reason ("not a band", "not a bounded band", "does not let a frame attend to itself"), and so is one written in place by an op outside its own computation, which evaluating it alone would not see. `nn.MultiheadAttention` with a banded mask streams through `torch.export` (fx keeps the module a leaf, which is refused): after the rewrite its out-projection still folds time into the batch *time-major*, `(T, B, E) -> (T·B, E)` and back with a `view`. Row `t·B + b` holds frame `t` of item `b`, so the rows between the fold and the unfold are frame-wise exactly as in the batch-major fold of the dual-path RNN, and a chunk of `c` frames is `c·B` rows. `_fold_spec` (`registry/handlers/shape.py`) accepts the batch dim on either side of time and records the order in `extra["fold_major"]`; `_propagate_fold` (`axis.py`) carries it through the region, refuses an op that mixes the two orders, and the unfold must restore the order the fold used (the zoo entries `mha_time_major_banded`, `bad_fold_order_swapped`, `bad_mixed_fold_orders`).
 * **Multiple time-bearing inputs.** `_time_inputs` (`analysis.py:87-98`) already collects several inputs per node, but the placeholder handling assumes one (`registry/core.py:133-137`, `analysis.py:388`, `wrappers.py:110-112`) and `StreamRunner.feed` takes one chunk. Each extra input needs its own `S = 1` anchor plus a SYNC at the first merge.
 * **Exact receptive-field sets on fractional paths.** Replace the interval `[a, b]` by a per-output-phase set (`s` intervals for a stride-`s` CONVT); `Report.receptive_field` would report the union and the phases.
 * **Windowed quantization statistics, and int8 states** (the open items under PT2E; `docs/pt2e.md`). A dynamic scale or an observer statistic taken over a bounded window of `W` frames is a reduction over a window — `WINDOW(k=W, s=1)` sliding, `WINDOW(k=W, s=W)` block-wise — so its `[a, b]`, lookahead and FIFO follow from ch03 / ch06 unchanged; today the whole-tensor form is rejected by `_dynamic_per_tensor` (`registry/handlers/quant.py:96-101`) and the moving-average observer by `_observer` (`registry/handlers/quant.py:238-250`). A running statistic is causal recurrent state (`a = −inf`, like RNN). Separately, the FIFOs of a quantized graph hold the dequantized float frames; moving the state in front of the `dequantize` would store int8 and quarter the keeping buffer.
@@ -74,7 +74,7 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | shape probe | `axis.py:34-41` `_Prop.run_node` | AT: any op that *crashes* at `2L` or `B+1` (`Linear(T, ·)`) |
 | time-axis inference | `axis.py:89-99` `_varying_dim` | AT: rank changes with `L`; more than one dim varies |
 | dynamic ints | `axis.py:261-262`, `:274-284` | ints derived from `size(time)` feeding anything but view/reshape/expand/int arithmetic |
-| final RNN state | `axis.py:330-333` | any consumer of `h_n` / `c_n` except `output` |
+| final RNN state | `axis.py:340-343` | any consumer of `h_n` / `c_n` except `output` |
 | length check | `axis.py:211-223` `_expected_out_len`, `:225-255` `_check` | AT: a spec whose `L → L'` does not match its `Kind` rule (`flatten`, wrong handlers, §3.3) |
 | forbidden tables | `registry/handlers/names.py:61-73` `_FORBIDDEN_FNS`, `registry/handlers/names.py:74-79` `_FORBIDDEN_METHODS`, `registry/handlers/names.py:80-94` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad, Embedding … |
 | ops with `dim` | `registry/handlers/names.py:48-59` tables → `_dim_op` `registry/handlers/pointwise.py:26-50` | reductions / softmax / flip / roll / cumprod / cat / stack along time; `dim=None` reductions |
@@ -89,7 +89,7 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | unknown ops | `registry/core.py:141-158` `extract` | unknown module / function / method → "use `register_pointwise()`" |
 | rates / builder | `analysis.py:123-126`; `builder.py:180`, `builder.py:185`, `registry/recipes/builtin.py:54`, `registry/handlers/resample.py:55` | AL: SYNC inputs with different `S`; no recipe for a `Kind`; functional `conv2d(padding='same')`; unknown `recipe_args["type"]` |
 
-The rejection corpus, `model_zoo/unsupported.py` (23 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
+The rejection corpus, `model_zoo/unsupported.py` (27 entries, verified by `test_zoo_model_errors`, `tests/test_model_zoo.py:23-27`); the error column and the node names are printed by the last snippet of §3.1:
 
 | model | line | error | raised at / why |
 |---|---|---|---|
@@ -116,6 +116,10 @@ The rejection corpus, `model_zoo/unsupported.py` (23 entries, verified by `test_
 | `bad_rnn_over_folded_time` | `:157` | `UnsupportedOpError` | `g`: `_framewise_rnn`, the RNN's sequence dim is the folded batch⊗time dim (b) |
 | `bad_folded_output` | `:172` | `UnsupportedOpError` | `output`: returns a folded tensor, whose chunks cannot be concatenated (b) |
 | `bad_folded_sync` | `:178` | `UnsupportedOpError` | `add`: a delay line on a folded tensor (analysis, pass 2) (b) |
+| `bad_rnn_over_time_major_fold` | `:194` | `UnsupportedOpError` | `g`: as `bad_rnn_over_folded_time`, over time-major `(t, b)` rows (b) |
+| `bad_conv_over_time_major_fold` | `:209` | `UnsupportedOpError` | `c`: `_propagate_fold`, a window op along the folded rows (b) |
+| `bad_fold_order_swapped` | `:225` | `UnsupportedOpError` | `reshape_1`: `_fold_spec`, unfolds a time-major fold as `(B, T)` (b) |
+| `bad_mixed_fold_orders` | `:235` | `UnsupportedOpError` | `add`: `_propagate_fold`, adds a batch-major and a time-major fold (b) |
 
 The generic forbidden handler is tiny — it only fires when a time-bearing input is present, so the same op on a constant is still allowed:
 
@@ -145,7 +149,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/handlers/shape.py:32`, `:35`) may only be consumed by `output` (`axis.py:330-333`).
+The two graph-level rules of `classify_graph` are not tied to one op: an int carrying `dyn_time` may only reach `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS` (`view`, `reshape`, `expand`, `new_*`, `size`, `torch.reshape`), int arithmetic or `output` (`axis.py:274-284`); and a `getitem` result flagged `final_state` (the RNN's `h_n` / `c_n`, `registry/handlers/shape.py:32`, `:35`) may only be consumed by `output` (`axis.py:340-343`).
 
 The two extension points. Both register at `P_USER`, the top band, so a registered type beats the built-in (or forbidden) entry for itself or for a parent class (chapter 9 §2.10):
 
@@ -229,7 +233,7 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-Three different detectors fired: a registry handler (`_dim_op`, `registry/handlers/pointwise.py:51`), the `2L` shape probe (`axis.py:41` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:333`). Without the `Linear`, the `Flatten` alone is caught by the length check instead — the first line below checks that; then every one of the zoo's 23 rejected models is streamized and its exception type and failing node printed (the table of §2):
+Three different detectors fired: a registry handler (`_dim_op`, `registry/handlers/pointwise.py:51`), the `2L` shape probe (`axis.py:41` — note the node is the *Linear*, not the `Flatten`: `(1, 80)` no longer fits `40 × 3`), and the graph-level rule of `classify_graph` (`axis.py:343`). Without the `Linear`, the `Flatten` alone is caught by the length check instead — the first line below checks that; then every one of the zoo's 27 rejected models is streamized and its exception type and failing node printed (the table of §2):
 
 ```python
 from model_zoo import Seq, ZOO, unsupported
@@ -272,6 +276,10 @@ bad_lstm_cell                  UnsupportedOpError getitem
 bad_rnn_over_folded_time       UnsupportedOpError g
 bad_folded_output              UnsupportedOpError output
 bad_folded_sync                UnsupportedOpError add
+bad_rnn_over_time_major_fold   UnsupportedOpError g
+bad_conv_over_time_major_fold  UnsupportedOpError c
+bad_fold_order_swapped         UnsupportedOpError reshape_1
+bad_mixed_fold_orders          UnsupportedOpError add
 ```
 
 `Flatten(1)` turns `(1, 2, 20)` into `(1, 40)`: the varying dim the shape runs see has length 40, while the LAYOUT rule expects the output length to equal the input's 20.

@@ -189,3 +189,55 @@ def bad_folded_sync():
             s = x.reshape(B * T, Fq) + y.reshape(B * T, Fq)
             return s.reshape(B, T, Fq)
     return M()
+
+
+@register("bad_rnn_over_time_major_fold", randn(2, 20, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_rnn_over_time_major_fold():
+    """Time folded time-major into (T*B) rows, then an RNN that runs *along* those rows (batch items interleaved)."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.g = nn.GRU(4, 4)                       # (seq, batch, H): seq = the folded T*B rows
+
+        def forward(self, x):                           # (B, T, C)
+            B, T, C = x.shape
+            y, _ = self.g(x.transpose(0, 1).reshape(T * B, 1, C))
+            return y.reshape(T, B, C).transpose(0, 1)
+    return M()
+
+
+@register("bad_conv_over_time_major_fold", randn(2, 20, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_conv_over_time_major_fold():
+    """A conv along the time-major (T*B) rows: its kernel would mix the batch items of neighbouring frames."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv1d(4, 4, 3, padding=1)
+
+        def forward(self, x):                           # (B, T, C)
+            B, T, C = x.shape
+            rows = x.transpose(0, 1).reshape(T * B, C)
+            y = self.c(rows.t().unsqueeze(0)).squeeze(0).t()
+            return y.reshape(T, B, C).transpose(0, 1)
+    return M()
+
+
+@register("bad_fold_order_swapped", randn(2, 20, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_fold_order_swapped():
+    """Folds time-major ((t, b) rows) but unfolds as if batch-major: the shapes agree, the rows do not."""
+    class M(nn.Module):
+        def forward(self, x):                           # (B, T, C)
+            B, T, C = x.shape
+            return torch.tanh(x.transpose(0, 1).reshape(T * B, C)).reshape(B, T, C)
+    return M()
+
+
+@register("bad_mixed_fold_orders", randn(2, 20, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported", "fold"})
+def bad_mixed_fold_orders():
+    """A batch-major and a time-major fold of the same tensor added row by row: same shape, different frames."""
+    class M(nn.Module):
+        def forward(self, x):                           # (B, T, C)
+            B, T, C = x.shape
+            s = x.reshape(B * T, C) + x.transpose(0, 1).reshape(T * B, C)
+            return s.reshape(B, T, C)
+    return M()

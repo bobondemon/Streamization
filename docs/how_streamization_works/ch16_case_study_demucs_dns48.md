@@ -24,7 +24,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) (fractional rates, `
 | resampling written with `stack` / strided views | `x[..., ::2]`-style strided time slices are rejected | rewrite as an equivalent `ConvTranspose1d` / `Conv1d` with a fixed kernel |
 | `skip[..., :x.shape[-1]]` dynamic slices | dynamic time bound | plain `x + skip` once lengths are valid |
 
-Demucs dns48 has all four. `DemucsStreamable` keeps the pre-trained encoder, LSTM and decoder modules *untouched* (they are referenced, not copied), replaces `upsample2` / `downsample2` by conv modules with a fixed kernel, and exposes `normalise()` as a helper for the caller. On valid lengths the adapter equals the original `Demucs.forward` to `1e-4` (`tests/test_pretrained_demucs_dns48.py:28`).
+Demucs dns48 has all four. `DemucsStreamable` keeps the pre-trained encoder, LSTM and decoder modules *untouched* (they are referenced, not copied), replaces `upsample2` / `downsample2` by conv modules with a fixed kernel, and exposes `normalise()` as a helper for the caller. On valid lengths the adapter equals the original `Demucs.forward` to `1e-4` (`tests/test_pretrained_demucs_dns48.py:30`).
 
 ### 1.2 Sinc resampling as (transposed) convolution
 
@@ -62,7 +62,7 @@ Lookahead is a property of the *offline* model (`b` of the output node, ch06): t
 | zoo entry | `model_zoo/pretrained_demucs.py:134-137` | `hops=[256, 512, 257, 853]`, `length_step=256` |
 | second-length search | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
 | the example | `examples/demucs_dns48.py:63-156` `main` | clip → pad → normalise → streamize → 16 ms chunks → SNR → `DemucsStreamer` |
-| tests | `tests/test_pretrained_demucs_dns48.py:12`, `:28`, `:40` | resample equality, adapter == original, streams exactly |
+| tests | `tests/test_pretrained_demucs_dns48.py:14`, `:30`, `:42` | resample equality, adapter == original, streams exactly |
 | README adapter recipe | `README.md:205-218` "Streamizing your own backbone" | the four kinds of glue |
 
 The docstring states the plan:
@@ -315,7 +315,7 @@ official vs offline SNR = 7.7 dB
 
 ### 3.4 The three tests
 
-`tests/test_pretrained_demucs_dns48.py` is skipped as a whole when `denoiser` is not importable (`:9` `importorskip`) and per test when the weights cannot be loaded (`:21-25`, `ZooUnavailable` → `pytest.skip`):
+`tests/test_pretrained_demucs_dns48.py` is skipped as a whole when `denoiser` is not importable (`:11` `importorskip`) and per test when the weights cannot be loaded (`:23-27`, `ZooUnavailable` → `pytest.skip`):
 
 1. `test_conv_resample_matches_denoiser` (`:12`) — `SincUpsample2` / `SincDownsample2` equal `upsample2` / `downsample2` at `atol=1e-5`.
 2. `test_adapter_equals_original_forward` (`:28`) — `std · adapter(normalise(x))` equals `Demucs.forward(x)` at `atol=1e-4` on `valid_length(3000) = 3157` samples.

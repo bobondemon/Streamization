@@ -59,7 +59,7 @@ State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels
 | per-node time behaviour | `temporal.py:28-52` `TemporalSpec` | filled by the handlers in `registry.py` (chapter 9) |
 | `k_fwd` | `temporal.py:49-52` | `max(k_eff, s)`; used by `analysis.py:225` and `builder.py:40` |
 | carried tensors | `temporal.py:55-105` `StateSpec` | built by `analysis.py:181-186` `_mk_state` |
-| per-node record | `temporal.py:117-159` `NodeInfo` | created at `axis.py:348-350` |
+| per-node record | `temporal.py:117-159` `NodeInfo` | created at `axis.py:358-360` |
 | result | `temporal.py:162-191` `StreamizeResult` | `init_state`, `runner` |
 | extra attributes of the result | `__init__.py:68-71` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
 | exceptions | `streamization/errors.py:5-33` | base + 3 subclasses, all carry `(node, reason)` |
@@ -157,13 +157,13 @@ Field by field:
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`, `analysis.py:113, 194, 381` | this is the graph input; `S = 1, a = b = 0` |
 | `output` | `registry/handlers/pointwise.py:276` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
-| `outputs` | `registry/handlers/recurrent.py:38` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`, `axis.py:235, 331`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
-| `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:322`, `registry/handlers/shape.py:44, 140` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
+| `outputs` | `registry/handlers/recurrent.py:38` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`, `axis.py:235, 341`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
+| `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:342` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:332`, `registry/handlers/shape.py:44, 140` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
 | `shape_of`, `rank` | `registry/handlers/shape.py:111, 132` | `registry/handlers/shape.py:40-42` | the tuple returned by `x.shape` / `x.size()`: which entry is time |
-| `rewrite_time_size` | `registry/handlers/shape.py:231` (`view` / `reshape`) | `builder.py:215` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
+| `rewrite_time_size` | `registry/handlers/shape.py:243` (`view` / `reshape`) | `builder.py:215` | the time entry of the shape must be rewritten to the actual length (chapter 12 §1.5) |
 | `rest_index` | `registry/handlers/shape.py:97, 101` | `builder.py:509` | in a crop like `x[:, :1, 1:]`, the index for the non-time dims |
-| `runs` | `axis.py:345` | `registry/handlers/context.py:54`, `analysis.py:265` | the shapes this node had in chapter 8's three `ShapeProp` runs |
+| `runs` | `axis.py:355` | `registry/handlers/context.py:54`, `analysis.py:265` | the shapes this node had in chapter 8's three `ShapeProp` runs |
 | `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:135` | (report / debugging) | the time-bearing inputs `[(name, time dim)]` |
 | `k`, `d` | `registry/handlers/window.py:18-19`, `registry/handlers/resample.py:16-17` | (report / debugging) | the raw kernel size and dilation |
 | `h0`, `h0_value` | `registry/handlers/recurrent.py:37`, `analysis.py:401` | `analysis.py:293-299, 355` | an RNN's constant initial state: the `get_attr` node, and the tensor fetched from the model (exercise E3) |
@@ -299,7 +299,7 @@ The three subclasses of `StreamizationError` all carry `(node, reason)`, formatt
 
 | exception | meaning | raised at |
 |---|---|---|
-| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:329, 333` (dynamic-length / final-state rules), `analysis.py:153, 288`, `builder.py:180, 185, 324`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:54` (mostly defensive) |
+| `UnsupportedOpError` | the op cannot be streamed along time | the registry handlers (`registry.py`, 50 sites), `axis.py:339, 343` (dynamic-length / final-state rules), `analysis.py:153, 288`, `builder.py:180, 185, 324`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:54` (mostly defensive) |
 | `AxisTrackingError` | the time axis cannot be followed through a node | `axis.py:41` (the model fails at the second length or at batch + 1), `:92, 97` (rank changes / several dims vary at once), `:228, 235, 255` (the `_check` consistency checks), `registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:92`, `registry/handlers/pointwise.py:131` (time axis lost); `axis.py:181` re-raises it |
 | `AlignmentError` | the inputs of a multi-input node have different `S` (chapter 4) | only `analysis.py:126` |
 
