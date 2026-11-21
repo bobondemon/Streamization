@@ -24,7 +24,7 @@ The generated graphs are functional — `forward(x, *states) -> (y, *new_states)
 
 ### 1.2 `concat_outputs`: a pytree of outputs
 
-A model may return a tuple / nested structure, e.g. `(y, (h, c))` from an LSTM. `streamize()` records `result.output_time_dims` (`__init__.py:62, 68`): the same tree with, for every leaf, its time dim or `None`. `concat_outputs` (`runner.py:133-145`) flattens the per-chunk outputs, `torch.cat`s the leaves with a time dim and takes the **last** chunk's value for leaves without one (the final hidden state is the one after the last chunk), then rebuilds the tree.
+A model may return a tuple / nested structure, e.g. `(y, (h, c))` from an LSTM. `streamize()` records `result.output_time_dims` (`__init__.py:65, 71`): the same tree with, for every leaf, its time dim or `None`. `concat_outputs` (`runner.py:133-145`) flattens the per-chunk outputs, `torch.cat`s the leaves with a time dim and takes the **last** chunk's value for leaves without one (the final hidden state is the one after the last chunk), then rebuilds the tree.
 
 ### 1.3 `verify_equivalence`
 
@@ -32,7 +32,7 @@ A model may return a tuple / nested structure, e.g. `(y, (h, c))` from an LSTM. 
 
 ### 1.4 The `Report`
 
-`Report` (`report.py:92-212`) wraps the `Analysis` of ch10–11 plus the measured `working_bytes` and `working_peak_node`. `Report.from_analysis(an, result)` (`:98-108`) is called last in `streamize()` (`__init__.py:70`): it stores itself on the result, measures the working buffer, and copies the per-node peaks into `NodeInfo.live_bytes_here`.
+`Report` (`report.py:92-212`) wraps the `Analysis` of ch10–11 plus the measured `working_bytes` and `working_peak_node`. `Report.from_analysis(an, result)` (`:98-108`) is called last in `streamize()` (`__init__.py:73`): it stores itself on the result, measures the working buffer, and copies the per-node peaks into `NodeInfo.live_bytes_here`.
 
 Scalars (`:111-146`), with the google-research / Distill vocabulary of the README (output `j` reads input `[j·S − padding, j·S − padding + rf − 1]`):
 
@@ -79,7 +79,7 @@ Because storages are counted, a state that is a view of last call's `cat` buffer
 | equivalence | `runner.py:148-177` `verify_equivalence` | shape assert `:154`, worst `:156`, allclose `:157` |
 | storage tracker | `streamization/report.py:18-34` `_LiveTracker` | `untyped_storage()` at `:31` |
 | working buffer | `report.py:37-75` `measure_working_buffer` | `n_warmup :50`, `last_use :60`, peak `:69`, `per_orig :74` |
-| report wiring | `report.py:98-108`, `streamization/__init__.py:70` | `Report.from_analysis(an, res)` |
+| report wiring | `report.py:98-108`, `streamization/__init__.py:73` | `Report.from_analysis(an, res)` |
 | scalars | `report.py:111-146` | `effective_stride`, `effective_padding`, `keeping_bytes` |
 | rows / dict / table | `report.py:149-168`, `:170-183`, `:185-209` | `state_frames` at `:164` |
 | tests | `tests/test_report.py:15-25`, `:28-40`, `:43-51` | keeping vs measured, peak bounds, dict |

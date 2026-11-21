@@ -61,7 +61,7 @@ State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels
 | carried tensors | `temporal.py:55-105` `StateSpec` | built by `analysis.py:181-186` `_mk_state` |
 | per-node record | `temporal.py:117-159` `NodeInfo` | created at `axis.py:348-350` |
 | result | `temporal.py:162-191` `StreamizeResult` | `init_state`, `runner` |
-| extra attributes of the result | `__init__.py:65-68` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
+| extra attributes of the result | `__init__.py:68-71` | `input_shape`, `input_dtype`, `batch_dim`, `output_time_dims` |
 | exceptions | `streamization/errors.py:5-33` | base + 3 subclasses, all carry `(node, reason)` |
 
 ### 2.1 `streamize()` line by line
@@ -69,11 +69,13 @@ State shapes are stored *symbolically*: `('B', 8, 'T')` means "batch, 8 channels
 The body is one line per stage, plus a few lines of preparation for graphs that come from `torch.export` and quantization:
 
 ```python
-# streamization/__init__.py:48-58
+# streamization/__init__.py:49-61
 if isinstance(model, torch.export.ExportedProgram):
     model = exported_module(model)
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
+with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+    gm = banded_sdpa_as_window(gm, example_input, time_dim)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
     gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
@@ -83,17 +85,18 @@ with _buffers_preserved(gm):      # the shape probes run the graph: keep observe
     fwd, fls = build_graphs(gm, an)
 ```
 
-* Lines 45-48, stage 0: an `ExportedProgram` is unwrapped to its module and an `nn.Module` is traced (chapter 2); a `GraphModule` is used as is. `normalize_exported` then strips what `torch.export` adds around the ops — its runtime shape guard, assert nodes, the pytree output codegen — and returns any other graph unchanged (`docs/pt2e.md`).
-* Lines 49-51: in a quantized (`convert_pt2e`) graph, every transposed conv whose weight is a dequantized int8 constant is rewritten into its sub-pixel form — a conv plus an interleave, the same integer arithmetic without the overlap-add (`streamization/rewrite.py`, `docs/pt2e.md`). A float graph comes out unchanged.
-* Line 65: the next three stages run the model several times (the shape probes of chapter 8); `_buffers_preserved` puts every buffer back afterwards, so a quantization observer in the graph is not calibrated on the probe inputs.
-* Line 66, stage 1: find every node's time axis and classify it into a `TemporalSpec`, producing `infos` (chapters 8, 9).
-* Line 67, stage 2: compute `S, a, b`, `N(T)` and the states (chapters 10, 11); the result is an `Analysis` object. `int_state` lets a state fed by a `dequantize` hold the integer frames (chapter 11).
-* Line 68, stage 3: build the forward and flush `GraphModule`s (chapters 12, 13).
+* Lines 49-52, stage 0: an `ExportedProgram` is unwrapped to its module and an `nn.Module` is traced (chapter 2); a `GraphModule` is used as is. `normalize_exported` then strips what `torch.export` adds around the ops — its runtime shape guard, assert nodes, the pytree output codegen — and returns any other graph unchanged (`docs/pt2e.md`).
+* Lines 53-54: a fused `scaled_dot_product_attention` over time whose `attn_mask` is computed from the sequence length alone and is one bounded Toeplitz band (a sliding window, a relative-position bias) is rewritten into `window_attention` (`streamization/sdpa_rewrite.py`, chapter 18). The mask sub-graph is evaluated at probe lengths, inside `_buffers_preserved` for the same reason as the stages below. Any other graph comes out unchanged.
+* Lines 55-57: in a quantized (`convert_pt2e`) graph, every transposed conv whose weight is a dequantized int8 constant is rewritten into its sub-pixel form — a conv plus an interleave, the same integer arithmetic without the overlap-add (`streamization/rewrite.py`, `docs/pt2e.md`). A float graph comes out unchanged.
+* Line 58: the next three stages run the model several times (the shape probes of chapter 8); `_buffers_preserved` puts every buffer back afterwards, so a quantization observer in the graph is not calibrated on the probe inputs.
+* Line 59, stage 1: find every node's time axis and classify it into a `TemporalSpec`, producing `infos` (chapters 8, 9).
+* Line 60, stage 2: compute `S, a, b`, `N(T)` and the states (chapters 10, 11); the result is an `Analysis` object. `int_state` lets a state fed by a `dequantize` hold the integer frames (chapter 11).
+* Line 61, stage 3: build the forward and flush `GraphModule`s (chapters 12, 13).
 
 Next, the time dim of every graph *output*. `out_node.args[0]` may be a tensor, a tuple or a deeper nested structure, so `tree_map` walks it, replacing every `Node` by its `out_time_dim` and anything else by `None`:
 
 ```python
-# streamization/__init__.py:59-62
+# streamization/__init__.py:62-65
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
@@ -105,7 +108,7 @@ For the CRNN this is the plain int `1`; for a model returning a GRU's `(y, h)` i
 Finally the result is assembled. It takes two steps: the report `Report.from_analysis(an, res)` actually runs the streaming graph to measure the working buffer (chapters 6, 14), so it needs a finished result object — hence `res` is first built with `analysis=None` and the report is filled in last:
 
 ```python
-# streamization/__init__.py:63-70
+# streamization/__init__.py:66-73
 res = StreamizeResult(forward_gm=fwd, flush_gm=fls, state_specs=an.state_specs, hop=an.hop, min_hop=an.min_hop,
                       analysis=None, example_batch=an.example_batch, time_dim=t)
 res.input_shape = tuple(x.shape)
@@ -153,7 +156,7 @@ Field by field:
 | key | set at | read at | meaning |
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`, `analysis.py:113, 194, 381` | this is the graph input; `S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:275` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
+| `output` | `registry/handlers/pointwise.py:276` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
 | `outputs` | `registry/handlers/recurrent.py:38` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`, `axis.py:235, 331`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
 | `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
 | `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:322`, `registry/handlers/shape.py:44, 140` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |
@@ -432,7 +435,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>Answer</summary>
 
-`(1, None)`: the `tree_map` at `__init__.py:62` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:139-144`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
+`(1, None)`: the `tree_map` at `__init__.py:65` maps `y`'s `getitem` node to its `out_time_dim` 1 and `h`'s `getitem_1` node (a `CONST` carrying `extra["final_state"]`) to `None`. `concat_outputs` (`runner.py:139-144`) concatenates the successive `y`s along dim 1 and keeps only the last call's `h` (`items[-1]`) — exactly the offline final state.
 </details>
 
 **E3.** A model with a constant initial state: `self.g(x, self.h0)` with `h0 = nn.Parameter(torch.randn(1, 2, 4))`, then `result.init_state(5)`. What is the state's shape, and which `StateSpec` field explains it?

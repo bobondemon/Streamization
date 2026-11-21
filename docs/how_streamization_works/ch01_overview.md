@@ -112,8 +112,8 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | concept | code | note |
 |---|---|---|
 | entry point | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
-| stage calls | `__init__.py:56-58` | `classify_graph` → `analyze` → `build_graphs` |
-| result assembly | `__init__.py:63-70` | `StreamizeResult(...)`, then `Report.from_analysis` |
+| stage calls | `__init__.py:59-61` | `classify_graph` → `analyze` → `build_graphs` |
+| result assembly | `__init__.py:66-73` | `StreamizeResult(...)`, then `Report.from_analysis` |
 | result type | `streamization/temporal.py:162-191` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
 | equivalence check | `streamization/runner.py:148-177` `verify_equivalence` | used by every test |
@@ -121,9 +121,11 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 The heart of `streamize()`:
 
 ```python
-# streamization/__init__.py:50-58
+# streamization/__init__.py:51-61
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
+with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+    gm = banded_sdpa_as_window(gm, example_input, time_dim)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
     gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
