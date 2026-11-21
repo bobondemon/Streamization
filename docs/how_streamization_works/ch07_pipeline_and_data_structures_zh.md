@@ -59,7 +59,7 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 | 每個 node 的時間行為 | `temporal.py:28-52` `TemporalSpec` | 由 `registry.py` 的 handler 填入（第 9 章） |
 | `k_fwd` | `temporal.py:49-52` | `max(k_eff, s)`；`analysis.py:225` 與 `builder.py:40` 使用 |
 | 攜帶的 tensor | `temporal.py:55-105` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
-| 每個 node 的紀錄 | `temporal.py:117-159` `NodeInfo` | 在 `axis.py:348-350` 建立 |
+| 每個 node 的紀錄 | `temporal.py:117-159` `NodeInfo` | 在 `axis.py:358-360` 建立 |
 | 結果 | `temporal.py:162-191` `StreamizeResult` | `init_state`、`runner` |
 | 結果的額外屬性 | `__init__.py:68-71` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
 | 例外 | `streamization/errors.py:5-33` | 基底 + 3 個子類別，都帶 `(node, reason)` |
@@ -157,13 +157,13 @@ extra: dict = field(default_factory=dict)
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 381` | 這是 graph 的輸入；`S = 1, a = b = 0` |
 | `output` | `registry/handlers/pointwise.py:276` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
-| `outputs` | `registry/handlers/recurrent.py:38`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:235, 331`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
-| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
-| `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:322`、`registry/handlers/shape.py:44, 140` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
+| `outputs` | `registry/handlers/recurrent.py:38`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:235, 341`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
+| `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:342` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
+| `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:332`、`registry/handlers/shape.py:44, 140` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
 | `shape_of`、`rank` | `registry/handlers/shape.py:111, 132` | `registry/handlers/shape.py:40-42` | `x.shape` / `x.size()` 回傳的 tuple：哪一項是時間 |
-| `rewrite_time_size` | `registry/handlers/shape.py:231`（`view` / `reshape`） | `builder.py:215` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
+| `rewrite_time_size` | `registry/handlers/shape.py:243`（`view` / `reshape`） | `builder.py:215` | shape 的時間項要改寫成實際長度（第 12 章 §1.5） |
 | `rest_index` | `registry/handlers/shape.py:97, 101` | `builder.py:509` | 像 `x[:, :1, 1:]` 這種 crop 中，非時間維那部分的索引 |
-| `runs` | `axis.py:345` | `registry/handlers/context.py:54`、`analysis.py:265` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
+| `runs` | `axis.py:355` | `registry/handlers/context.py:54`、`analysis.py:265` | 這個 node 在第 8 章三次 `ShapeProp` 中量到的 shape |
 | `time_inputs` | `registry/handlers/helpers.py:77`, `registry/handlers/pointwise.py:135` | （報表 / 除錯） | 帶時間軸的輸入 `[(名稱, 時間維)]` |
 | `k`、`d` | `registry/handlers/window.py:18-19`、`registry/handlers/resample.py:16-17` | （報表 / 除錯） | 原始 kernel 大小與 dilation |
 | `h0`、`h0_value` | `registry/handlers/recurrent.py:37`、`analysis.py:401` | `analysis.py:293-299, 355` | RNN 的常數初始 state：`get_attr` node，以及從模型取出的 tensor（練習 E3） |
@@ -299,7 +299,7 @@ def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) 
 
 | 例外 | 意義 | 丟出處 |
 |---|---|---|
-| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:329, 333`（動態長度 / 最終 state 的規則）、`analysis.py:153, 288`、`builder.py:180, 185, 324`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:54`（大多是防禦性檢查） |
+| `UnsupportedOpError` | 這個 op 無法沿時間串流 | registry 的 handler（`registry.py`，共 50 處）、`axis.py:339, 343`（動態長度 / 最終 state 的規則）、`analysis.py:153, 288`、`builder.py:180, 185, 324`, `registry/recipes/emit.py:155`, `registry/recipes/builtin.py:54`（大多是防禦性檢查） |
 | `AxisTrackingError` | 時間軸無法追蹤過某個 node | `axis.py:41`（模型在第二個長度或 batch + 1 時跑不動）、`:92, 97`（rank 改變 / 多維同時變動）、`:228, 235, 255`（`_check` 一致性檢查）、`registry/handlers/helpers.py:58, 63, 87`, `registry/handlers/shape.py:92`, `registry/handlers/pointwise.py:131`（時間軸遺失）；`axis.py:181` 把它轉丟出去 |
 | `AlignmentError` | 多輸入 node 的輸入 `S` 不同（第 4 章） | 只有 `analysis.py:126` |
 

@@ -60,7 +60,7 @@
 * **Reflect / replicate / circular padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的 WINDOW；今天由 `_pad_spec`（`registry/handlers/window.py:166-167`）拒絕。`circular` 需要 *整條* 序列，留在 (a) 組。
 * **純因果 / block-wise attention（帶 KV cache）。** *有界視窗* attention 已經完成，而且不需要新的 `Kind`：`WindowAttention`（`ops/attention.py`）就是 `F.pad` 加 `Tensor.unfold`（一個 `past + future + 1` 幀的 WINDOW），softmax 作用在視窗維，所以第 `i` 幀看第 `i − past .. i + future` 幀，state 是最近 `past + future` 幀的 key / value，lookahead 是 `future`。補出來的格子用一個跟 key 一樣開視窗的 `valid` channel 遮掉，因為零 key 會搶走 softmax 的權重。仍然拒絕的：`past = None`（純因果：精確，但 cache 隨序列變長，沒有有界的 state 可給）、沒有 mask、或 mask 不是有界帶狀的沿時間融合 `scaled_dot_product_attention`（見下文）、block-wise mask（不是平移不變，只在 chunk 為 block 的倍數時成立，也就是 `length_step`）、絕對 / 旋轉位置編碼（需要「幀計數器」state）。只有無界 cache 才需要新的 `Kind`（例如 `ATTN`）。
 
-  帶狀 mask 的融合 op 會在分析之前改寫成這個視窗（`streamization/sdpa_rewrite.py`，由 `streamize()` 在 `normalize_exported` 之後執行）。手刻的滑動視窗（`arange`、比較運算）、最大長度 buffer 的切片（`self.band[:T, :T]`，經 `torch.export`）、或 ALiBi 這類相對位置 bias（float mask，每個 head 不同），都只是長度的函數。若 mask 的子圖從不讀取輸入的*值*，就單獨在幾個長度下求值，它必須是同一條 Toeplitz 帶 `bias[j − i]`：每個長度都一樣，而且 offset 0 沒有被遮掉。這樣它就精確等於 `window_attention(q, k, v, past, future, bias=..., scale=...)`。帶的位置是在至少四倍於其範圍的長度下找出來的，所以純因果（`tril`）會被認出是無界的，而不是一個很寬的視窗。是 `(T, T)` 但不是這種帶的 mask，會在 SDPA node 上連同原因一起被拒絕（「not a band」、「not a bounded band」、「does not let a frame attend to itself」）；被自身計算以外的 op 原地寫入的 mask 也一樣，因為單獨求值看不到那次寫入。帶狀 mask 的 `nn.MultiheadAttention` 經 `torch.export` 能走到改寫這一步，但它的 out-projection 以 time-major 把時間摺進 batch（`(T·B, E)`），摺疊軸的追蹤目前還不支援。
+  帶狀 mask 的融合 op 會在分析之前改寫成這個視窗（`streamization/sdpa_rewrite.py`，由 `streamize()` 在 `normalize_exported` 之後執行）。手刻的滑動視窗（`arange`、比較運算）、最大長度 buffer 的切片（`self.band[:T, :T]`，經 `torch.export`）、或 ALiBi 這類相對位置 bias（float mask，每個 head 不同），都只是長度的函數。若 mask 的子圖從不讀取輸入的*值*，就單獨在幾個長度下求值，它必須是同一條 Toeplitz 帶 `bias[j − i]`：每個長度都一樣，而且 offset 0 沒有被遮掉。這樣它就精確等於 `window_attention(q, k, v, past, future, bias=..., scale=...)`。帶的位置是在至少四倍於其範圍的長度下找出來的，所以純因果（`tril`）會被認出是無界的，而不是一個很寬的視窗。是 `(T, T)` 但不是這種帶的 mask，會在 SDPA node 上連同原因一起被拒絕（「not a band」、「not a bounded band」、「does not let a frame attend to itself」）；被自身計算以外的 op 原地寫入的 mask 也一樣，因為單獨求值看不到那次寫入。帶狀 mask 的 `nn.MultiheadAttention` 經 `torch.export` 可以串流（fx 會把這個 module 當成 leaf，因而拒絕）：改寫之後，它的 out-projection 仍以 *time-major* 把時間摺進 batch，`(T, B, E) -> (T·B, E)`，再用 `view` 摺回來。第 `t·B + b` 個 row 是第 `b` 筆的第 `t` 幀，所以摺疊與反摺疊之間的 row 就跟 dual-path RNN 的 batch-major 摺疊一樣是逐幀的，而 `c` 幀的 chunk 就是 `c·B` 個 row。`_fold_spec`（`registry/handlers/shape.py`）接受 batch 維在時間的任一側，並把順序記在 `extra["fold_major"]`；`_propagate_fold`（`axis.py`）把它沿著整個區域傳下去、拒絕混用兩種順序的 op，而反摺疊必須還原摺疊時的順序（zoo 條目 `mha_time_major_banded`、`bad_fold_order_swapped`、`bad_mixed_fold_orders`）。
 * **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:87-98`）已經會收集一個節點的多個輸入，但 placeholder 的處理假設只有一個（`registry/core.py:133-137`、`analysis.py:388`、`wrappers.py:110-112`），`StreamRunner.feed` 也只吃一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
 * **分數 rate 路徑上的精確 receptive-field 集合。** 把區間 `[a, b]` 換成逐輸出相位的集合（stride-`s` 的 CONVT 有 `s` 個區間）；`Report.receptive_field` 同時報聯集與各相位。
 * **window 範圍的量化統計量，以及 int8 state**（PT2E 之下尚未完成的項目；`docs/pt2e.md`）。在 `W` 幀的有限 window 上取的動態 scale 或 observer 統計量，就是 window 上的 reduction — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以它的 `[a, b]`、lookahead 與 FIFO 直接由第 3 / 6 章得出；目前整個 tensor 的形式由 `_dynamic_per_tensor`（`registry/handlers/quant.py:96-101`）拒絕，moving-average observer 由 `_observer`（`registry/handlers/quant.py:238-250`）拒絕。running 統計量則是因果的遞迴 state（`a = −inf`，和 RNN 一樣）。另外，量化 graph 的 FIFO 存的是 dequantize 後的 float 幀；把 state 移到 `dequantize` 之前就能存 int8，keeping buffer 降為四分之一。
@@ -74,7 +74,7 @@
 | shape 探測 | `axis.py:34-41` `_Prop.run_node` | AT：任何在 `2L` 或 `B+1` *崩潰* 的 op（`Linear(T, ·)`） |
 | 時間軸推斷 | `axis.py:89-99` `_varying_dim` | AT：rank 隨 `L` 改變；超過一個維度隨之變動 |
 | 動態整數 | `axis.py:261-262`、`:274-284` | 由 `size(time)` 導出的整數餵給 view/reshape/expand/整數算術以外的東西 |
-| RNN 最終 state | `axis.py:330-333` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
+| RNN 最終 state | `axis.py:340-343` | `output` 以外的任何 `h_n` / `c_n` 消費者 |
 | 長度檢查 | `axis.py:211-223` `_expected_out_len`、`:225-255` `_check` | AT：spec 的 `L → L'` 不符其 `Kind` 規則（`flatten`、寫錯的 handler，§3.3） |
 | 禁止表 | `registry/handlers/names.py:61-73` `_FORBIDDEN_FNS`、`registry/handlers/names.py:74-79` `_FORBIDDEN_METHODS`、`registry/handlers/names.py:80-94` `_FORBIDDEN_MODULES` | attention、adaptive pool、fft/stft、sort/topk、split/chunk、`*Cell`、reflect/replicate/circular pad、Embedding … |
 | 帶 `dim` 的 op | `registry/handlers/names.py:48-59` 表 → `_dim_op` `registry/handlers/pointwise.py:26-50` | 沿時間的 reduction / softmax / flip / roll / cumprod / cat / stack；`dim=None` 的 reduction |
@@ -89,7 +89,7 @@
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
 | rate / builder | `analysis.py:123-126`；`builder.py:180`、`builder.py:185`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
-拒絕語料庫 `model_zoo/unsupported.py`（23 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
+拒絕語料庫 `model_zoo/unsupported.py`（27 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
 | 模型 | 行 | 錯誤 | 在哪個節點 / 為什麼 |
 |---|---|---|---|
@@ -116,6 +116,10 @@
 | `bad_rnn_over_folded_time` | `:157` | `UnsupportedOpError` | `g`：`_framewise_rnn`，RNN 的序列維就是摺疊的 batch⊗time 維 (b) |
 | `bad_folded_output` | `:172` | `UnsupportedOpError` | `output`：回傳摺疊的 tensor，它的 chunk 無法串接回去 (b) |
 | `bad_folded_sync` | `:178` | `UnsupportedOpError` | `add`：摺疊 tensor 上的 delay line（analysis，pass 2） (b) |
+| `bad_rnn_over_time_major_fold` | `:194` | `UnsupportedOpError` | `g`：同 `bad_rnn_over_folded_time`，但 row 是 time-major 的 `(t, b)` (b) |
+| `bad_conv_over_time_major_fold` | `:209` | `UnsupportedOpError` | `c`：`_propagate_fold`，沿摺疊 row 的 window op (b) |
+| `bad_fold_order_swapped` | `:225` | `UnsupportedOpError` | `reshape_1`：`_fold_spec`，把 time-major 摺疊當成 `(B, T)` 摺回 (b) |
+| `bad_mixed_fold_orders` | `:235` | `UnsupportedOpError` | `add`：`_propagate_fold`，把 batch-major 與 time-major 摺疊相加 (b) |
 
 通用的禁止 handler 很小 —— 只在有帶時間軸的輸入時才觸發，所以同一個 op 用在常數上仍然允許：
 
@@ -145,7 +149,7 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     return k, s, p, d
 ```
 
-`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:274-284`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry/handlers/shape.py:32`、`:35`）只能被 `output` 消費（`axis.py:330-333`）。
+`classify_graph` 的兩條 graph 層級規則不綁定單一 op：帶 `dyn_time` 的整數只能流到 `_DYN_OK_METHODS` / `_DYN_OK_FUNCTIONS`（`view`、`reshape`、`expand`、`new_*`、`size`、`torch.reshape`）、整數算術或 `output`（`axis.py:274-284`）；標記 `final_state` 的 `getitem` 結果（RNN 的 `h_n` / `c_n`，`registry/handlers/shape.py:32`、`:35`）只能被 `output` 消費（`axis.py:340-343`）。
 
 兩個擴充點。兩者都註冊在最上層的 `P_USER` band，所以註冊的型別會贏過它自己或其父類別的內建（或禁止）項目（第 9 章 §2.10）：
 
@@ -229,7 +233,7 @@ bad_flatten_time             AxisTrackingError  node 'body_1': fails when the se
 bad_final_hidden_reuse       UnsupportedOpError node 'transpose': consumes the final RNN state 'getitem_1' (only the graph output may)
 ```
 
-三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry/handlers/pointwise.py:51`）、`2L` shape 探測（`axis.py:41` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:333`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下 —— 下面第一行驗證這點；接著對 zoo 裡全部 23 個拒絕模型印出例外型別與出錯的節點（§2 的表）：
+三個不同的偵測器分別觸發：registry handler（`_dim_op`，`registry/handlers/pointwise.py:51`）、`2L` shape 探測（`axis.py:41` —— 注意節點是 *Linear* 而不是 `Flatten`：`(1, 80)` 已塞不進 `40 × 3`），以及 `classify_graph` 的 graph 層級規則（`axis.py:343`）。若沒有那個 `Linear`，單獨的 `Flatten` 會改由長度檢查攔下 —— 下面第一行驗證這點；接著對 zoo 裡全部 27 個拒絕模型印出例外型別與出錯的節點（§2 的表）：
 
 ```python
 from model_zoo import Seq, ZOO, unsupported
@@ -272,6 +276,10 @@ bad_lstm_cell                  UnsupportedOpError getitem
 bad_rnn_over_folded_time       UnsupportedOpError g
 bad_folded_output              UnsupportedOpError output
 bad_folded_sync                UnsupportedOpError add
+bad_rnn_over_time_major_fold   UnsupportedOpError g
+bad_conv_over_time_major_fold  UnsupportedOpError c
+bad_fold_order_swapped         UnsupportedOpError reshape_1
+bad_mixed_fold_orders          UnsupportedOpError add
 ```
 
 `Flatten(1)` 把 `(1, 2, 20)` 變成 `(1, 40)`：shape run 看到的變動維度長度是 40，而 LAYOUT 規則預期輸出長度等於輸入的 20。

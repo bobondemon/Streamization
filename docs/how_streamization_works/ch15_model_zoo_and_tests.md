@@ -23,7 +23,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 
 | field | meaning | who uses it |
 |---|---|---|
-| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 23 models of `unsupported.py` |
+| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 27 models of `unsupported.py` |
 | `hops` | override the default hop set (slow or large models) | the 8 image backbones (`[32, 64]`), Demucs (`[256, 512, 257, 853]`) |
 | `length_step` | passed to `streamize()` for models valid only at `L0 + k·P` | Demucs (`256`), ch16 |
 | `batch_dim` | `None` for unbatched inputs | `conv_unbatched`, `gru_unbatched` |
@@ -69,7 +69,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
 | stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 142 |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 147 |
 | the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
 | zoo tests | `tests/test_model_zoo.py:11`, `:24` | 76 streamed + 23 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -242,7 +242,7 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 142
+len(ZOO) = 147
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
@@ -250,14 +250,14 @@ layout               9  ok=9 err=0
 rnn                 10  ok=10 err=0
 upsample            12  ok=12 err=0
 speech               8  ok=8 err=0
-unsupported         23  ok=0 err=23
+unsupported         27  ok=0 err=27
 pretrained_demucs    1  ok=1 err=0
 pretrained_gtcrn     1  ok=1 err=0
 rf_backbones         8  ok=8 err=0
 dbmif                6  ok=3 err=3
 norms_and_factories  8  ok=6 err=2
 cumulative          18  ok=15 err=3
-attention           11  ok=9 err=2
+attention           12  ok=10 err=2
 ```
 
 | file | # | models — and the one thing each exercises |
@@ -269,16 +269,16 @@ attention           11  ok=9 err=2
 | `rnn.py` | 10 | `gru_batch_first`, `lstm_time_first_2layers`, `rnn_tanh_returns_hn` (final state as output), `lstm_returns_state_tuple`, `gru_unbatched`, `lstm_constant_h0` (`get_attr` h0), `crnn` (the ch01 example), `gru_after_valid_conv_warmup` (empty chunks into the GRU), `lstm_proj_residual` (`proj_size` + sync), `gru_then_conv_then_lstm` |
 | `upsample.py` | 12 | `convt_basic`, `convt_output_padding`, `convt_big_padding` (`hold` state), `convt_k_lt_s`, `convt_dilated_groups`, `convt_no_bias_functional`, `convt2d_time_w`, `convt2d_time_h`, `upsample_nearest_x2_x3` (`nearest` and `nearest-exact`), `upsample_functional_2d`, `unet_convt` (used by `test_report.py`), `autoencoder_pool_convt` |
 | `speech.py` | 8 | `spectrogram_crnn` (Conv2d front-end, time = dim 2), `tasnet_like_separator` (causal TCN + mask + convT decoder), `wavenet_gated`, `enhancement_encoder_decoder` (GRU bottleneck on a 2-d map), `vad_time_first`, `multi_rate_fusion` (rates 1, 1/4 fused back at 1), `dual_path_rnn` and `framewise_fold_flatten` (time folded into the batch dim for an intra-frame bidirectional RNN) |
-| `unsupported.py` | 23 | every rejected pattern, one per model — the subject of ch18 |
+| `unsupported.py` | 27 | every rejected pattern, one per model — the subject of ch18 |
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
 | `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained` (GTCRN, ICASSP 2024; `time_dim=2` on an STFT, `ZooUnavailable` without network) |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
 | `dbmif.py` | 6 | `dbmif_stream`, `dbmif_stream_cumulative`, `dbmif_stream_ema` (a structure-faithful DBMIF backbone with random weights and its causal / running-statistics variants); `dbmif_orig_reflect_pad`, `dbmif_orig_global_avg_pool`, `dbmif_orig_groupnorm` must be rejected (`no_export`, `length_step` multiple) |
 | `norms_and_factories.py` | 8 | `like_factories`, `groupnorm_framewise`, `instancenorm_framewise`, `functional_norms_framewise`, `groupnorm_time_major`, `weight_norm_convs`; `bad_instancenorm_over_time` and `bad_functional_group_norm_over_time` must be rejected |
 | `cumulative.py` | 18 | running / sliding statistics over time: `cumsum_time`, `cumulative_mean(_2d)`, `cumulative_layernorm(_no_affine)`, `linear_scan_ops`, `ema(_2d)`, `sliding_stats_*`, `unfold_time_window`, `unfold_other_dim`, `tuple_reductions` (`Kind.SCAN` / `WINDOW`); `bad_cumprod_over_time`, `bad_cumsum_over_folded_time`, `bad_nn_unfold` must be rejected |
-| `attention.py` | 11 | bounded-window attention: `window_attention_causal`, `window_attention_lookahead` (SYNC on the residual), `window_attention_stack` (lookaheads add), `window_attention_after_conv` (time axis through a transpose), `window_attention_function`; fused SDPA with no frame mixing: `sdpa_over_frequency` (time on a batch dim), `sdpa_query_memory` (time on the query axis only); fused SDPA with a banded mask, rewritten to `window_attention`: `sdpa_sliding_window` (a bool window after a conv), `sdpa_alibi_causal` (a per-head float bias and `scale`); `bad_causal_sdpa` (unbounded cache) and `bad_sdpa_block_mask` (not a band) must be rejected |
+| `attention.py` | 12 | bounded-window attention: `window_attention_causal`, `window_attention_lookahead` (SYNC on the residual), `window_attention_stack` (lookaheads add), `window_attention_after_conv` (time axis through a transpose), `window_attention_function`; fused SDPA with no frame mixing: `sdpa_over_frequency` (time on a batch dim), `sdpa_query_memory` (time on the query axis only); fused SDPA with a banded mask, rewritten to `window_attention`: `sdpa_sliding_window` (a bool window after a conv), `sdpa_alibi_causal` (a per-head float bias and `scale`), `mha_time_major_banded` (`nn.MultiheadAttention`'s data path written out: the out-projection on the time-major fold `(T·B, E)`); `bad_causal_sdpa` (unbounded cache) and `bad_sdpa_block_mask` (not a band) must be rejected |
 
-109 models are streamed, 33 must fail. `test_model_zoo.py` therefore yields 142 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 1153 tests:
+110 models are streamed, 37 must fail. `test_model_zoo.py` therefore yields 147 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 1153 tests:
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings

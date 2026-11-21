@@ -57,7 +57,7 @@
 | 各 Kind 的長度規則 | `axis.py:211-223` `_expected_out_len` | |
 | 一致性檢查 | `axis.py:225-255` `_check` | 三個丟出點（228、235、255） |
 | 動態長度規則 | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`、`_DYN_OK_FUNCTIONS` |
-| 最終 state 規則 | `axis.py:330-333` | |
+| 最終 state 規則 | `axis.py:340-343` | |
 | 主迴圈 | `axis.py:267-303` `classify_graph` | 先引數規則，再 handler，再延後錯誤，再 `_check` |
 
 ### 2.1 `_Prop`：會怪對 node 的 `ShapeProp`

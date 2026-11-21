@@ -57,7 +57,7 @@ In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *
 | per-kind length rules | `axis.py:211-223` `_expected_out_len` | |
 | consistency check | `axis.py:225-255` `_check` | three raise sites (228, 235, 255) |
 | dynamic-length rule | `axis.py:258-259, 275-284` | `_DYN_OK_METHODS`, `_DYN_OK_FUNCTIONS` |
-| final-state rule | `axis.py:330-333` | |
+| final-state rule | `axis.py:340-343` | |
 | main loop | `axis.py:267-303` `classify_graph` | argument rules, then handler, then deferred errors, then `_check` |
 
 ### 2.1 `_Prop`: a `ShapeProp` that blames the right node

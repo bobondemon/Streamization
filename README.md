@@ -132,7 +132,9 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
   (`(B·F, T, C)`, one sequence per frequency)
 * time folded into the batch dim, `(B, T, F, C) -> (B·T, F, C)` by `reshape` / `view` / `flatten`: the rows are
   batch-major frames, so everything until the inverse reshape must be frame-wise -- pointwise / layout ops and RNNs
-  (bidirectional too) whose *batch* those rows are, as in the intra-frame path of a dual-path RNN
+  (bidirectional too) whose *batch* those rows are, as in the intra-frame path of a dual-path RNN. The time-major fold
+  `(T, B, E) -> (T·B, E)` of `nn.MultiheadAttention`'s out-projection works the same way; the unfold must restore the
+  order the fold used
 * `ConvTranspose1d / 2d` (overlap-add, or the sub-pixel rewrite), `nn.Upsample / F.interpolate` (`nearest`, integer
   factor), and a reshape / flatten that interleaves time with inner dims (`(…, T, s) -> (…, T·s)`, rate × s)
 * running statistics over time, which are causal and stream with one accumulator frame (`Kind.SCAN`): `torch.cumsum` along
@@ -152,12 +154,13 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
 * fused self-attention over time whose `attn_mask` is a bounded band computed from the length alone (a sliding window
   built from `arange`, `self.band[:T, :T]` through `torch.export`, a per-head ALiBi bias): `streamize` checks the mask
   at several lengths and rewrites the op into `window_attention(q, k, v, past, future, bias=..., scale=...)`, exactly.
-  A mask that is not such a band is refused at the SDPA node, with the reason
+  A mask that is not such a band is refused at the SDPA node, with the reason. `nn.MultiheadAttention` with such a mask
+  streams through `export_for_streaming` (fx cannot trace the module)
 * `GroupNorm` / `InstanceNorm` when time is the batch dim (frames folded into it); `max / min / median(dim)` with their
   `(values, indices)`; `zeros_like / ones_like / full_like`; `weight_norm` (folded into the weight on `export_for_streaming`)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
-whole sequence (attention over time: `nn.MultiheadAttention`, `F.scaled_dot_product_attention` with time on the key axis and no banded mask, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
+whole sequence (attention over time: `nn.MultiheadAttention` / `F.scaled_dot_product_attention` with time on the key axis and no banded mask, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
 positional `arange`), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
@@ -277,7 +280,7 @@ STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one ST
 
 ## Model zoo
 
-`model_zoo/` holds 142 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+`model_zoo/` holds 147 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
 composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
@@ -360,8 +363,8 @@ ported yet.
 * Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
 * Plain causal attention (an unbounded KV cache) and block-wise attention (currently rejected; bounded-window attention
   is supported through `WindowAttention` and a fused SDPA with a banded mask).
-* `nn.MultiheadAttention` with a banded mask through `torch.export`: the mask is rewritten, but its out-projection folds
-  time into the batch time-major (`(T·B, E)`), which the folded-axis tracking does not support yet.
+* ~~`nn.MultiheadAttention` with a banded mask through `torch.export`~~ (done: its out-projection's time-major fold
+  `(T·B, E)` is tracked like the batch-major one).
 * Conv / pool over frames folded into the batch dim (a per-frame CNN over frequency): frame-wise like the folded
   RNN, but rejected today because the window handlers look for time on a spatial axis.
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
