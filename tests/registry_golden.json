@@ -461,7 +461,7 @@
   "torch._ops.aten.aten::rsub.Scalar": "elementwisespec",
   "torch._ops.aten.aten::rsub.Tensor": "elementwisespec",
   "torch._ops.aten.aten::scalar_tensor": "constspec",
-  "torch._ops.aten.aten::scaled_dot_product_attention": "forbidden(reason='attention over the time axis is not streamable')",
+  "torch._ops.aten.aten::scaled_dot_product_attention": "sdpa",
   "torch._ops.aten.aten::scatter.reduce": "forbidden(reason='gather/scatter are not supported')",
   "torch._ops.aten.aten::scatter.src": "forbidden(reason='gather/scatter are not supported')",
   "torch._ops.aten.aten::scatter.value": "forbidden(reason='gather/scatter are not supported')",
@@ -778,7 +778,7 @@
   "torch._ops.aten.packet.aten::rsqrt": "elementwisespec",
   "torch._ops.aten.packet.aten::rsub": "elementwisespec",
   "torch._ops.aten.packet.aten::scalar_tensor": "constspec",
-  "torch._ops.aten.packet.aten::scaled_dot_product_attention": "forbidden(reason='attention over the time axis is not streamable')",
+  "torch._ops.aten.packet.aten::scaled_dot_product_attention": "sdpa",
   "torch._ops.aten.packet.aten::scatter": "forbidden(reason='gather/scatter are not supported')",
   "torch._ops.aten.packet.aten::select": "select",
   "torch._ops.aten.packet.aten::selu": "elementwisespec",
@@ -967,7 +967,7 @@
   "torch.nn.functional.relu": "elementwisespec",
   "torch.nn.functional.relu6": "elementwisespec",
   "torch.nn.functional.relu_|torch.relu_": "elementwisespec",
-  "torch.nn.functional.scaled_dot_product_attention": "forbidden(reason='attention over the time axis is not streamable')",
+  "torch.nn.functional.scaled_dot_product_attention": "sdpa",
   "torch.nn.functional.selu": "elementwisespec",
   "torch.nn.functional.sigmoid": "elementwisespec",
   "torch.nn.functional.silu": "elementwisespec",
@@ -2395,6 +2395,26 @@
     "hx",
     "outputs",
     "rnn"
+   ]
+  ],
+  "sdpa": [
+   "sdpa",
+   [],
+   [
+    "' has no time axis but varies along it (size ",
+    "' time axis misaligned with output",
+    ")",
+    "_sdpa.<locals>.<dictcomp>",
+    "_sdpa.<locals>.<listcomp>",
+    "attention over the time axis is not streamable",
+    "dropout_p",
+    "dropout_p != 0 (scaled_dot_product_attention applies dropout even in eval)",
+    "input '",
+    "is_causal",
+    "is_causal over the time axis is not streamable",
+    "scaled_dot_product_attention, streamable only when no frame attends to another frame.\n\n    q / k / v are (..., L, E) / (..., S, E) / (..., S, Ev), the mask (..., L, S). Two layouts keep each output\n    frame a function of its own input frame: time on a batch dim of every operand (attention within a frame,\n    e.g. over frequency bins), or time on q's L dim with key / value free of time (each frame queries a fixed\n    memory). Time on S means attending across frames: refused, the same as for nn.MultiheadAttention.\n    ",
+    "time axis lost in scaled_dot_product_attention",
+    "time_inputs"
    ]
   ],
   "select": [

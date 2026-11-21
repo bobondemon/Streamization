@@ -69,7 +69,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | 註冊 | `model_zoo/__init__.py:35-43` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
 | 查詢 | `model_zoo/__init__.py:46` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
 | 穩定名稱 | `model_zoo/__init__.py:53` `Seq` | node 為 `body_0`、`body_1`、… |
-| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 137 個 |
+| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 139 個 |
 | oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop 集合在第 37 行，隨機切塊在 39-46 行 |
 | zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 76 個串流 + 23 個預期報錯 |
 | 閉式解 | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -242,7 +242,7 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 137
+len(ZOO) = 139
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
@@ -257,7 +257,7 @@ rf_backbones         8  ok=8 err=0
 dbmif                6  ok=3 err=3
 norms_and_factories  8  ok=6 err=2
 cumulative          18  ok=15 err=3
-attention            6  ok=5 err=1
+attention            8  ok=7 err=1
 ```
 
 | 檔案 | # | 模型 —— 以及每個模型針對的那一件事 |
@@ -276,9 +276,9 @@ attention            6  ok=5 err=1
 | `dbmif.py` | 6 | `dbmif_stream`、`dbmif_stream_cumulative`、`dbmif_stream_ema`（結構忠實的 DBMIF backbone，隨機權重，及其因果 / running statistics 變體）；`dbmif_orig_reflect_pad`、`dbmif_orig_global_avg_pool`、`dbmif_orig_groupnorm` 必須被拒絕（`no_export`、`length_step` 倍數） |
 | `norms_and_factories.py` | 8 | `like_factories`、`groupnorm_framewise`、`instancenorm_framewise`、`functional_norms_framewise`、`groupnorm_time_major`、`weight_norm_convs`；`bad_instancenorm_over_time`、`bad_functional_group_norm_over_time` 必須被拒絕 |
 | `cumulative.py` | 18 | 沿時間的 running / sliding 統計：`cumsum_time`、`cumulative_mean(_2d)`、`cumulative_layernorm(_no_affine)`、`linear_scan_ops`、`ema(_2d)`、`sliding_stats_*`、`unfold_time_window`、`unfold_other_dim`、`tuple_reductions`（`Kind.SCAN` / `WINDOW`）；`bad_cumprod_over_time`、`bad_cumsum_over_folded_time`、`bad_nn_unfold` 必須被拒絕 |
-| `attention.py` | 6 | 有界視窗 attention：`window_attention_causal`、`window_attention_lookahead`（殘差的 SYNC）、`window_attention_stack`（lookahead 相加）、`window_attention_after_conv`（時間軸經過 transpose）、`window_attention_function`；`bad_causal_sdpa` 必須被拒絕（cache 無上界） |
+| `attention.py` | 8 | 有界視窗 attention：`window_attention_causal`、`window_attention_lookahead`（殘差的 SYNC）、`window_attention_stack`（lookahead 相加）、`window_attention_after_conv`（時間軸經過 transpose）、`window_attention_function`；沒有幀間混合的融合 SDPA：`sdpa_over_frequency`（時間在 batch 維）、`sdpa_query_memory`（時間只在 query 軸）；`bad_causal_sdpa` 必須被拒絕（cache 無上界） |
 
-105 個模型要串流、32 個必須失敗，所以 `test_model_zoo.py` 產生 137 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 1153 個測試：
+107 個模型要串流、32 個必須失敗，所以 `test_model_zoo.py` 產生 139 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 1153 個測試：
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings

@@ -12,7 +12,7 @@ is the sibling `recipes` package.
     resample   transposed conv / upsample  -> Kind.CONVT / UPSAMPLE, plus `convt_spec`,
                `upsample_spec`
     recurrent  nn.RNN / GRU / LSTM and their ATen ops -> Kind.RNN
-    pointwise  elementwise, reductions, norms, Linear, matmul, GLU
+    pointwise  elementwise, reductions, norms, Linear, matmul, SDPA, GLU
     shape      getitem / getattr / size / int arithmetic / view
     aten       the same ops as torch.export writes them (OpOverload targets, schema order)
     quant      PT2E quantize / dequantize ops and observer / FakeQuantize modules

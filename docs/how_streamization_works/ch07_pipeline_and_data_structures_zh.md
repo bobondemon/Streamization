@@ -153,7 +153,7 @@ extra: dict = field(default_factory=dict)
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 381` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:226` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `output` | `registry/handlers/pointwise.py:275` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
 | `outputs` | `registry/handlers/recurrent.py:38`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:235, 331`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
 | `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
 | `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:322`、`registry/handlers/shape.py:44, 140` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
