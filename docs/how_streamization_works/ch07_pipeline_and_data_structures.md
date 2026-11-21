@@ -153,7 +153,7 @@ Field by field:
 | key | set at | read at | meaning |
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`, `analysis.py:113, 194, 381` | this is the graph input; `S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:226` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
+| `output` | `registry/handlers/pointwise.py:275` | `axis.py:230`, `analysis.py:111, 192` | this is the `output` node; every analysis pass skips it |
 | `outputs` | `registry/handlers/recurrent.py:38` (RNN) | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`, `axis.py:235, 331`, `analysis.py:119` | a node returning a tuple: the time dim of each element, e.g. `[1, None]` for a GRU |
 | `final_state_outputs`, `final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:332` | an RNN's final hidden state: may only be returned as a graph output, not used by another op (chapter 8) |
 | `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:322`, `registry/handlers/shape.py:44, 140` | a Python int equal to the (per-call varying) time length, e.g. `x.size(-1)` (chapter 8) |

@@ -146,11 +146,14 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
   `window_attention(q, k, v, past, future)` on `(..., T, D)`. Frame `i` attends to frames `i - past .. i + future`; it is built from `F.pad` and
   `Tensor.unfold` (plain window ops) with the softmax over the window dim, so the state is the last `past + future` keys / values and `future` frames of
   lookahead delay the output. `past` must be a finite int: plain causal attention is exact, but its cache grows with the sequence, so it is refused
+* fused `F.scaled_dot_product_attention` (and its ATen form in an exported graph) when no frame attends to another: time on a
+  batch dim of q, k, v (attention within a frame, e.g. across frequency bins) or on q's query axis with key / value free of time
+  (each frame queries a fixed memory). Time on the key axis, `is_causal=True` over time and `dropout_p > 0` stay rejected
 * `GroupNorm` / `InstanceNorm` when time is the batch dim (frames folded into it); `max / min / median(dim)` with their
   `(values, indices)`; `zeros_like / ones_like / full_like`; `weight_norm` (folded into the weight on `export_for_streaming`)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
-whole sequence (unbounded attention: `F.scaled_dot_product_attention` / `nn.MultiheadAttention`, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
+whole sequence (attention over time: `nn.MultiheadAttention`, `F.scaled_dot_product_attention` with time on the key axis, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
 positional `arange`), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
@@ -270,7 +273,7 @@ STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one ST
 
 ## Model zoo
 
-`model_zoo/` holds 137 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+`model_zoo/` holds 139 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
 composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
@@ -351,8 +354,9 @@ ported yet.
 ## Roadmap / TODO
 
 * Linear / bilinear interpolation, `ceil_mode` pooling, reflect / replicate / circular padding.
-* Plain causal attention (an unbounded KV cache), block-wise attention and fused `scaled_dot_product_attention` (currently rejected; bounded-window
-  attention is supported through `WindowAttention`).
+* Plain causal attention (an unbounded KV cache), block-wise attention, and fused `scaled_dot_product_attention` /
+  `nn.MultiheadAttention` over time with a banded `attn_mask` (currently rejected; bounded-window attention is supported
+  through `WindowAttention`, and the fused op when time is not on its key axis).
 * Conv / pool over frames folded into the batch dim (a per-frame CNN over frequency): frame-wise like the folded
   RNN, but rejected today because the window handlers look for time on a spatial axis.
 * Multiple time-bearing inputs; `init_state` with a different batch size when the model carries a constant `h0`.
