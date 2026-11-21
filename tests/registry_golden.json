@@ -2401,6 +2401,8 @@
    "sdpa",
    [],
    [
+    "",
+    " (",
     "' has no time axis but varies along it (size ",
     "' time axis misaligned with output",
     ")",
@@ -2413,6 +2415,7 @@
     "is_causal",
     "is_causal over the time axis is not streamable",
     "scaled_dot_product_attention, streamable only when no frame attends to another frame.\n\n    q / k / v are (..., L, E) / (..., S, E) / (..., S, Ev), the mask (..., L, S). Two layouts keep each output\n    frame a function of its own input frame: time on a batch dim of every operand (attention within a frame,\n    e.g. over frequency bins), or time on q's L dim with key / value free of time (each frame queries a fixed\n    memory). Time on S means attending across frames: refused, the same as for nn.MultiheadAttention.\n    ",
+    "sdpa_band_rejected",
     "time axis lost in scaled_dot_product_attention",
     "time_inputs"
    ]

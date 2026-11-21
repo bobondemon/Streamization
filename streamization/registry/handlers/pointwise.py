@@ -156,7 +156,8 @@ def _sdpa(ctx: NodeCtx) -> TemporalSpec:
         return const_spec(ctx)
     for r, x, t in timed:                               # rank minus time dim: 1 is E (or S), 2 is L (or S), >= 3 batch
         if r in ("key", "value") and tensor_rank(ctx.in_shape(x)) - t <= 2:
-            raise ctx.err("attention over the time axis is not streamable")
+            why = ctx.node.meta.get("sdpa_band_rejected")     # set by sdpa_rewrite when a mask was not a band
+            raise ctx.err("attention over the time axis is not streamable" + (f" ({why})" if why else ""))
     out_t, out_rank = ctx.out_time_dim, ctx.out_rank
     if out_t is None or out_rank is None:
         raise AxisTrackingError(ctx.name, "time axis lost in scaled_dot_product_attention")
