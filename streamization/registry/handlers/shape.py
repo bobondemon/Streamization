@@ -189,11 +189,13 @@ def _fold_spec(ctx: NodeCtx, rewrite_size: bool) -> Optional[TemporalSpec]:
 
     Row-major, (P..., B, T, R...) -> (P'..., B*T, R'...) with prod(P) == prod(P') and prod(R) == prod(R')
     puts frame t of batch item b in row b*T + t: batch-major, so the rows of a chunk are *not* a stretch of
-    the offline rows unless B == 1. Such a "folded" tensor is only ever fed to ops that treat that dim as a
-    batch -- every row (frame) on its own, the intra-frame RNN of a dual-path model -- until the inverse
-    reshape (P'..., B*T, R'...) -> (P..., B, T, R...) brings time back. The chunk's rows are then its own
-    B*T_chunk frames in the same order, so the region streams as a pointwise op. The output is marked
-    extra["folded"]; `axis.classify_graph` keeps anything that is not frame-wise out of the region.
+    the offline rows unless B == 1. The time-major fold (P..., T, B, R...) -> (P'..., T*B, R'...) of an
+    nn.MultiheadAttention (its out-projection runs on (T*B, E)) puts it in row t*B + b instead. Either way such
+    a "folded" tensor is only ever fed to ops that treat that dim as a batch -- every row (frame) on its own,
+    the intra-frame RNN of a dual-path model -- until the inverse reshape brings time back, in the same order.
+    The chunk's rows are then its own B*T_chunk frames in the same order, so the region streams as a pointwise
+    op. The output is marked extra["folded"], and extra["fold_major"] ("batch" / "time") records the row order
+    an unfold must restore; `axis.classify_graph` keeps anything that is not frame-wise out of the region.
     """
     a, t = single_time_input(ctx)
     t_out, b_out = ctx.out_time_dim, ctx.runs.batch_dim
@@ -206,16 +208,26 @@ def _fold_spec(ctx: NodeCtx, rewrite_size: bool) -> Optional[TemporalSpec]:
     extra = {"rewrite_time_size": rewrite_size}
     if not ia.spec.extra.get("folded"):
         b = ia.batch_dim
-        if b is None or b + 1 != t or b_out != t_out:
+        if b is None or abs(b - t) != 1 or b_out != t_out:
             return None
-        if _prod(fi[:b]) == _prod(fo[:t_out]) and fo[t_out] == fi[b] * fi[t] and _prod(fi[t + 1:]) == _prod(fo[t_out + 1:]):
-            return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out, extra={**extra, "folded": True, "fold": ("fold", b)})
+        outer, inner = min(b, t), max(b, t)
+        if _prod(fi[:outer]) == _prod(fo[:t_out]) and fo[t_out] == fi[b] * fi[t] \
+                and _prod(fi[inner + 1:]) == _prod(fo[t_out + 1:]):
+            major = "batch" if b < t else "time"
+            return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out,
+                                extra={**extra, "folded": True, "fold_major": major, "fold": ("fold", b)})
         return None
-    if b_out is not None and b_out + 1 == t_out and _prod(fi[:t]) == _prod(fo[:b_out]) \
-            and fi[t] == fo[b_out] * fo[t_out] and _prod(fi[t + 1:]) == _prod(fo[t_out + 1:]):
-        return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out, extra={**extra, "folded": False, "fold": ("unfold", b_out)})
+    major = ia.spec.extra.get("fold_major", "batch")
+    if b_out is not None and abs(b_out - t_out) == 1:
+        outer, inner = min(b_out, t_out), max(b_out, t_out)
+        if _prod(fi[:t]) == _prod(fo[:outer]) and fi[t] == fo[b_out] * fo[t_out] \
+                and _prod(fi[t + 1:]) == _prod(fo[inner + 1:]):
+            if ("batch" if b_out < t_out else "time") != major:
+                raise ctx.err(f"unfolds a {major}-major fold of time into the batch dim in the other order")
+            return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out,
+                                extra={**extra, "folded": False, "fold": ("unfold", b_out)})
     if b_out == t_out and fo[t_out] == fi[t] and _prod(fi[:t]) == _prod(fo[:t_out]) and _prod(fi[t + 1:]) == _prod(fo[t_out + 1:]):
-        return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out, extra={**extra, "folded": True})
+        return TemporalSpec(Kind.LAYOUT, time_dim=t, out_time_dim=t_out, extra={**extra, "folded": True, "fold_major": major})
     raise ctx.err("reshape of a tensor whose time axis is folded into the batch dim must keep that dim or "
                   "unfold it back into (batch, time)")
 
@@ -234,7 +246,7 @@ def _view(ctx: NodeCtx) -> TemporalSpec:
 
 def _flatten(ctx: NodeCtx) -> TemporalSpec:
     """flatten / nn.Flatten: an interleave when it merges time with inner dims, a fold when it merges time
-    into the batch dim just outside it, else a layout op."""
+    with the batch dim next to it, else a layout op."""
     folded = _fold_spec(ctx, rewrite_size=False)
     if folded is not None:
         return folded

@@ -166,3 +166,27 @@ def bad_sdpa_block_mask():
             q = x.unsqueeze(1)
             return F.scaled_dot_product_attention(q, q, q, attn_mask=i[None, :] <= i[:, None]).squeeze(1)
     return M()
+
+
+@register("mha_time_major_banded", randn(2, 30, 8), time_dim=1, tags={"attention", "fold"})
+def mha_time_major_banded():
+    """nn.MultiheadAttention(batch_first=True)'s own data path, written out because fx cannot trace the module:
+    time-major (T, B, E), heads folded with the batch, a banded float mask (3 back, 1 ahead), and the
+    out-projection on the time-major fold (T*B, E) and back. The exported module itself: tests/test_time_major_fold.py."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.in_proj = nn.Linear(8, 24)
+            self.out_proj = nn.Linear(8, 8)
+
+        def forward(self, x):                                      # (B, T, 8)
+            B, T = x.shape[0], x.shape[1]
+            qkv = self.in_proj(x.transpose(0, 1)).unflatten(-1, (3, 8))           # (T, B, 3, 8)
+            q, k, v = (qkv[:, :, j].reshape(T, B * 2, 4).transpose(0, 1).reshape(B, 2, T, 4) for j in range(3))
+            i = torch.arange(T, device=x.device)
+            d = i[None, :] - i[:, None]                            # j - i
+            mask = torch.zeros_like(d, dtype=x.dtype).masked_fill(~((d >= -3) & (d <= 1)), float("-inf"))
+            o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)           # (B, 2, T, 4)
+            o = o.permute(2, 0, 1, 3).reshape(T * B, 8)            # time-major fold: row t*B + b
+            return self.out_proj(o).view(T, B, 8).transpose(0, 1)
+    return M()

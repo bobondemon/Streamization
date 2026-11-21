@@ -1509,7 +1509,7 @@
    "flatten",
    [],
    [
-    "flatten / nn.Flatten: an interleave when it merges time with inner dims, a fold when it merges time\n    into the batch dim just outside it, else a layout op."
+    "flatten / nn.Flatten: an interleave when it merges time with inner dims, a fold when it merges time\n    with the batch dim next to it, else a layout op."
    ]
   ],
   "flattenmodule": [
