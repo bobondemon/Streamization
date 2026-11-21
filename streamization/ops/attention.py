@@ -13,6 +13,8 @@ They are ordinary functions and modules of torch ops, traced through like any ot
 """
 from __future__ import annotations
 
+from typing import Optional
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -27,21 +29,29 @@ def _check_window(past, future) -> None:
             raise ValueError(f"{name} must be a non-negative int number of frames, got {v!r}")
 
 
-def window_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, past: int, future: int = 0) -> torch.Tensor:
+def window_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, past: int, future: int = 0,
+                     bias: Optional[torch.Tensor] = None, scale: Optional[float] = None) -> torch.Tensor:
     """Scaled dot-product attention of q against the keys / values within `past` frames back and `future` frames ahead.
 
     q, k, v: (..., T, D), time on dim -2 (typically (B, heads, T, D)). Returns (..., T, D).
     future > 0 makes the stream answer each frame `future` frames late, like a convolution with that much lookahead.
+    bias: an additive score per relative offset j - i = -past .. future, shape (..., past + future + 1), broadcast
+    over the leading dims of q (a relative-position bias such as ALiBi; -inf drops that offset, but keep offset 0,
+    index `past`, finite or the first / last frames have nothing to attend to). scale: as in
+    F.scaled_dot_product_attention, default 1 / sqrt(D).
     """
     _check_window(past, future)
     width = past + future + 1
-    scale = q.shape[-1] ** -0.5                                # a shape-derived int op, which the tool folds away
+    if scale is None:
+        scale = q.shape[-1] ** -0.5                            # a shape-derived int op, which the tool folds away
 
     def windows(t):                                           # (..., T, D) -> (..., T, D, width)
         return F.pad(t, (0, 0, past, future)).unfold(-2, width, 1)
 
     valid = windows(torch.ones_like(k[..., :1]))               # (..., T, 1, width): 0 where the window hangs off the ends
     scores = (q.unsqueeze(-1) * windows(k)).sum(-2) * scale    # (..., T, width)
+    if bias is not None:
+        scores = scores + bias.unsqueeze(-2)                   # the same bias for every frame: shift-invariant
     scores = scores.masked_fill(valid.squeeze(-2) == 0, float("-inf"))
     weights = torch.softmax(scores, -1)
     return (weights.unsqueeze(-2) * windows(v)).sum(-1)

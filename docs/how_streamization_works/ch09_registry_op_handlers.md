@@ -394,9 +394,9 @@ The other handlers with dim restrictions:
 
 * `_linear` (`registry/handlers/pointwise.py:105-112`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
 * `_matmul` (`registry/handlers/pointwise.py:115-136`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
-* `_batchnorm` (`registry/handlers/pointwise.py:188-191`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
-* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:206-226`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
-* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:248-266`): rejected when `dim` is time.
+* `_batchnorm` (`registry/handlers/pointwise.py:189-192`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
+* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:207-227`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
+* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:249-267`): rejected when `dim` is time.
 
 ### 2.10 Tables, dispatch, extension
 

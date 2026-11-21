@@ -112,8 +112,8 @@ StreamizeResult（streamize() 回傳）
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
 | 進入點 | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
-| 呼叫各階段 | `__init__.py:56-58` | `classify_graph` → `analyze` → `build_graphs` |
-| 組裝結果 | `__init__.py:63-70` | `StreamizeResult(...)`，再 `Report.from_analysis` |
+| 呼叫各階段 | `__init__.py:59-61` | `classify_graph` → `analyze` → `build_graphs` |
+| 組裝結果 | `__init__.py:66-73` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:162-191` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:148-177` `verify_equivalence` | 所有測試都用它 |
@@ -121,9 +121,11 @@ StreamizeResult（streamize() 回傳）
 `streamize()` 的核心：
 
 ```python
-# streamization/__init__.py:50-58
+# streamization/__init__.py:51-61
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
+with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+    gm = banded_sdpa_as_window(gm, example_input, time_dim)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
     gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)

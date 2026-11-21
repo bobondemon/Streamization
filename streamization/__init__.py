@@ -44,11 +44,14 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     from .builder import build_graphs
     from .export import exported_module, normalize_exported
     from .report import Report
+    from .sdpa_rewrite import banded_sdpa_as_window
 
     if isinstance(model, torch.export.ExportedProgram):
         model = exported_module(model)
     gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
     gm = normalize_exported(gm)
+    with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+        gm = banded_sdpa_as_window(gm, example_input, time_dim)
     if subpixel_convtranspose is not False:
         from .rewrite import subpixel_convtranspose as subpixel
         gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)

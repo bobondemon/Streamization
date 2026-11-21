@@ -118,3 +118,51 @@ def sdpa_query_memory():
             o = F.scaled_dot_product_attention(q, self.mem_k, self.mem_v)
             return x + o.transpose(1, 2).flatten(-2)
     return M()
+
+
+@register("sdpa_sliding_window", randn(2, 8, 40), tags={"attention"})
+def sdpa_sliding_window():
+    """Fused SDPA with a hand-built sliding-window bool mask (4 back, 2 ahead) after a conv: rewritten to window_attention."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv1d(8, 8, 3, padding=1)
+            self.qkv = nn.Linear(8, 24)
+
+        def forward(self, x):                                      # (B, 8, T)
+            y = self.conv(x).transpose(1, 2)                       # (B, T, 8)
+            q, k, v = self.qkv(y).unflatten(-1, (3, 2, 4)).permute(2, 0, 3, 1, 4)   # 3 x (B, heads, T, 4)
+            i = torch.arange(y.shape[1], device=x.device)
+            d = i[None, :] - i[:, None]                            # j - i
+            o = F.scaled_dot_product_attention(q, k, v, attn_mask=(d >= -4) & (d <= 2))
+            return (y + o.transpose(1, 2).flatten(-2)).transpose(1, 2)
+    return M()
+
+
+@register("sdpa_alibi_causal", randn(2, 36, 8), time_dim=1, tags={"attention"})
+def sdpa_alibi_causal():
+    """Causal 6-frame window with a per-head ALiBi bias (a float mask, different per head) and a scale argument."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.qkv = nn.Linear(8, 24)
+            self.register_buffer("slopes", torch.tensor([0.5, 0.25, 0.125, 0.0625]).view(4, 1, 1))
+
+        def forward(self, x):                                      # (B, T, 8)
+            q, k, v = self.qkv(x).unflatten(-1, (3, 4, 2)).permute(2, 0, 3, 1, 4)   # 3 x (B, 4 heads, T, 2)
+            i = torch.arange(x.shape[1], device=x.device)
+            d = (i[None, :] - i[:, None]).to(x.dtype)
+            mask = (-self.slopes * d.abs()).masked_fill((d > 0) | (d < -6), float("-inf"))   # (4, T, T)
+            return x + F.scaled_dot_product_attention(q, k, v, attn_mask=mask, scale=0.4).transpose(1, 2).flatten(-2)
+    return M()
+
+
+@register("bad_sdpa_block_mask", randn(1, 24, 4), time_dim=1, expect_error=UnsupportedOpError, tags={"unsupported"})
+def bad_sdpa_block_mask():
+    """A block-causal (chunked) mask is bounded but not shift-invariant: not a band, refused at the SDPA node."""
+    class M(nn.Module):
+        def forward(self, x):
+            i = torch.arange(x.shape[1]) // 4
+            q = x.unsqueeze(1)
+            return F.scaled_dot_product_attention(q, q, q, attn_mask=i[None, :] <= i[:, None]).squeeze(1)
+    return M()
