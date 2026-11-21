@@ -71,4 +71,5 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 - `docs/how_streamization_works/`: the course, en + zh; start at `table_of_content.md`.
 - `docs/tutorial/`: Chinese tutorial; to add an op read 2, 4, 5, 10, 11, 14.
 - `docs/pt2e.md` / `docs/pt2e_zh.md`: export, PT2E, quantization, lowering.
+- `docs/testing_guide.md` / `docs/testing_guide_zh.md`: which test layer to run after a change; skill `test-a-feature` applies it.
 - `PLAN.md`: Chinese design record; `[變更]` / `[新增]` mark changes from the original plan.
