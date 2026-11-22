@@ -51,7 +51,7 @@ In short:
 | `x.size(t)` becomes `aten.sym_size.int`, and its uses `aten.view` / `aten.reshape` / `aten.expand` | `shape._size` / `shape._view`, and the dynamic-length allowlist in `axis.py` |
 | `nn.LSTM` becomes `aten.lstm.input(x, [h0, c0], params, ...)` with flat outputs `(out, h, c)`; an omitted `hx` becomes `aten.zeros(...)` | `recurrent._rnn_fn` (`flat_outputs`), a functional branch in `builder.emit_rnn`, the state shapes in `analysis` |
 | ... but with the sequence length specialised and the weights lifted as constant copies, so `export_for_streaming` exports every `nn.GRU / LSTM / RNN` as a `streamization::` op with the same schema (below) | `rnn_ops.py`; the same `_rnn_fn` handles both |
-| `_guards_fn` call_module, `aten._assert_*` nodes, dead nodes, pytree codegen | `export.normalize_exported`, run first by `streamize()` on a copy |
+| `_guards_fn` call_module, `aten._assert_*` nodes, dead nodes, pytree codegen | `export.normalize_exported`, run first by `streamize()` on a copy; the dead nodes go right after `inplace.out_of_place`, which needs to see unused writes |
 | no `call_module` / `call_method` except observers | nothing: the functional handlers were already there |
 
 Two things `normalize_exported` has to get right:

@@ -63,7 +63,7 @@ Lookahead 是 *offline* 模型的性質（輸出 node 的 `b`，第 6 章）：�
 | 第二長度搜尋 | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`；警告在 `:145` |
 | 範例 | `examples/demucs_dns48.py:63-156` `main` | 音檔 → pad → normalise → streamize → 16 ms chunk → SNR → `DemucsStreamer` |
 | 測試 | `tests/test_pretrained_demucs_dns48.py:14`、`:30`、`:42` | 重取樣相等、adapter == 原版、串流精確 |
-| README 的 adapter 食譜 | `README.md:205-218` "Streamizing your own backbone" | 四種黏合碼 |
+| README 的 adapter 食譜 | `README.md:231-244` "Streamizing your own backbone" | 四種黏合碼 |
 
 Docstring 說明了計畫：
 
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>參考解答</summary>
 
-`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:411-411`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
+`hop = 512` 是 `min_hop` 的倍數，所以 warm-up 後每次呼叫的 shape 仍固定；`in/call` 與 `out/call` 加倍，演算法 latency 變成 `763 + 512` 個樣本，steady keeping buffer 不變（依 steady-state 定理，state 大小對 `T` 的依賴只到常數），working buffer 變大。`hop = 300` 不是倍數：`analyze` 會警告（`analysis.py:415-415`），結果仍精確，但 shape 會以 `lcm(300, 256)/300` 次呼叫為週期變動，而報表的 steady 數字取自 `T_max`，那是 `hop` 的倍數。
 </details>
 
 **E4.** 驗算 `add_4` 的 keeping bytes：`encoder_0_3` 輸出的 427 幀。channel 數是多少？為什麼 warm-up 期間的最大值（595 幀）會超過 steady 值？

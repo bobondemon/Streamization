@@ -19,7 +19,7 @@
 |---|---|
 | 新增 op(handler、recipe) | 在 `model_zoo/*.py` 用 `@register(...)` 加一個模型,`test_model_zoo.py`、`test_export.py`、`test_pt2e.py` 會自動撿起來。測試裡註冊 op 一定要用 `scoped()`,否則 `tests/conftest.py` 的洩漏檢查會失敗 |
 | 內建註冊表項目(新增、移除、改名、改錯誤字串) | `python tests/regen_registry_golden.py`,逐行看 diff,更新 `tests/test_registry_tables.py` 裡釘住的計數 |
-| 分析階段用探測輸入跑的任何東西 | 要放在 `_buffers_preserved` 裡,PT2E observer 才不會被探測資料校準(`test_pt2e.py`) |
+| 分析階段用探測輸入跑的任何東西 | 要放在 `_buffers_preserved` 裡,PT2E observer 才不會被探測資料校準(`test_pt2e.py`);也絕不能用副本取代模型自己的 tensor(`test_live_tensors.py`) |
 | `steady.py` 或 builder | `tests/test_steady.py` 與 `tests/test_differential.py`:steady 圖必須與 `forward_gm` bit-exact(多通道 2D conv 可以差 1 ULP) |
 | 量化 / PT2E 處理 | `tests/test_pt2e.py` 與 `tests/test_quant_handlers.py`(需要 torchao,沒有就跳過) |
 | 新加的 zoo 模型很慢 | 用 `--durations` 重新量測,必要時加進 `tests/conftest.py` 的 `_SLOW_ZOO` |

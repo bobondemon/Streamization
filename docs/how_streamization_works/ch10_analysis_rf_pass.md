@@ -4,7 +4,7 @@
 
 ## Goal
 
-* See how `analyze()` (`analysis.py:307-370`) strings the rules of the earlier chapters together: resolve an RNN's `h0`, compute every node's `S, a, b` with pass 1 (`_pass_rf`), compute the minimal hop, choose the simulation length `T_max`, hand over to pass 2 (ch11), and finally fill in the per-call frame counts.
+* See how `analyze()` (`analysis.py:351-415`) strings the rules of the earlier chapters together: resolve an RNN's `h0`, compute every node's `S, a, b` with pass 1 (`_pass_rf`), compute the minimal hop, choose the simulation length `T_max`, hand over to pass 2 (ch11), and finally fill in the per-call frame counts.
 * Read `_pass_rf` line by line: how it picks inputs, how it skips nodes without a time axis, and how it checks frame rates at a `SYNC`. The per-`Kind` formulas were derived in ch03, ch04 and ch05; here we only collect them.
 * Understand the `T_max` formula: why it takes the span of every node, why it falls back to `b` downstream of an RNN, and why it is rounded up to a multiple of `hop`.
 
@@ -57,28 +57,28 @@ T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64), rounded up to a multiple of hop
 
 `2·⌈span⌉ + 2·hop` is twice the span plus two hops, to cover point 1; `4·hop` ensures at least four calls are simulated; `64` is a floor so that small models are simulated long enough too. This is a generous estimate, not the exact warm-up length; simulating a few extra frames only costs a little time.
 
-**Why fall back to `b` after an RNN.** An RNN makes `a = −inf`, so the span is infinite and cannot be used as is. If those nodes counted as span 0, nothing after the RNN would lengthen the simulation; yet there can still be structures with a long warm-up after an RNN, for example two branches with very different lookahead meeting at a sum: its delay line (ch04 §1.3) keeps growing until the long branch emits its first frame. That warm-up is governed by `b`, which is always finite, so `b` is used instead (the comment at `analysis.py:378-382`). §3.4 shows the model of `tests/test_rnn.py:71`: with span 0, the reported delay line would be shorter than needed.
+**Why fall back to `b` after an RNN.** An RNN makes `a = −inf`, so the span is infinite and cannot be used as is. If those nodes counted as span 0, nothing after the RNN would lengthen the simulation; yet there can still be structures with a long warm-up after an RNN, for example two branches with very different lookahead meeting at a sum: its delay line (ch04 §1.3) keeps growing until the long branch emits its first frame. That warm-up is governed by `b`, which is always finite, so `b` is used instead (the comment at `analysis.py:383-387`). §3.4 shows the model of `tests/test_rnn.py:71`: with span 0, the reported delay line would be shorter than needed.
 
 ## 2. Where it lives in the code
 
 | Concept | Code | Notes |
 |---|---|---|
-| stage-2 result | `analysis.py:29-79` `Analysis` | `infos, order, input_name, output_node, min_hop, hop, T_max, state_specs, output_infos, example_batch` |
-| output summary | `analysis.py:43-53` `S_out`, `lookahead`, `receptive_field` | all read `output_infos[0]` |
-| branch-alignment report | `analysis.py:55-71` `sync_details` | ch04 |
-| keeping buffer | `analysis.py:73-79` `keeping_bytes_steady/max` | ch06 §1.7 |
-| time-bearing inputs | `analysis.py:87-98` `_time_inputs` | deduplicated, argument order; the first is the reference input |
-| transposed-conv constants | `analysis.py:101-105` `_convt_consts` | `τ, D, h`, used by pass 2 (ch05, ch11) |
-| pass 1 | `analysis.py:108-153` `_pass_rf` | one branch per `Kind` |
-| entry point | `analysis.py:307-370` `analyze` | `h0`, pass 1, minimal hop, summary, `T_max`, pass 2, per-call frame counts |
-| attribute lookup | `analysis.py:414-417` `getattr_recursive` | `"g.h0"` → tensor |
+| stage-2 result | `analysis.py:29-80` `Analysis` | `infos, order, input_name, output_node, min_hop, hop, T_max, state_specs, output_infos, example_batch` |
+| output summary | `analysis.py:44-54` `S_out`, `lookahead`, `receptive_field` | all read `output_infos[0]` |
+| branch-alignment report | `analysis.py:56-72` `sync_details` | ch04 |
+| keeping buffer | `analysis.py:74-80` `keeping_bytes_steady/max` | ch06 §1.7 |
+| time-bearing inputs | `analysis.py:88-99` `_time_inputs` | deduplicated, argument order; the first is the reference input |
+| transposed-conv constants | `analysis.py:102-106` `_convt_consts` | `τ, D, h`, used by pass 2 (ch05, ch11) |
+| pass 1 | `analysis.py:109-154` `_pass_rf` | one branch per `Kind` |
+| entry point | `analysis.py:351-415` `analyze` | `h0`, pass 1, minimal hop, summary, `T_max`, pass 2, per-call frame counts |
+| attribute lookup | `analysis.py:418-421` `getattr_recursive` | `"g.h0"` → tensor |
 
 ### 2.1 `_time_inputs`: which inputs matter, and which one is the reference
 
 Pass 1, pass 2 and the per-call frame counts all start by asking which inputs of a node carry time:
 
 ```python
-# streamization/analysis.py:87-98
+# streamization/analysis.py:88-99
 def _time_inputs(node: Node, infos: dict) -> list:
     """[(NodeInfo, time_dim)] of time-bearing tensor inputs of `node` (deduplicated, arg order)."""
     from torch.utils._pytree import tree_flatten
@@ -101,7 +101,7 @@ def _time_inputs(node: Node, infos: dict) -> list:
 ### 2.2 `_pass_rf`
 
 ```python
-# streamization/analysis.py:108-153
+# streamization/analysis.py:109-154
 def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
     spec = info.spec
     k = spec.kind
@@ -152,20 +152,20 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 
 ch03 §2 and ch05 §2 each read some of these branches; here we follow the function as a whole:
 
-* Lines 111-112: `CONST` and `output` nodes have no time axis and return at once, leaving `S, a, b` at `None`. The report lists only nodes with an `S` (`report.py:156-157`), so they never appear in it.
-* Lines 113-115: the placeholder is the starting point, `S = 1, a = b = 0`. `Fraction` keeps later fractional `S` exact (ch05 §1.1).
-* Lines 116-118: a node without time-bearing inputs also returns. Such a node is normally classified `CONST` already in ch09; this is a safety net.
-* Lines 119-120 do nothing (`pass`). The comment says an RNN node's tuple value is "treated like its `y`", and the `RNN` branch below only computes `y`'s `(S, a, b)` anyway, so these two lines have no effect.
-* Lines 121-122: take the reference input's `(S, a, b)`.
-* Lines 123-129: `SYNC` first checks that all inputs have the same `S`, raising `AlignmentError` otherwise; then it takes the union `[min a, max b]`. `min` with a `−inf` gives `−inf`. In practice branches with different frame rates also have different lengths and usually already fail in ch08's shape runs (ch04 §3.3); this check is a backstop.
-* Lines 130-151: a line-by-line translation of the table in §1.2. Every branch that moves `a` is written `... if a != NEG_INF else NEG_INF`, so `−inf` is kept all the way. The last branch (lines 150-151) is shared by `RNN` and `SCAN` (a running sum, ch18 E3): every earlier frame feeds frame `j`, so `a = −inf`, and the lookahead `b` is the input's.
-* Lines 152-153: a `Kind` without a rule raises. All eleven `Kind`s are covered (`CONST` is handled at the top), so this is never reached normally.
+* Lines 112-113: `CONST` and `output` nodes have no time axis and return at once, leaving `S, a, b` at `None`. The report lists only nodes with an `S` (`report.py:156-157`), so they never appear in it.
+* Lines 114-116: the placeholder is the starting point, `S = 1, a = b = 0`. `Fraction` keeps later fractional `S` exact (ch05 §1.1).
+* Lines 117-119: a node without time-bearing inputs also returns. Such a node is normally classified `CONST` already in ch09; this is a safety net.
+* Lines 120-121 do nothing (`pass`). The comment says an RNN node's tuple value is "treated like its `y`", and the `RNN` branch below only computes `y`'s `(S, a, b)` anyway, so these two lines have no effect.
+* Lines 122-123: take the reference input's `(S, a, b)`.
+* Lines 124-130: `SYNC` first checks that all inputs have the same `S`, raising `AlignmentError` otherwise; then it takes the union `[min a, max b]`. `min` with a `−inf` gives `−inf`. In practice branches with different frame rates also have different lengths and usually already fail in ch08's shape runs (ch04 §3.3); this check is a backstop.
+* Lines 131-152: a line-by-line translation of the table in §1.2. Every branch that moves `a` is written `... if a != NEG_INF else NEG_INF`, so `−inf` is kept all the way. The last branch (lines 151-152) is shared by `RNN` and `SCAN` (a running sum, ch18 E3): every earlier frame feeds frame `j`, so `a = −inf`, and the lookahead `b` is the input's.
+* Lines 153-154: a `Kind` without a rule raises. All eleven `Kind`s are covered (`CONST` is handled at the top), so this is never reached normally.
 
 ### 2.3 `analyze`: from pass 1 to the per-call frame counts
 
 ```python
-# streamization/analysis.py:307-321
-def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> Analysis:
+# streamization/analysis.py:351-365
+def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_state: bool = True) -> Analysis:
     order = [n.name for n in gm.graph.nodes]
     nodes = {n.name: n for n in gm.graph.nodes}
     input_name = next(n for n in order if infos[n].spec.extra.get("placeholder"))
@@ -176,20 +176,20 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> A
         spec = infos[name].spec
         if spec.kind is Kind.RNN and spec.extra.get("h0") is not None:
             from torch.utils._pytree import tree_map
-            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target).detach().clone(), spec.extra["h0"])
+            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target), spec.extra["h0"])     # live
 
     for name in order:
         _pass_rf(nodes[name], infos[name], infos)
 ```
 
 * `order` holds all node names; `gm.graph.nodes` is already in topological order (ch02). `input_name` is the node carrying `extra["placeholder"]` (ch09 §2.10) and `output_node` is the `output` node. The `time_dim` parameter is unused: the time axis was recorded in every node's spec back in ch08.
-* Lines 353-357: if an RNN's initial state is an attribute of the model, ch09 §2.7 recorded its `get_attr` node in `extra["h0"]`. Here `getattr_recursive` (`:355-358`, which splits `"g.h0"` at the dots and applies `getattr` level by level) fetches the tensor's value and stores it as `extra["h0_value"]`; pass 2 uses it as the hidden state's initial value. `tree_map` lets an LSTM's `(h0, c0)` be handled in one go.
-* Lines 403-404: pass 1.
+* Lines 357-362: if an RNN's initial state is an attribute of the model, ch09 §2.7 recorded its `get_attr` node in `extra["h0"]`. Here `getattr_recursive` (`:418-421`, which splits `"g.h0"` at the dots and applies `getattr` level by level) fetches the tensor itself and stores it, not a copy, as `extra["h0_value"]`; `init_state` copies it whenever a stream starts, so an h0 updated after `streamize` is followed. `tree_map` lets an LSTM's `(h0, c0)` be handled in one go.
+* Lines 364-365: pass 1.
 
-Lines 362-372 then compute the minimal hop and check `hop`; that code was read in ch05 §2. Next come the output summary and `T_max`:
+Lines 367-377 then compute the minimal hop and check `hop`; that code was read in ch05 §2. Next come the output summary and `T_max`:
 
 ```python
-# streamization/analysis.py:374-389
+# streamization/analysis.py:379-394
 # output summary
 out_infos = []
 for info, _ in _time_inputs(nodes[output_node], infos):
@@ -208,14 +208,14 @@ T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
 ```
 
-* Lines 375-377: `output_infos` are the time-bearing tensors the graph returns, picked out of the `output` node's arguments with `_time_inputs`. The three summary properties of `Analysis`, `S_out`, `lookahead` and `receptive_field`, read only the first one (`:43-53`, exercise E4).
-* Lines 383-387: the span and `T_max` of §1.3. `i.a is not None` excludes nodes without an `S`; `((T_max + hop − 1) // hop) * hop` is integer rounding up.
-* Lines 388-389: `T_steady` is `T_max`; `T` is the array `0 … T_max`, with which pass 2 computes the frame counts for all `T` at once (ch06 §2).
+* Lines 380-382: `output_infos` are the time-bearing tensors the graph returns, picked out of the `output` node's arguments with `_time_inputs`. The three summary properties of `Analysis`, `S_out`, `lookahead` and `receptive_field`, read only the first one (`:44-54`, exercise E4).
+* Lines 388-392: the span and `T_max` of §1.3. `i.a is not None` excludes nodes without an `S`; `((T_max + hop − 1) // hop) * hop` is integer rounding up.
+* Lines 393-394: `T_steady` is `T_max`; `T` is the array `0 … T_max`, with which pass 2 computes the frame counts for all `T` at once (ch06 §2).
 
-Lines 391-398 run pass 2 (ch11). It is handed `batch`, the example input's size along the batch axis (found in ch08; `None` if none was found), so that a state whose batch is merged with another dim -- the `(B·F, T, C)` input of a per-frequency RNN -- records that dim as `'B*F'` rather than `'B'` (`_state_shape`, ch11). Finally:
+Lines 396-402 run pass 2 (ch11). It is handed `batch`, the example input's size along the batch axis (found in ch08; `None` if none was found), so that a state whose batch is merged with another dim -- the `(B·F, T, C)` input of a per-frequency RNN -- records that dim as `'B*F'` rather than `'B'` (`_state_shape`, ch11). Finally:
 
 ```python
-# streamization/analysis.py:400-411
+# streamization/analysis.py:404-415
 for name in order:
     info = infos[name]
     if info.S is not None:
@@ -230,9 +230,9 @@ an = Analysis(infos=infos, order=order, input_name=input_name, output_node=outpu
 return an
 ```
 
-* Lines 400-405: every node with an `S` gets its per-call frame counts. One call feeds `hop` net-input frames, and a node with cumulative stride `S` emits `hop / S` frames (ch05 §1.6); it takes in the `hop / S_in` frames its reference input emits; the placeholder has no input and takes in `hop`. These are the per-call counts in steady state; when `hop` is not a multiple of the minimal hop they may be fractional (§3.2).
-* Lines 402-403: that `batch` is copied into every `StateSpec` as `example_batch`: a state's shape records its batch dim as `'B'` (or `'B*k'`, k rows per batch item; ch07 §1.3), and this number is substituted when bytes are computed (`temporal.py:90-91`).
-* Lines 409-411: everything is packed into an `Analysis` (`:29-40`). `H` is the minimal hop, `hop` the hop actually used.
+* Lines 404-409: every node with an `S` gets its per-call frame counts. One call feeds `hop` net-input frames, and a node with cumulative stride `S` emits `hop / S` frames (ch05 §1.6); it takes in the `hop / S_in` frames its reference input emits; the placeholder has no input and takes in `hop`. These are the per-call counts in steady state; when `hop` is not a multiple of the minimal hop they may be fractional (§3.2).
+* Lines 411-412: that `batch` is copied into every `StateSpec` as `example_batch`: a state's shape records its batch dim as `'B'` (or `'B*k'`, k rows per batch item; ch07 §1.3), and this number is substituted when bytes are computed (`temporal.py:92-93`).
+* Lines 413-415: everything is packed into an `Analysis` (`:29-42`). `H` is the minimal hop, `hop` the hop actually used.
 
 ## 3. Worked examples
 
@@ -443,7 +443,7 @@ min_hop 1 hop 1 T_max 64 S_out 1 rf 5.0 look 4.0
 `[j·S + a, j·S + b]` describes which *net-input* frames output frame `j` reads. Right padding comes after the end of the sequence and is not net input; it only adds the last few frames of the offline output, and in streaming those frames are computed by `flush` after appending `pr` frames to its own FIFO (ch06 §1.4). So `pr` affects only the output length (ch08's `_check`) and flush, not `a` or `b`.
 </details>
 
-**E3.** Why does `analyze` round `T_max` up to a multiple of `hop` (`analysis.py:387`)? Use CRNN's `pool` FIFO to show what happens if the steady size is read at a `T` that is not a multiple of 4.
+**E3.** Why does `analyze` round `T_max` up to a multiple of `hop` (`analysis.py:392`)? Use CRNN's `pool` FIFO to show what happens if the steady size is read at a `T` that is not a multiple of 4.
 
 <details><summary>Answer</summary>
 
@@ -485,7 +485,7 @@ print([i.name for i in an.output_infos], an.S_out, an.lookahead, an.receptive_fi
 ['fc', 'pool'] 4 6.0 inf 11.0
 ```
 
-The three summary properties read only `output_infos[0]` (`analysis.py:43-53`), the first time-bearing output `fc`. The `rf = 11` of the `pool` output is visible only in its own row; when two outputs differ in lookahead or `S`, the summary reflects only the first. `T_max` is unaffected: it takes the span of every node, which already covers `pool`.
+The three summary properties read only `output_infos[0]` (`analysis.py:44-54`), the first time-bearing output `fc`. The `rf = 11` of the `pool` output is visible only in its own row; when two outputs differ in lookahead or `S`, the summary reflects only the first. `T_max` is unaffected: it takes the span of every node, which already covers `pool`.
 </details>
 
 ## Next

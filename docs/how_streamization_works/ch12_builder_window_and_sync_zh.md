@@ -6,7 +6,7 @@
 
 * 先看清楚 builder 要產生的是什麼：一個 `forward(x, *states) -> (y, *new_states)` 的 `GraphModule`，以及它的每一行在做什麼。
 * 理解 builder 的整體策略：**複製原圖，只把需要跨呼叫記憶的 node 換成一小段子圖**。
-* 依序看懂每個機制的「為什麼」與對應的程式碼：`build()` 的四個步驟、長度的整數算術、`emit_copy` 的三個修正、`emit_window`（forward 與 flush 的差別）、wrapper module、`emit_sync`、兩張 graph 共用一個 `root`。
+* 依序看懂每個機制的「為什麼」與對應的程式碼：`build()` 的四個步驟、長度的整數算術、`emit_copy` 的兩個修正、`emit_window`（forward 與 flush 的差別）、wrapper module、`emit_sync`、兩張 graph 共用一個 `root`。
 * 能把 CRNN 產生的 forward 程式碼（`examples/output/crnn/report.txt:33-99`）每一行對應回發出它的 builder 方法。
 
 先備知識：[第 2 章](ch02_torch_fx_primer_zh.md)（§1.5、§3.6：用 `node_copy` / `env` 建新圖）、[第 6 章](ch06_exact_fifo_semantics_zh.md)（FIFO、`k_fwd`、flush 語意）、[第 7 章](ch07_pipeline_and_data_structures_zh.md)（`Kind`、`TemporalSpec`、`StateSpec`、`NodeInfo`）、[第 11 章](ch11_analysis_counts_and_states_zh.md)（每個 node 有哪些 state、`needs_sync`）。
@@ -101,7 +101,7 @@ builder 的輸入是原本的 `GraphModule` 與分析結果 `Analysis`（第 10�
 一個 `_Builder` 物件負責建 *一張* graph。它帶著的東西（`wrappers.py:19-28`）：
 
 ```python
-# streamization/builder.py:30-41
+# streamization/builder.py:31-42
 class _Builder:
     def __init__(self, gm: GraphModule, an: Analysis, final: bool, root: dict):
         self.gm = gm
@@ -127,7 +127,7 @@ class _Builder:
 ### 1.3 `build()`：四個步驟
 
 ```python
-# streamization/builder.py:118-144
+# streamization/builder.py:119-145
 def build(self) -> Graph:
     g = self.g
     order = list(self.gm.graph.nodes)
@@ -160,11 +160,11 @@ def build(self) -> Graph:
 1. **原本的輸入**：每個原 placeholder 複製一份（連同 `meta`），記進 `env`。
 2. **state 輸入**：依 `state_specs` 的順序，每個 state 一個 placeholder，記進 `state_in`。步驟 1、2 決定了簽名 `forward(input_1, s0__0_fifo)`。
 3. **逐 node 發出**：其他 node 交給 `_emit`（下面）。發出原 node `n` 的過程中新建的每個 node 都標上 `meta["orig"] = n.name` — 一個原 node 可能變成十幾個新 node（§1.1 的 conv 變成 12 個），這個標記讓 report 能把記憶體用量歸回原 node（第 14 章），也方便除錯。
-   之後（`builder.py:139-143`），若某個 chunk 的 `dequantize` 副本的讀者全都改用整數 state（§1.6），它已沒有 user，會被刪掉，所以 graph 對每個消費者只保留一個 dequantize。
+   之後（`builder.py:140-144`），若某個 chunk 的 `dequantize` 副本的讀者全都改用整數 state（§1.6），它已沒有 user，會被刪掉，所以 graph 對每個消費者只保留一個 dequantize。
 4. **輸出**：`emit_output` 把回傳值改成 `(原本的輸出, *新 state)`，順序同樣是 `state_specs`：
 
 ```python
-# streamization/builder.py:248-251
+# streamization/builder.py:247-250
 def emit_output(self, n: Node):
     out = map_arg(n.args[0], self.lookup)
     states = [self.state_out[st.name] for st in self.an.state_specs]
@@ -174,7 +174,7 @@ def emit_output(self, n: Node):
 `_emit` 就是 §1.2 那張表的程式碼版：
 
 ```python
-# streamization/builder.py:146-176
+# streamization/builder.py:147-184
 def _emit(self, n: Node) -> None:
     g = self.g
     if True:
@@ -185,6 +185,9 @@ def _emit(self, n: Node) -> None:
             self.env[n] = g.node_copy(n, self.lookup)
             return
         kind = spec.kind
+        if n.meta.get(WRITES) and kind not in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT, Kind.SYNC):
+            # the private clone covers a copy, not a buffer assembled from a FIFO
+            raise UnsupportedOpError(n.name, f"writes in place, which a {kind.value} op cannot: it would edit its state")
         if n.op == "call_function" and n.target is operator.getitem and isinstance(self.env.get(n.args[0]), (tuple, list)):
             self.env[n] = self.env[n.args[0]][n.args[1]]
             return
@@ -208,9 +211,10 @@ def _emit(self, n: Node) -> None:
             raise UnsupportedOpError(n.name, f"builder has no recipe for {kind}")
 ```
 
-（`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面兩個特例：
+（`if True:` 只是縮排的遺跡，沒有作用。）主體是最後那串 `if / elif`；`emit_rnn` 以下的五個 emitter 在第 13 章。前面的特例：
 
-* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:512-516`）放進 `root`，再複製 node。
+* `get_attr`：模型直接引用參數或 buffer（例如 `F.conv1d(x, self.w)` 的 `self.w`）。新 `GraphModule` 的 `root` 是一個全新的 dict，所以要把那個 tensor 從原模型取出（`_get_attr`，`builder.py:511-515`）放進 `root`，再複製 node。
+* 標了 `WRITES` 的 node 會寫進 `inplace.out_of_place` 放在它前面的私有 clone（第 7 章）。對「原樣複製」的 op 這是安全的；但 window、scan 等有 state 的 op 是在這裡組出來的 buffer 上計算，寫進去會改壞 state，所以拒絕。
 * 對 tuple 做 `getitem`：RNN 的 emitter 會在 `env` 裡存一個 *新 node 的 tuple*，之後的 `y[0]` 在建圖時直接取出對應的 node，不產生新 node。第 13 章會用到，本章可以忽略。
 
 ### 1.4 長度算術：值為整數的 node 與常數摺疊
@@ -218,7 +222,7 @@ def _emit(self, n: Node) -> None:
 §1.1 裡 `size - 3`、`max(0, add)` 這些整數必須在 *執行期* 計算：warm-up 期間 FIFO 還在長大、使用者可以用任意長度切塊、flush 時 chunk 是空的，所以同一行在不同呼叫裡得到不同的值。但其中很多運算元在建圖時就已知（`k_eff = 3`、`s = 1`），沒必要變成 node。builder 用一組小工具處理這件事 — 兩個運算元都是 Python `int` 就直接算出 `int`，否則才發出 node：
 
 ```python
-# streamization/builder.py:51-54, 70-80
+# streamization/builder.py:52-55, 71-81
 def sub(self, a, b):
     if isinstance(a, int) and isinstance(b, int):
         return a - b
@@ -237,7 +241,7 @@ def max_(self, a, b):
     return self.g.call_function(max, (a, b))
 ```
 
-`add / mul / min_` 同樣的寫法（`builder.py:56-85`），另外 `add(a, 0)`、`mul(a, 1)`、`floordiv(a, 1)` 直接回傳 `a`。效果：stride 1 的 conv（§1.1）完全沒有 `floordiv` 與 `mul` node；stride 2 的 CRNN `c1` 才有：
+`add / mul / min_` 同樣的寫法（`builder.py:57-86`），另外 `add(a, 0)`、`mul(a, 1)`、`floordiv(a, 1)` 直接回傳 `a`。效果：stride 1 的 conv（§1.1）完全沒有 `floordiv` 與 `mul` node；stride 2 的 CRNN `c1` 才有：
 
 ```python
 sub = size - 5                 # L − k_fwd
@@ -252,7 +256,7 @@ sub_2 = size - mul
 三個 tensor 小工具也順手省掉多餘的 node：
 
 ```python
-# streamization/builder.py:92-106
+# streamization/builder.py:93-107
 def cat(self, xs: list, dim: int) -> Node:
     xs = [x for x in xs if x is not None]
     if len(xs) == 1:
@@ -272,16 +276,16 @@ def pad_time(self, x: Node, dim: int, rank: int, left, right, value: float = 0.0
 
 `pad_time` 只在時間維 `dim` 補 `left / right` 幀：`F.pad` 的 pad list 從 *最後一維* 往前排，所以時間維前面要先放 `rank − 1 − dim` 對 0（時間是最後一維時就是 `[left, right]`，如 §1.1 的 `[0, max_2]`）；補的值不是 0 時才加 `value` kwarg（§3.1 的 max-pool）。
 
-### 1.5 `emit_copy`：原樣複製，加三個修正
+### 1.5 `emit_copy`：原樣複製，加兩個修正
 
-`emit_copy` 負責把「不必記憶」的 node 搬進串流圖：`CONST`、`POINTWISE`、`LAYOUT`，以及已經對齊、不需要 delay line 的 `SYNC`。預設是原樣複製，但有三處在串流時會壞掉，所以先修再複製。
+`emit_copy` 負責把「不必記憶」的 node 搬進串流圖：`CONST`、`POINTWISE`、`LAYOUT`，以及已經對齊、不需要 delay line 的 `SYNC`。預設是原樣複製，但有兩處在串流時會壞掉，所以先修再複製。
 
-流程是：先登記 module → 必要時改 in-place method → 必要時改寫 `view` / `reshape` 的時間長度 → 其餘走 `_copy_with`。
+流程是：先登記 module → 必要時改寫 `view` / `reshape` 的時間長度 → 其餘走 `_copy_with`。
 
 **預設：原樣複製。** 最後一行：
 
 ```python
-# streamization/builder.py:235
+# streamization/builder.py:234
 self.env[n] = self._copy_with(n, {})
 ```
 
@@ -290,7 +294,7 @@ self.env[n] = self._copy_with(n, {})
 `_copy_with` 用 `node_copy` 複製 node，參數先查 `local`（`emit_sync` 用它換成對齊後的分支，§1.8），查不到才交給 `lookup`；一般複製傳空 dict：
 
 ```python
-# streamization/builder.py:188-190
+# streamization/builder.py:192-194
 def _copy_with(self, n: Node, local: dict) -> Node:
     new = self.g.node_copy(n, lambda a: local[a] if a in local else self.lookup(a))
     return new
@@ -299,7 +303,7 @@ def _copy_with(self, n: Node, local: dict) -> Node:
 `lookup` 就是查 `env`：原圖的 node → 串流圖裡對應的 node（若查到的是 tuple 就報錯，那是 RNN 的輸出，第 13 章）：
 
 ```python
-# streamization/builder.py:182-186
+# streamization/builder.py:186-190
 def lookup(self, n: Node):
     v = self.env[n]
     if isinstance(v, (tuple, list)):
@@ -310,14 +314,14 @@ def lookup(self, n: Node):
 **修正 (a)：in-place module。**
 
 ```python
-# streamization/builder.py:197
+# streamization/builder.py:207
 self._register_module_node(n)
 ```
 
 `_register_module_node`：
 
 ```python
-# streamization/builder.py:192-198
+# streamization/builder.py:196-202
 def _register_module_node(self, n: Node):
     if n.op == "call_module":
         m = self.gm.get_submodule(n.target)
@@ -331,27 +335,14 @@ def _register_module_node(self, n: Node):
 
 原因：串流圖裡很多 tensor 是 `narrow` 出來的 view，和 FIFO 共用同一塊 storage。in-place 會直接改那塊記憶體，可能把下一次還要用的 state 改壞。一律改成非 in-place，多配置一個 tensor，換安全性。
 
-**修正 (b)：in-place method。**
+其他 in-place 寫入不必在這裡修：分析之前，`inplace.out_of_place`（第 7 章）已經把之後的讀取改接到那次寫入，也讓它碰不到別人的記憶體。`relu_`、`sigmoid_`、`tanh_` 與 `F.relu(y, inplace=True)` 已換成精確等價的 out-of-place 版本；其他的（`y.mul_(2)`、`out=y`）前面有一個 `clone`，所以複製出來的仍是 in-place — `y.clone().mul_(2)` — 語意和原本完全相同（連 dtype 在內），又碰不到 FIFO、呼叫端的 chunk 或先前算好的值。改名成 `mul` 反而不精確：`mul_` 保持 `y` 的 dtype，`mul` 會升型，還有些（`fill_`、`zero_`）根本沒有 out-of-place 的 method。
 
-```python
-# streamization/builder.py:204-208
-if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
-    new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
-    new.meta = dict(n.meta)
-    self.env[n] = new
-    return
-```
-
-PyTorch 慣例：`mul_`、`relu_` 是 in-place，對應的 `mul`、`relu` 不是。這裡把名稱最後的 `_` 去掉再複製。`__add__` 這類 dunder 也以 `_` 結尾，但不是 in-place API，所以排除 `startswith("__")`。
-
-效果：原圖 `y.mul_(2)` 變成串流圖 `y.mul(2)`。
-
-**修正 (c)：`view` / `reshape` 的時間長度。** registry 會給 `view` / `reshape` 標上 `rewrite_time_size`（第 9 章 §2.4）。offline 時 shape 裡的 `T` 是整段網路輸入的長度；串流時每次只有一個 chunk，而且經過 conv 之後輸出幀數還可能比輸入少。若原樣複製 `view(B, 2, 2, 16)`，warm-up 那一輪只有 4 幀就會炸掉。
+**修正 (b)：`view` / `reshape` 的時間長度。** registry 會給 `view` / `reshape` 標上 `rewrite_time_size`（第 9 章 §2.4）。offline 時 shape 裡的 `T` 是整段網路輸入的長度；串流時每次只有一個 chunk，而且經過 conv 之後輸出幀數還可能比輸入少。若原樣複製 `view(B, 2, 2, 16)`，warm-up 那一輪只有 4 幀就會炸掉。
 
 所以這段把 shape 的時間項，換成「這個 node 自己輸入目前有多長」：
 
 ```python
-# streamization/builder.py:209-221
+# streamization/builder.py:208-220
 if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
     x = n.args[0]
     t_in = spec.time_dim
@@ -380,7 +371,6 @@ if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
 | 順序 | 碰到什麼 | 做什麼 |
 |---|---|---|
 | 每次 | `call_module` | 登記進 `root`；`inplace=True` 就拷一份關掉 |
-| 接著 | `mul_` 這類 method | 改成 `mul` 後複製，結束 |
 | 再來 | 帶 `rewrite_time_size` 的 `view` / `reshape` | 時間項改成 `size(輸入, 時間維)` 後複製，結束 |
 | 否則 | `relu`、`add`、`Linear` … | `_copy_with` 原樣複製 |
 
@@ -401,7 +391,7 @@ state'   = narrow(buf, t, consumed, L − consumed)      ⑤
 ```
 
 ```python
-# streamization/builder.py:281-302
+# streamization/builder.py:280-301
 def emit_window(self, n: Node, info: NodeInfo):
     spec: TemporalSpec = info.spec
     t = spec.time_dim
@@ -428,15 +418,15 @@ def emit_window(self, n: Node, info: NodeInfo):
 
 | 步驟 | 行 | 做什麼 |
 |---|---|---|
-| 準備 | `builder.py:282-289` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:319-324`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0）— 整數 state（見下）時 `x` 是 dequantize 的整數輸入，`v` 是整數的 padding 值 |
-| ① | `builder.py:277` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
-| ①' | `builder.py:291-292` | 只在 flush：補上 `pr` 個 right padding 幀 |
-| ② | `builder.py:293-295` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
-| ③ | `builder.py:296` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉。整數 state 時接著由 `_decode` 在補好的 buffer 上重新發出 dequantize |
-| ④ | `builder.py:297-298` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
-| ⑤ | `builder.py:299-302` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
+| 準備 | `builder.py:281-288` | 帶時間軸的輸入 `x`（`_time_src`，`builder.py:318-323`）、這層唯一的 `fifo` state `st`、padding 值 `v`（max-pool 是 `-inf`，其他是 0）— 整數 state（見下）時 `x` 是 dequantize 的整數輸入，`v` 是整數的 padding 值 |
+| ① | `builder.py:276` | 上次剩下的幀接上新幀（一開始 state 是 `pl` 個 padding 幀，第 6 章） |
+| ①' | `builder.py:290-291` | 只在 flush：補上 `pr` 個 right padding 幀 |
+| ② | `builder.py:292-294` | 這次能完全確定的輸出幀數，規則同第 6 章的 `N(T)`；forward 用 `k_fwd`，避免 `k < s` 的層吃掉還沒到齊的區塊 |
+| ③ | `builder.py:295` | `buf` 比 kernel 短時補到 `k_eff` 幀，conv 才不會報錯；這時 `n_out` 一定是 0，補出來的結果會在 ④ 丟掉。整數 state 時接著由 `_decode` 在補好的 buffer 上重新發出 dequantize |
+| ④ | `builder.py:296-297` | 計算（§1.7），只留前 `n_out` 幀，記進 `env` 給下游用 |
+| ⑤ | `builder.py:298-301` | 丟掉用完的 `n_out · s` 幀，剩下的存成新 state，由 `emit_output` 回傳（§1.3） |
 
-**整數 state。** 量化 graph（`docs/pt2e.md`）裡 conv 的輸入常是 `dequantize(q)`。這時第 11 章 §1.5 讓 FIFO 用 `q` 的整數 dtype 與整數 padding 值（`spec.extra["int_state"]`），這裡唯一的差別是 decode 的位置：`x` 是 `q`（第 258 行）、`v` 是整數 padding（第 261 行），`_decode`（`builder.py:304-309`）在 compute 之前把原本的 dequantize 複製到補好的 buffer 上（第 268 行）。dequantize 是逐元素運算，所以 compute 看到的值逐 bit 相同；int8 時 state 只有四分之一的 bytes，且 dequantize 直接餵 conv。沒有 decoder 時 `_decode` 原樣回傳輸入，也就是上面的 float 路徑。
+**整數 state。** 量化 graph（`docs/pt2e.md`）裡 conv 的輸入常是 `dequantize(q)`。這時第 11 章 §1.5 讓 FIFO 用 `q` 的整數 dtype 與整數 padding 值（`spec.extra["int_state"]`），這裡唯一的差別是 decode 的位置：`x` 是 `q`（第 258 行）、`v` 是整數 padding（第 261 行），`_decode`（`builder.py:303-308`）在 compute 之前把原本的 dequantize 複製到補好的 buffer 上（第 268 行）。dequantize 是逐元素運算，所以 compute 看到的值逐 bit 相同；int8 時 state 只有四分之一的 bytes，且 dequantize 直接餵 conv。沒有 decoder 時 `_decode` 原樣回傳輸入，也就是上面的 float 路徑。
 
 **flush graph（`final=True`）的三處不同**（第 6 章 §1.4）：
 
@@ -511,7 +501,7 @@ class StreamConv(nn.Module):
 recipe 和 handler 放在同一個 registry 裡，以 `(Kind, recipe_args["type"])` 為 key。`emit_window_compute` 就是那次查表，它把備妥的 `pb` 包成一個 `EmitCtx` 交給 recipe：
 
 ```python
-# streamization/builder.py:311-317
+# streamization/builder.py:310-316
 def emit_window_compute(self, n: Node, spec: TemporalSpec, pb: Node) -> Node:
     """Hand the buffered, padded input to the op's registered recipe."""
     recipe = lookup_recipe(Kind.WINDOW, spec, n)
@@ -559,7 +549,7 @@ def conv_module(ec: EmitCtx):
 wrapper 需要一個名字才能放進 `root`，`new_module` 負責取一個不重複的名字：
 
 ```python
-# streamization/builder.py:108-115
+# streamization/builder.py:109-116
 def new_module(self, name: str, m: nn.Module) -> str:
     name = name.replace(".", "_")
     base, i = name, 0
@@ -586,7 +576,7 @@ def new_module(self, name: str, m: nn.Module) -> str:
 以 CRNN 的 hop 4 為例（每次呼叫 `c1` 吐 2 幀）：第一次呼叫 `relu_1` 還是 0 幀、`relu` 的 buf 是 `0 + 1 = 1` 幀，`m = 0`，`add` 輸出 0 幀、state 留 1 幀；之後每次 `relu_1` 有 2 幀、`relu` 的 buf 是 `1 + 2 = 3` 幀，`m = 2`，state 永遠留 1 幀。
 
 ```python
-# streamization/builder.py:254-278
+# streamization/builder.py:253-277
 def emit_sync(self, n: Node, info: NodeInfo):
     self._register_module_node(n)
     by_src = {st.name.split(f"_{n.name}_sync_", 1)[1]: st for st in info.states}
@@ -626,7 +616,7 @@ def emit_sync(self, n: Node, info: NodeInfo):
 最後，`build_graphs` 把上面的一切組起來：
 
 ```python
-# streamization/builder.py:519-530
+# streamization/builder.py:518-529
 def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
     """Return (forward_gm, flush_gm) sharing one root dict of modules / parameters."""
     root: dict = {}
@@ -649,16 +639,16 @@ def build_graphs(gm: GraphModule, an: Analysis) -> tuple:
 
 | 觀念 | 程式碼（`streamization/builder.py`） | 本章 |
 |---|---|---|
-| builder 帶的狀態 | `builder.py:30-41` `_Builder.__init__` | §1.2 |
-| 四個步驟 | `builder.py:118-144` `build`、`builder.py:248-251` `emit_output` | §1.3 |
-| 依 `Kind` 分派 | `builder.py:146-176` `_emit`（`get_attr` 在 `builder.py:151-154`，tuple `getitem` 在 `builder.py:156-158`） | §1.3 |
-| 整數算術與常數摺疊 | `builder.py:45-90` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
-| tensor 小工具 | `builder.py:92-106` `cat / narrow / pad_time` | §1.4 |
-| 複製與三個修正 | `builder.py:182-190` `lookup / _copy_with`、`builder.py:192-198` `_register_module_node`、`builder.py:201-222` `emit_copy` | §1.5 |
-| window 的 FIFO 子圖 | `builder.py:281-302` `emit_window`、`builder.py:319-324` `_time_src` | §1.6 |
-| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:311-314` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:108-115` `new_module` | §1.7 |
-| 分支對齊 | `builder.py:254-278` `emit_sync` | §1.8 |
-| 兩張 graph、共用 root | `builder.py:519-530` `build_graphs` | §1.9 |
+| builder 帶的狀態 | `builder.py:31-42` `_Builder.__init__` | §1.2 |
+| 四個步驟 | `builder.py:119-145` `build`、`builder.py:247-250` `emit_output` | §1.3 |
+| 依 `Kind` 分派 | `builder.py:147-184` `_emit`（`get_attr` 在 `builder.py:152-155`，tuple `getitem` 在 `builder.py:160-162`） | §1.3 |
+| 整數算術與常數摺疊 | `builder.py:46-91` `size / sub / add / mul / floordiv / max_ / min_ / gt0` | §1.4 |
+| tensor 小工具 | `builder.py:93-107` `cat / narrow / pad_time` | §1.4 |
+| 複製與兩個修正 | `builder.py:186-194` `lookup / _copy_with`、`builder.py:196-202` `_register_module_node`、`builder.py:205-234` `emit_copy` | §1.5 |
+| window 的 FIFO 子圖 | `builder.py:280-301` `emit_window`、`builder.py:318-323` `_time_src` | §1.6 |
+| 計算步驟與 wrapper | `wrappers.py:23-28` `zero_time`、`wrappers.py:31-56` `StreamConv`、`wrappers.py:59-76` `StreamPool`、`builder.py:310-313` `emit_window_compute`, `registry/recipes/builtin.py` the recipes、`builder.py:109-116` `new_module` | §1.7 |
+| 分支對齊 | `builder.py:253-277` `emit_sync` | §1.8 |
+| 兩張 graph、共用 root | `builder.py:518-529` `build_graphs` | §1.9 |
 
 ## 3. 手算範例
 
@@ -778,7 +768,7 @@ forward graph 的同一區塊是 `cat = …; size = cat.size(2); sub = size - 3;
 
 <details><summary>參考解答</summary>
 
-`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`builder.py:73-74`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:66-67`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
+`floordiv` 裡的 `if isinstance(b, int) and b == 1: return a`（`builder.py:74-75`），以及 `mul` 裡同樣的 `b == 1` 分支（`builder.py:67-68`），所以 `s = 1` 時兩個 node 都消失；`add(…, 1)` 仍會建 node，因為只有加 0 才省略。若 `stride=3`，區塊會變成 `floordiv = sub_3 // 3`、`mul = max_3 * 3`，和 `c1` 一樣只是 `2` 換成 `3`。（在 CRNN 本身這個改動會在 builder 之前就被拒絕：residual add 會把 `S = 2` 的 `relu` 和 `S = 6` 的 `relu_1` 加在一起，所以請在沒有 skip connection 的鏈上試。）
 </details>
 
 **E2.** 對 7 幀的輸入 streamize `nn.Sequential(nn.Conv1d(2, 2, 1, stride=2))`，餵 `[0:3]`、`[3:6]`，再 `flush(x[..., 6:])`。預測每次呼叫吐的幀數，並解釋為什麼 flush graph 需要 `min(consumed, L)`。
@@ -824,7 +814,7 @@ wrapper 由 `new_module` 登記（§1.7）：每張 graph 都建一個新的 `St
 
 <details><summary>參考解答</summary>
 
-(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:180-181`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
+(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:196-197`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
 </details>
 
 ## 下一章

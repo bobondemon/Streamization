@@ -63,7 +63,7 @@ Lookahead is a property of the *offline* model (`b` of the output node, ch06): t
 | second-length search | `streamization/axis.py:128-158` `_propagate_all` | `steps = [length_step] if length_step else [L] + smooth numbers`; warning at `:145` |
 | the example | `examples/demucs_dns48.py:63-156` `main` | clip → pad → normalise → streamize → 16 ms chunks → SNR → `DemucsStreamer` |
 | tests | `tests/test_pretrained_demucs_dns48.py:14`, `:30`, `:42` | resample equality, adapter == original, streams exactly |
-| README adapter recipe | `README.md:205-218` "Streamizing your own backbone" | the four kinds of glue |
+| README adapter recipe | `README.md:231-244` "Streamizing your own backbone" | the four kinds of glue |
 
 The docstring states the plan:
 
@@ -359,7 +359,7 @@ UnsupportedOpError: node 'std': operates along the time axis (not streamable)
 
 <details><summary>Answer</summary>
 
-`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:411-411`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
+`hop = 512` is a multiple of `min_hop`, so every per-call shape is still constant after warm-up; `in/call` and `out/call` double, the algorithmic latency becomes `763 + 512` samples, the steady keeping buffer is unchanged (state sizes depend on `T` only through the steady-state theorem), the working buffer grows. `hop = 300` is not a multiple: `analyze` warns (`analysis.py:415-415`), the result is still exact, but shapes vary with period `lcm(300, 256)/300` calls and the report's steady numbers are taken at `T_max`, a multiple of `hop`.
 </details>
 
 **E4.** Check `add_4`'s keeping bytes: 427 frames of the `encoder_0_3` output. What is the channel count, and why does the max during warm-up (595 frames) exceed the steady value?

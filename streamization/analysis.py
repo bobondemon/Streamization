@@ -38,6 +38,7 @@ class Analysis:
     state_specs: list = field(default_factory=list)
     output_infos: list = field(default_factory=list)   # time-bearing tensors returned by the graph
     example_batch: Optional[int] = None
+    baked: list = field(default_factory=list)   # (node, tensor) whose values went into a state
 
     # ---- summary -----------------------------------------------------------------
     @property
@@ -304,7 +305,7 @@ def _rnn_h0(spec: TemporalSpec, which: Optional[int]):
 # --------------------------------------------------------------------------------------
 
 
-def _assign_int_states(gm, nodes: dict, infos: dict, states: list) -> None:
+def _assign_int_states(gm, nodes: dict, infos: dict, states: list) -> list:
     """Hold integer frames in the states whose input comes straight out of a dequantize.
 
     A FIFO (WINDOW), a delay line (SYNC) or a crop hold (CROP_TAIL) only stores and
@@ -312,11 +313,12 @@ def _assign_int_states(gm, nodes: dict, infos: dict, states: list) -> None:
     state can hold the dequantize's integer input and the builder decodes after the concat
     -- the op downstream sees the same values bit for bit, from a buffer a quarter the
     size. The padding value must have an exact integer form (`Decoder.encode`); when it has
-    not, the state stays float. CONVT tails / holds accumulate outputs and RNN states are
+    not, the state stays float. Returns the (node, qparam) tensors those integers came from. CONVT tails / holds accumulate outputs and RNN states are
     hidden values, so neither is an input frame.
     """
     from .registry.handlers.quant import decoder_of
 
+    baked = []
     for st in states:
         node = nodes[st.owner]
         spec = infos[st.owner].spec
@@ -337,10 +339,13 @@ def _assign_int_states(gm, nodes: dict, infos: dict, states: list) -> None:
             continue
         st.dtype = dec.dtype
         st.init_value = init
+        baked += [(dec.node.name, getattr_recursive(gm, a.target)) for a in dec.node.all_input_nodes
+                  if a is not dec.q and a.op == "get_attr"]
         if st.role == "sync":
             spec.extra.setdefault("int_state", {})[src.name] = dec
         else:
             spec.extra["int_state"] = dec
+    return baked
 
 
 def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_state: bool = True) -> Analysis:
@@ -354,7 +359,7 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
         spec = infos[name].spec
         if spec.kind is Kind.RNN and spec.extra.get("h0") is not None:
             from torch.utils._pytree import tree_map
-            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target).detach().clone(), spec.extra["h0"])
+            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target), spec.extra["h0"])     # live
 
     for name in order:
         _pass_rf(nodes[name], infos[name], infos)
@@ -394,8 +399,7 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
     states: list = []
     for name in order:
         _pass_counts(nodes[name], infos[name], infos, T, T_steady, states, batch)
-    if int_state:
-        _assign_int_states(gm, nodes, infos, states)
+    baked = _assign_int_states(gm, nodes, infos, states) if int_state else []
 
     for name in order:
         info = infos[name]
@@ -407,7 +411,7 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
     for st in states:
         st.example_batch = batch
     an = Analysis(infos=infos, order=order, input_name=input_name, output_node=output_node, min_hop=H, hop=hop,
-                  T_max=T_max, state_specs=states, output_infos=out_infos, example_batch=batch)
+                  T_max=T_max, state_specs=states, output_infos=out_infos, example_batch=batch, baked=baked)
     return an
 
 

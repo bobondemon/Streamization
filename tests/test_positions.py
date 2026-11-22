@@ -16,7 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from conftest import assert_streams_equal
-from streamization import AxisTrackingError, UnsupportedOpError, export_for_streaming, streamize
+from streamization import UnsupportedOpError, export_for_streaming, streamize
 from streamization.positions import positions_as_frame_index
 from streamization.runner import StreamRunner
 
@@ -177,15 +177,25 @@ class _EmbMaxNorm(nn.Module):
 # ---- each of these once streamed wrongly, or was refused, without an error from the zoo tests -----------------
 
 
-@pytest.mark.parametrize("view", [lambda a: a, lambda a: a[:, None], lambda a: a.view(-1, 1)])
-def test_an_index_written_in_place_is_refused(view):
-    """The builder drops an in-place write whose return value is unused, so this must not be rewritten."""
+@pytest.mark.parametrize("traced", [False, True])
+def test_an_index_written_in_place_streams_exactly(traced):
+    """`inplace.py` makes the write data flow; another reader of the same count must not see it."""
+    def f(x):
+        a, b = torch.arange(x.size(1)), torch.arange(x.size(1))
+        a.add_(1)
+        return x * a[:, None] + b[:, None]
+
+    assert_streams_equal(_Fn(f), torch.randn(2, 30, 3), time_dim=1, gm=fx.symbolic_trace(_Fn(f)) if traced else None)
+
+
+@pytest.mark.parametrize("view", [lambda a: a[:, None], lambda a: a.view(-1, 1)])
+def test_an_index_written_through_a_view_is_refused(view):
     def f(x):
         a = torch.arange(x.size(1))
         view(a).add_(1)
         return x + a[:, None]
 
-    with pytest.raises(UnsupportedOpError, match="dynamic time length"):
+    with pytest.raises(UnsupportedOpError, match="afterwards through another tensor"):
         streamize(fx.symbolic_trace(_Fn(f)), torch.randn(2, 20, 3), time_dim=1)
 
 
@@ -200,8 +210,43 @@ def test_a_table_slice_written_in_place_is_refused():
             p.mul_(2)
             return x + p
 
-    with pytest.raises(AxisTrackingError, match="no time-bearing input"):
+    with pytest.raises(UnsupportedOpError, match="module state"):
         streamize(fx.symbolic_trace(M()), torch.randn(2, 20, 3), time_dim=1)
+
+
+def test_an_exported_write_into_the_table_is_not_lost_in_a_copy():
+    """Nobody reads this write, so `inplace.py` keeps it on the buffer; `index_select` would redirect it to a copy."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("pe", torch.randn(128, 3))
+
+        def forward(self, x):
+            self.pe[: x.size(1)].add_(1)
+            return x
+
+    x = torch.randn(2, 20, 3)
+    with pytest.raises(UnsupportedOpError, match="dynamic time length"):
+        streamize(export_for_streaming(M(), x, time_dim=1), x, time_dim=1)
+
+
+@pytest.mark.parametrize("buffer", [False, True])
+def test_the_stream_follows_an_update_of_the_table(buffer):
+    """The rewrite reads the table itself, not a snapshot: `load_state_dict` after streamize() reaches the stream."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            pe = torch.randn(128, 3)
+            self.register_buffer("pe", pe) if buffer else setattr(self, "pe", nn.Parameter(pe))
+
+        def forward(self, x):
+            return x + self.pe[: x.size(1)]
+
+    m, x = M(), torch.randn(2, 20, 3)
+    # fx cannot slice a buffer by a traced length: export
+    res = streamize(export_for_streaming(m, x, time_dim=1) if buffer else fx.symbolic_trace(m), x, time_dim=1)
+    m.load_state_dict({"pe": torch.randn(128, 3)})
+    torch.testing.assert_close(res.runner().run(x, hop=3), m(x))
 
 
 def test_another_batch_size_shares_the_counter():

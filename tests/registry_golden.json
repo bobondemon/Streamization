@@ -1509,7 +1509,7 @@
    [],
    [
     "indices",
-    "torch.embedding(weight, indices, ...) and aten.embedding: the table comes first. (An exported max_norm is a\n    separate in-place `embedding_renorm_` node, which stays unknown.)",
+    "torch.embedding(weight, indices, ...) and aten.embedding: the table comes first. (An exported max_norm is a\n    separate in-place `embedding_renorm_` node, refused by `inplace.py`.)",
     "weight"
    ]
   ],

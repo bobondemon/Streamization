@@ -35,6 +35,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.fx import Node
 
+from .tracing import symbolic_trace
+
 _CONV = {1: F.conv1d, 2: F.conv2d}
 _FN_TARGETS = {F.conv_transpose1d: 1, F.conv_transpose2d: 2, torch.conv_transpose1d: 1, torch.conv_transpose2d: 2}
 for _name, _nd in (("conv_transpose1d", 1), ("conv_transpose2d", 2)):
@@ -294,6 +296,15 @@ def _sinkable_chain(n: Node, env: dict) -> list:
     return chain
 
 
+def _sources(gm: fx.GraphModule, n: Node, a: dict) -> list:
+    """The model's tensors that the sub-pixel form of `n` copied values from."""
+    if n.op == "call_module":                     # its tensors, not `m.weight`: a parametrization computes that
+        m = gm.get_submodule(n.target)
+        return [*m.parameters(), *m.buffers()]
+    quant = [q[k] for q in (a["wq"], a["bq"]) if q is not None for k in ("scales", "zps") if k in q]
+    return [t for t in (a["weight"], a["bias"], *quant) if isinstance(t, torch.Tensor)]
+
+
 def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict, env: dict) -> tuple:
     """Emit the sub-pixel form of transposed conv `n`. Returns (value, the original nodes it replaces)."""
     nd = a["nd"]
@@ -351,7 +362,29 @@ def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict, env: dic
     return y, [n] + chain
 
 
-def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModule:
+def _may_write(gm: fx.GraphModule, n: Node) -> bool:
+    """`n` might write into an operand. Conservative: there is no example input here to watch it on."""
+    if n.op == "call_module":
+        m = gm.get_submodule(n.target)
+        return bool(getattr(m, "inplace", False)) or not type(m).__module__.startswith("torch.")
+    if n.op == "call_method":
+        return n.target.endswith("_") and (not n.target.startswith("__") or n.target.startswith("__i")
+                                           or n.target == "__setitem__")
+    if n.op != "call_function":
+        return False
+    if isinstance(n.target, torch._ops.OpOverload):
+        return n.target._schema.is_mutable
+    if "out" in n.kwargs or n.kwargs.get("inplace"):
+        return True
+    name = getattr(n.target, "__name__", "")
+    if getattr(n.target, "__module__", None) == "_operator":
+        return name in ("setitem", "delitem") or (name.startswith("i") and name not in ("invert", "is_", "is_not", "index"))
+    if n.target is getattr:
+        return False
+    return name.endswith("_") or not (getattr(n.target, "__module__", None) or "torch").startswith("torch")
+
+
+def subpixel_convtranspose(model, only_quantized: bool = False, baked: Optional[list] = None) -> fx.GraphModule:
     """A copy of `model` with every transposed conv in its sub-pixel form (see the module docstring).
 
     `model` is an nn.Module (symbolically traced) or an fx.GraphModule, including a
@@ -367,8 +400,11 @@ def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModul
 
     `only_quantized=True` rewrites only the transposed convs of the second kind and leaves
     every other one, without a warning -- what `streamize` does by default.
+
+    The new weights are rearranged copies. `baked` (a list) receives the (node, tensor) pairs they were made from,
+    by which `StreamizeResult.check_baked` notices that the model's weights changed afterwards.
     """
-    gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
+    gm = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
     g = fx.Graph()
     env: dict = {}
     new: dict = {}                               # the sub-pixel weights / biases, by attribute name
@@ -385,6 +421,8 @@ def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModul
         for r in replaced[:-1]:
             env[r] = None                        # only read by the next op of the chain, which is replaced too
         env[replaced[-1]] = y
+        if baked is not None:
+            baked += [(n.name, t) for t in _sources(gm, n, a)]
         count += 1
     if count == 0:
         return gm
@@ -400,7 +438,9 @@ def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModul
                     obj = getattr(obj, part)
                 root[n.target] = obj
     out = fx.GraphModule(root, g, class_name=type(gm).__name__ if isinstance(model, fx.GraphModule) else "SubPixel")
-    out.graph.eliminate_dead_code()
+    for n in reversed(list(out.graph.nodes)):    # dead code, but for in-place writes: eliminate_dead_code would
+        if not n.users and not n.is_impure() and not _may_write(out, n):
+            out.graph.erase_node(n)              # take `a.add_(1)` as a statement for dead
     out.recompile()
     return out
 
@@ -441,7 +481,7 @@ def maxpool1d_as_2d(model) -> fx.GraphModule:
     `export_for_streaming` applies it, because torch.export specialises the time length of a
     max_pool1d and a graph with the length baked into its sizes cannot stream.
     """
-    gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
+    gm = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
     if not any(_maxpool1d_args(gm, n) is not None for n in gm.graph.nodes):
         return gm
     g = fx.Graph()

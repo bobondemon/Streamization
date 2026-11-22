@@ -154,14 +154,14 @@ A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames a
 
 | concept | code | note |
 |---|---|---|
-| `S, a, b` fields | `streamization/temporal.py:129-131` `NodeInfo.S/a/b` | `Fraction` (fractional `S` appears in chapter 5); `a = −inf` for RNNs |
-| `rf`, `lookahead` | `streamization/temporal.py:149-159` | `b − a + 1` (`inf` when `a = −inf`); `max(b, 0)` |
+| `S, a, b` fields | `streamization/temporal.py:131-133` `NodeInfo.S/a/b` | `Fraction` (fractional `S` appears in chapter 5); `a = −inf` for RNNs |
+| `rf`, `lookahead` | `streamization/temporal.py:151-161` | `b − a + 1` (`inf` when `a = −inf`); `max(b, 0)` |
 | `k_eff` (dilation) | `streamization/registry/handlers/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
 | reading `k, s, d, pl` off a conv | `streamization/registry/handlers/window.py:33-45` (inside `_conv_module`) | the time-axis entry; how `"same"` is split |
-| input node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
-| pointwise / layout | `streamization/analysis.py:130-131` | keep `(S, a, b)` |
-| **window rule** | `streamization/analysis.py:132-135` | the forward rule of §1.6 |
-| output summary | `streamization/analysis.py:43-53` | `S_out`, `receptive_field`, `lookahead` of the output node |
+| input node | `streamization/analysis.py:114-116` | `S = 1, a = b = 0` |
+| pointwise / layout | `streamization/analysis.py:131-132` | keep `(S, a, b)` |
+| **window rule** | `streamization/analysis.py:133-136` | the forward rule of §1.6 |
+| output summary | `streamization/analysis.py:44-54` | `S_out`, `receptive_field`, `lookahead` of the output node |
 | Distill names in the report | `streamization/report.py:121-136` `receptive_field / effective_stride / effective_padding` | `rf`, `S`, `−a` |
 | empirical check | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd gives the true dependency set |
 | tight vs superset | `tests/test_analysis.py:163-181` | tight along integer-stride paths |
@@ -203,7 +203,7 @@ This chapter only uses `k_eff`, `s` and `pl`; the other fields come into play in
 **The forward rule in code.** `_pass_rf` is called once per node in topological order. Only three of its branches matter here:
 
 ```python
-# streamization/analysis.py:113-115, 130-135
+# streamization/analysis.py:114-116, 131-136
 if spec.extra.get("placeholder"):
     info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
     return
@@ -225,7 +225,7 @@ elif k is Kind.WINDOW:
 `rf` and `lookahead` are properties of `NodeInfo` computed from `a, b`:
 
 ```python
-# streamization/temporal.py:149-159
+# streamization/temporal.py:151-161
 @property
 def rf(self) -> Optional[float]:
     if self.a is None or self.b is None:
@@ -433,7 +433,7 @@ Feeding one frame at a time, the first call already emits 3 frames (the two padd
 
 <details><summary>Answer</summary>
 
-`deps[3] = {0, 1, ..., 18}`: every input frame up to $4 \cdot 3 + 6 = 18$. The lower bound is 0 because the GRU makes $a = -\infty$ (`analysis.py:150-151`, §1.6): the receptive field extends to the start of the sequence and the report prints `rf = inf`. The upper bound 18 is exactly $j \cdot S + b$ with $b = 6$ — an RNN does not change $b$.
+`deps[3] = {0, 1, ..., 18}`: every input frame up to $4 \cdot 3 + 6 = 18$. The lower bound is 0 because the GRU makes $a = -\infty$ (`analysis.py:151-152`, §1.6): the receptive field extends to the start of the sequence and the report prints `rf = inf`. The upper bound 18 is exactly $j \cdot S + b$ with $b = 6$ — an RNN does not change $b$.
 </details>
 
 ## Next

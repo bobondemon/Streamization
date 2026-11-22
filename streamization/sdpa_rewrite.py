@@ -81,6 +81,27 @@ def _ancestors(mask: Node) -> Optional[set]:
     return set(seen)
 
 
+def _value_sources(gm: fx.GraphModule, mask: Node) -> list:
+    """The model's tensors whose values the mask depends on (not those it only needs a shape of, e.g. a front end)."""
+    out, seen, stack = [], set(), [mask]
+    while stack:
+        n = stack.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        if n.op == "get_attr":
+            obj = gm
+            for part in n.target.split("."):
+                obj = getattr(obj, part)
+            out += [obj] if isinstance(obj, torch.Tensor) else []
+        elif n.op == "call_module":
+            m = gm.get_submodule(n.target)
+            out += [*m.parameters(), *m.buffers()]
+        if not _reads_shape_only(n):
+            stack += n.all_input_nodes
+    return out
+
+
 def _mask_function(gm: fx.GraphModule, mask: Node, nodes: set):
     """A GraphModule computing `mask` from the model's inputs, through their shapes alone."""
     g, env = fx.Graph(), {}
@@ -263,12 +284,14 @@ def _erase_unused(gm: fx.GraphModule, nodes: set) -> None:
         gm.graph.erase_node(n)
 
 
-def banded_sdpa_as_window(gm: fx.GraphModule, example_input, time_dim: int) -> fx.GraphModule:
+def banded_sdpa_as_window(gm: fx.GraphModule, example_input, time_dim: int,
+                          baked: Optional[list] = None) -> fx.GraphModule:
     """Rewrite every SDPA whose `attn_mask` is a bounded band over time into `window_attention`.
 
     Returns `gm` itself when there is no SDPA with a computed mask; otherwise a new GraphModule sharing `gm`'s
     parameters (`gm` is left untouched). Raises UnsupportedOpError for a (T, T) mask that is not a bounded band;
     another SDPA that is not rewritten keeps the reason in `node.meta["sdpa_band_rejected"]` for the handler.
+    `baked` (a list) receives the (node, tensor) pairs whose values a band was read from.
     """
     def candidate(n):
         return n.op == "call_function" and n.target in _SDPA_TARGETS and isinstance(_bind(n)["attn_mask"], Node)
@@ -309,6 +332,8 @@ def banded_sdpa_as_window(gm: fx.GraphModule, example_input, time_dim: int) -> f
             # A (T, T) mask at every length means S = T: key / value carry time, so the handler would refuse
             # the node anyway, but only after the mask's own `arange` had been refused with a vaguer message.
             raise UnsupportedOpError(n.name, f"attention over the time axis is not streamable ({band})")
+        if baked is not None:
+            baked += [(n.name, t) for t in _value_sources(gm, a["attn_mask"])]
         _splice(gm, n, a, *band)
         _erase_unused(gm, nodes)
         changed = True

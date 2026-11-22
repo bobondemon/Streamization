@@ -49,8 +49,11 @@ def _is_scaffolding(gm: fx.GraphModule, n: fx.Node) -> bool:
     return False
 
 
-def normalize_exported(gm: fx.GraphModule) -> fx.GraphModule:
+def normalize_exported(gm: fx.GraphModule, prune: bool = True) -> fx.GraphModule:
     """Strip export guards / asserts and the pytree codegen. Returns `gm` itself when there is none.
+
+    `prune=False` leaves the dead nodes to the caller: `streamize` first has to make in-place writes visible
+    (`inplace.out_of_place`), since until then an unused `a.add_(1)` is a dead node.
 
     The result is a new GraphModule sharing `gm`'s parameters; `gm` is left untouched.
     """
@@ -73,7 +76,8 @@ def normalize_exported(gm: fx.GraphModule) -> fx.GraphModule:
         env[n] = g.node_copy(n, env.__getitem__)
     g._codegen = CodeGen()
     out = fx.GraphModule(gm, g)
-    out.graph.eliminate_dead_code()   # export keeps unused nodes, e.g. a squeeze of an RNN's final state
+    if prune:
+        out.graph.eliminate_dead_code()   # export keeps unused nodes, e.g. a squeeze of an RNN's final state
     out.recompile()
     return out
 
@@ -127,11 +131,15 @@ def export_for_streaming(model: torch.nn.Module, example_input, time_dim: int = 
     """
     from .rewrite import maxpool1d_as_2d, subpixel_convtranspose as subpixel
     from .rnn_ops import opaque_rnns
+    from .tracing import AUGMENTED, symbolic_trace
     model = bake_parametrizations(model)
     try:                                          # both rewrites need an fx graph of the model
-        gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
+        gm = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
     except Exception:
         gm = None
+    if gm is not None and any(AUGMENTED in n.meta for n in gm.graph.nodes):
+        from .inplace import out_of_place         # export only sees the trace: refuse a `+=` the trace has lost
+        out_of_place(gm, example_input, time_dim, batch_dim)
     if gm is None and subpixel_convtranspose:     # not symbolically traceable: rewrite an exported graph
         gm = normalize_exported(export_for_streaming(model, example_input, time_dim, batch_dim, strict))
     if gm is not None:

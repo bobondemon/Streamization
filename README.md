@@ -124,6 +124,8 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
 
 * pointwise: activations, BatchNorm (eval), LayerNorm / Linear / softmax / reductions on non-time dims,
   elementwise arithmetic with broadcasting constants, dropout (eval)
+* in-place writes (`a.add_(1)` as a statement, `torch.relu_`, `F.relu(a, inplace=True)`, `inplace=True` modules, `out=a`):
+  later readers of the written tensor see the write, as offline, and the caller's chunk is never written into
 * layout: `transpose / permute / view / reshape / flatten / unsqueeze / squeeze / contiguous / getitem` (time-axis
   crops `x[..., c:]`, `x[..., :-c]` become delay / hold states)
 * windows: `Conv1d / Conv2d`, `MaxPool / AvgPool` (1d / 2d), `F.pad`, `ConstantPad*` — time may be any spatial axis
@@ -169,7 +171,9 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
 whole sequence (attention over time: `nn.MultiheadAttention` / `F.scaled_dot_product_attention` with time on the key axis and no banded mask, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
 positions other than `arange(0, T)` / `table[:T]`, e.g. `arange(1, T + 1)` or pairwise offsets outside an attention mask), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
-linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`. Unknown ops are rejected too;
+linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`, an in-place write that is read through
+another tensor (a view, a `detach`, the base of the written view) or that changes module state the model reads
+(`x * self.p.clamp_(0)`: use `clamp`), a `+=` that changes dtype out of place. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
 
 ## Teaching it an op of your own
@@ -362,6 +366,14 @@ ported yet.
 * "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 (different chunk lengths may pick different kernels).
 * Shapes vary during warm-up; after warm-up and at a multiple of `min_hop` they are constant.
 * One time-bearing tensor input; the batch size of `init_state` defaults to the example's.
+* The result shares the model's parameters and buffers, so in-place updates after `streamize` (`load_state_dict`, an EMA step)
+  reach the stream. What is computed once cannot follow -- a sub-pixel transposed-conv weight, a banded attention mask's
+  bias, an integer state's padding, what tracing evaluates from buffers alone (`-self.slopes`, `float(self.alpha)`) --
+  and starting a stream then raises `StaleResultError`: streamize again. Replacing a tensor object (`model.buf = t`,
+  `load_state_dict(assign=True)`) needs a new `streamize` too and is not detected, nor is a change of a setting (`.train()`).
+* `+=` on a tensor is a write, but `fx.symbolic_trace` records it as `a = a + b`: give `streamize` the `nn.Module` and an
+  alias that would see the write is refused; in a graph you traced yourself the write is already gone. A write inside a
+  leaf module that bypasses the version counter (`x.data`, numpy) is not seen either.
 * Exported / quantized graphs have limits of their own: see [docs/pt2e.md](docs/pt2e.md#limitations).
 * Interval receptive-field bounds are tight along integer-stride paths and a superset across fractional rates.
 

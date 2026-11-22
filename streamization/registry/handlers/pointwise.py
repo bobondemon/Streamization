@@ -158,7 +158,7 @@ def lookup_spec(ctx: NodeCtx, table, index) -> TemporalSpec:
 
 def _embedding(ctx: NodeCtx) -> TemporalSpec:
     """torch.embedding(weight, indices, ...) and aten.embedding: the table comes first. (An exported max_norm is a
-    separate in-place `embedding_renorm_` node, which stays unknown.)"""
+    separate in-place `embedding_renorm_` node, refused by `inplace.py`.)"""
     return lookup_spec(ctx, ctx.arg(0, "weight"), ctx.arg(1, "indices"))
 
 

@@ -1,6 +1,6 @@
 """Gaps in `emit_copy` (in-place methods, reshape that folds / unfolds time) found alive by the per-mutant harness.
 
-In-place methods are emitted out of place so a buffered state is never mutated through an alias; a reshape that
+In-place methods write into a private clone so a buffered state is never mutated through an alias; a reshape that
 unfolds time from the batch dim needs the batch size.
 """
 from __future__ import annotations

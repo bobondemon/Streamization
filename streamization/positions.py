@@ -18,9 +18,9 @@ past its last row, `index_select` raises.
 
 Only the exact forms are rewritten: an `arange` from 0 with step 1 to the length of a tensor along its time axis,
 and a plain slice from 0 to that length of a tensor that does not depend on the input. Anything else
-(`arange(T + 1)`, `arange(T - 1, -T, -1)`, a slice from an offset) is left alone and refused as before. So is an
-`arange` or slice that is written in place (itself or a view of it): the builder does not replay a write whose
-return value is unused, so the stream would lose it. So is an
+(`arange(T + 1)`, `arange(T - 1, -T, -1)`, a slice from an offset) is left alone and refused as before. So is a
+slice that is still written in place (itself or a view of it) after `inplace.out_of_place`, which moves every other
+write onto a clone: export's write into the table itself, which the copy of `index_select` would lose. So is an
 `arange` that feeds the `attn_mask` of a fused attention: the mask is a function of the length, which
 `sdpa_rewrite.py` reads as a band (it runs first), and the SDPA handler explains a mask it could not use.
 
