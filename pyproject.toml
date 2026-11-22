@@ -13,6 +13,11 @@ executorch = ["executorch"]    # lowering the steady graph to XNNPACK; tests/tes
 gtcrn = ["einops",             # the official GTCRN code, the reference in tests/test_pretrained_gtcrn.py / examples/gtcrn_dns3.py
          "pyarrow", "pesq", "pystoi"]   # examples/gtcrn_pt2e.py: VoiceBank-DEMAND parquet, PESQ / STOI
 
+# The book in docs/ (Quarto; installing it downloads the official binary, about 240 MB):
+#   uv run --group site quarto preview docs
+[dependency-groups]
+site = ["quarto-cli==1.11.9"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
