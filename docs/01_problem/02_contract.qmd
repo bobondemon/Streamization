@@ -2,7 +2,8 @@
 title: "1-2 | 怎樣才算做對"
 ---
 
-[1-1](01_boundary.qmd) 手寫的串流吐出了 `3 6 9 12 15 18 21 15`, 和 offline 一模一樣.
+[1-1 手寫版](01_boundary.qmd#def-handwritten) 是一段不用 streamization、自己寫迴圈留 state 和補 0 的串流程式.
+它吐出了 `3 6 9 12 15 18 21 15`, 和 offline 一模一樣.
 那這樣就算做對了嗎?
 
 先別太早放心. 我們來看一個**會通過測試的錯誤版本**.
@@ -10,18 +11,18 @@ title: "1-2 | 怎樣才算做對"
 
 ## 先看一個「看起來對」的版本
 
-1-1 的程式每次呼叫結束時, 會留下最後 2 幀當 state. 如果手滑寫成這樣呢?
+1-1 手寫版每次呼叫結束時, 會留下最後 2 幀當 state. 如果這一行手滑寫錯了呢? 以下把改錯這一行的程式稱為**寫錯版**:
 
 ```python
-state = buf[..., -2:]      # 1-1 的版本: 從「舊 state + 新 chunk」留最後 2 幀
-state = chunk[..., -2:]    # 寫錯的版本: 只從「新 chunk」留最後 2 幀
+state = buf[..., -2:]      # 1-1 手寫版: 從「舊 state + 新 chunk」留最後 2 幀
+state = chunk[..., -2:]    # 寫錯版: 只從「新 chunk」留最後 2 幀
 ```
 
 只差一個變數, 讀起來也很合理. 拿同樣的 1 到 8 測測看:
 
 ```{dot}
 //| label: fig-chunkings
-//| fig-cap: "同一條 8 幀序列的四種切法, 相鄰的 chunk 用不同顏色表示. 右邊是寫錯版本的結果: 前三種都答對."
+//| fig-cap: "同一條 8 幀序列的四種切法, 相鄰的 chunk 用不同顏色表示. 右邊是寫錯版的結果: 前三種都答對."
 //| fig-width: 7.5
 //| fig-height: 3.2
 digraph {
@@ -78,11 +79,11 @@ digraph {
 
 ## 直覺: 只看收到什麼, 不看怎麼收到
 
-寫錯的版本到底錯在哪個觀念? 讓不同切法都剛好收到前 6 幀, 再比較這時候的 state:
+寫錯版到底錯在哪個觀念? 讓不同切法都剛好收到前 6 幀, 再比較這時候的 state:
 
 ```{dot}
 //| label: fig-same-state
-//| fig-cap: "三種切法都收到了第 1 到 6 幀. 正確版的 state 都相同; 寫錯版的 state 會隨切法改變."
+//| fig-cap: "三種切法都收到了第 1 到 6 幀. 1-1 手寫版的 state 都相同; 寫錯版的 state 會隨切法改變."
 //| fig-width: 7.5
 //| fig-height: 2.8
 digraph {
@@ -90,7 +91,7 @@ digraph {
   node [shape=box, style="rounded,filled", color="#8c959f", fillcolor="#f6f8fa", fontname="Helvetica", margin="0.15,0.07", width=1.8];
   edge [color="#57606a", arrowsize=0.7];
 
-  ok [label="正確版的 state\n5  6", fillcolor="#dafbe1"];
+  ok [label="1-1 手寫版的 state\n5  6", fillcolor="#dafbe1"];
   a [label="一次收到\n1 2 3 4 5 6"];
   b [label="分成 4+2\n1 2 3 4 | 5 6"];
   c [label="分成 5+1\n1 2 3 4 5 | 6"];
@@ -107,7 +108,7 @@ digraph {
 
 > state 和到目前為止吐出的所有輸出, 只由**收到了哪些幀**決定, 和**怎麼收到**無關.
 
-1-1 的版本做得到嗎? 可以證明: 不管怎麼切, 收到 $T$ 幀之後, 下面兩件事永遠成立.
+1-1 手寫版做得到嗎? 可以證明: 不管怎麼切, 收到 $T$ 幀之後, 下面兩件事永遠成立.
 
 - state 是「開頭的 0 + 前 $T$ 幀」的最後 2 幀 (還沒收到任何幀時, 就只有那個 0).
 - 累計吐出的是 offline 的前 $T-1$ 幀, 也就是 $y_1, \dots, y_{T-1}$ (還沒收到任何幀時, 什麼都沒吐).
@@ -125,16 +126,33 @@ digraph {
 
 ## 定義
 
+以下說兩個輸出「一樣」, 都是指**一樣長, 而且每個值只差在捨入**.
+
 [chunk invariance]{.term #def-chunk-invariance}
-: 不管怎麼切, 接起來的輸出 (含 flush) 都一樣. 這裡的切法包含每次 1 幀、每次長短不一,
+: 對任何輸入, **串流模型自己**在不同切法下接起來的輸出 (含 flush) 彼此一樣, **不和 offline 比**.
+  這裡的切法包含整條一次餵、每次 1 幀、每次長短不一,
   也包含[空 chunk]{.term #def-empty-chunk}: 一幀都沒有的 chunk, 例如這次呼叫時資料還沒到.
 
 [精確 (exact)]{.term #def-exact}
-: 對**任何輸入、任何切法**, 串流接起來的輸出都和 offline **一樣長**, 而且每個值**只差在捨入**.
-  所以精確一定有 chunk invariance, 反過來卻不一定: 一個永遠吐 0 的模型也和切法無關, 但它是錯的.
+: 對任何輸入、任何切法, 串流接起來的輸出都**和 offline** 一樣.
+  也就是兩件事同時成立: 有 chunk invariance, 而且整條一次餵給串流模型時, 輸出和 offline 一樣.
 
 [容許誤差]{.term #def-tolerance}
 : 檢查時願意當成捨入、視為相等的範圍.
+
+只有 chunk invariance 並不夠. 例如拿 1-1 手寫版改兩行, 讓它**忘了等未來**:
+
+```python
+# 改動 1: 開頭補兩個 0 (手寫版只補一個)
+state, ys = torch.zeros(1, 1, 2), []
+for chunk in x.split(4, dim=-1):
+    ...                              # 迴圈裡一行都不改
+# 改動 2: 刪掉下面這行 flush, 結尾不再補 0, 也不再吐
+# ys.append(F.conv1d(F.pad(state, (0, 1)), w))
+```
+
+它每一幀算的變成 $x_{n-2} + x_{n-1} + x_n$, 完全不等未來. 不管怎麼切都得到 `1 3 6 9 12 15 18 21`:
+有 chunk invariance, 卻和 offline 的 `3 6 9 12 15 18 21 15` 錯位了一幀, 所以不精確.
 
 精確不要求即時: 把整條序列存起來, 等 flush 時才一次算完, 也是精確的, 只是沒有用.
 所以**精確是及格線**; 在及格的前提下, 要等多久、記多少, 才是後面要計較的事.
@@ -167,7 +185,9 @@ $$
 
 ## 在 streamization 裡長這樣
 
-runner 的 `run` 會照指定的切法 feed, 最後自動 flush. 拿寫錯版會出事的切法試試:
+前面幾個版本都是自己寫的示範. 現在換成 `streamize` 從原本的 conv 產生的串流模型: 它和 1-1 手寫版一樣,
+從「舊 state + 新 chunk」留下 state, 所以不會有那個錯.
+runner 的 `run` 會照指定的切法 feed, 最後自動 flush. 下面四種切法裡, 寫錯版只能通過 `[8]`, 而 `streamize` 的版本四種都要通過:
 
 ```python
 import torch
@@ -233,7 +253,7 @@ True
 
 ## 一句話帶走
 
-> 精確 = 任何切法下都一樣長、值只差在捨入; 關鍵在於只看收到了什麼, 不看怎麼收到.
+> 精確 = 不管怎麼切都一樣 (chunk invariance), 而且一樣的是 **offline 的答案**.
 
 第 1 章到這裡結束: 我們知道切口會出什麼錯、怎麼修, 也有了判斷對錯的標準.
 但手算只處理了一層 kernel size 為 3 的 conv: 換成別的 op, 該等幾幀、記幾幀? 這就是第 2 章的問題.

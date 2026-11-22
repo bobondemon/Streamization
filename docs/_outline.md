@@ -44,8 +44,8 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 | 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
 |---|---|---|---|---|---|---|
 | `index` | 怎麼用? 又為什麼不能自己切開就跑? | batch、channel、conv、bias、kernel、padding、`streamize`、runner、feed、flush | mermaid: 呼叫時序 | 最短例子 | 先會用, 再提三個問題 | ✅ |
-| `01_boundary` | 切口旁為什麼算錯? | 切口、state | dot: 切口; dot: 三次呼叫 | `emit_window` | 缺未來只能等, 缺過去只能記 | ✅ |
-| `02_contract` | 怎樣才算做對? | 切法、空 chunk、chunk invariance、精確、容許誤差 | dot: 四種切法; dot: 同樣的幀、同樣的 state | `verify_equivalence` | 只看收到什麼, 不看怎麼收到; 捨入 vs 算錯 (換 float64); 近乎 0 的輸出會讓比較失去意義 | ✅ |
+| `01_boundary` | 切口旁為什麼算錯? | 切口、state、手寫版 | dot: 切口; dot: 三次呼叫 | `emit_window` | 缺未來只能等, 缺過去只能記 | ✅ |
+| `02_contract` | 怎樣才算做對? | 切法、空 chunk、chunk invariance、精確、容許誤差 | dot: 四種切法; dot: 同樣的幀、同樣的 state | `verify_equivalence` | 只看收到什麼, 不看怎麼收到; chunk invariance 只和串流自己比, 精確還要等於 offline; 捨入 vs 算錯 (換 float64); 近乎 0 的輸出會讓比較失去意義 | ✅ |
 
 ## 2 一個 op `02_one_op/`
 

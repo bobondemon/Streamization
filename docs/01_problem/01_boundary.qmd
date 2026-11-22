@@ -134,7 +134,7 @@ digraph {
 接起來是 `3 6 9 12 15 18 21 15`, 和 offline 完全一樣. 概覽的兩個問題也有答案了:
 第一次少吐一幀, 是因為它在等未來; 最後要 flush, 是因為只有序列真的結束時, 那個 0 才能補.
 
-寫成程式就是這幾行:
+把這三條規則直接寫成程式, 不用 streamization, 自己寫迴圈、留 state、補 0. 以下把這段程式稱為[手寫版]{.term #def-handwritten}:
 
 ```python
 import torch
