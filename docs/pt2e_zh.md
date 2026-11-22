@@ -39,7 +39,7 @@ steady = result.export_steady(hop=4, static_warmup=True)  # 給 backend 的靜�
 | `x.size(t)` 變成 `aten.sym_size.int`，使用它的是 `aten.view` / `aten.reshape` / `aten.expand` | `shape._size` / `shape._view`，以及 `axis.py` 的動態長度白名單 |
 | `nn.LSTM` 變成 `aten.lstm.input(x, [h0, c0], params, ...)`，輸出是扁平的 `(out, h, c)`；省略的 `hx` 變成 `aten.zeros(...)` | `recurrent._rnn_fn`（`flat_outputs`）、`builder.emit_rnn` 的 functional 分支、`analysis` 裡的 state shape |
 | ……但序列長度被寫死、權重被匯出成常數副本，所以 `export_for_streaming` 把每個 `nn.GRU / LSTM / RNN` 匯出成同 schema 的 `streamization::` op（見下） | `rnn_ops.py`；兩者都由同一個 `_rnn_fn` 處理 |
-| `_guards_fn` call_module、`aten._assert_*` node、dead node、pytree codegen | `export.normalize_exported`，由 `streamize()` 在副本上先執行 |
+| `_guards_fn` call_module、`aten._assert_*` node、dead node、pytree codegen | `export.normalize_exported`，由 `streamize()` 在副本上先執行；dead node 要等 `inplace.out_of_place` 看過沒有使用者的寫入之後才刪 |
 | 除了 observer 之外沒有 `call_module` / `call_method` | 不需處理：functional handler 本來就有 |
 
 `normalize_exported` 有兩件事必須做對：

@@ -16,6 +16,10 @@ flowchart TB
 若輸入已是 `GraphModule` 就不再 trace。這很重要：需要把自訂 module 保留為 leaf
 以交給自訂 handler 時，應先自行 trace，再傳入 `streamize()`。
 
+分類之前，`inplace.out_of_place` 會先把圖跑一次，把 in-place 寫入改成看得見的資料流
+（做不到就指名 node 拒絕），所以後面各階段只需要看資料流。自行 trace 時要留意：
+`fx.symbolic_trace` 會把 tensor 的 `+=` 記成普通的加法，這種寫入只有傳 `nn.Module` 時才偵測得到。
+
 ## 階段一：classify_graph
 
 [`axis.py`](../../streamization/axis.py) 先以不同 sequence length 執行 ShapeProp，辨認每個

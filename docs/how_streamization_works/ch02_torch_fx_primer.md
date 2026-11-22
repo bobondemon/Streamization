@@ -89,12 +89,12 @@ Apart from writing into `meta`, this repo never modifies the user's graph; whene
 
 | `torch.fx` tool | where this repo uses it | see |
 |---|---|---|
-| `symbolic_trace` | `streamization/__init__.py:50`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
+| `symbolic_trace` | `streamization/__init__.py:56`: traces only if you passed an `nn.Module`, uses a `GraphModule` as is | chapter 7 |
 | topological walk over `graph.nodes` | `streamization/analysis.py:352-353, 385-386`: one `for` loop per analysis pass | chapters 10–11 |
 | dispatch on `op` / `target` | `streamization/registry/core.py:129-158`: `call_function` uses `reg.lookup_function(n.target)`, `call_method` `reg.lookup_method(n.target)` | chapter 9 |
 | `ShapeProp` subclass, `map_aggregate`, `meta` | `streamization/axis.py:27-55` `_Prop`; `axis.py:128-157` runs it three times | chapter 8 |
 | `Interpreter` subclass | `streamization/report.py:18-34` `_LiveTracker`: records the storages each node's output owns | chapter 14 |
-| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:189, 235` (`node_copy`), `:195, 208` (`create_node`), `:215` (`map_arg`), `:428-439` (`lint`, `GraphModule`) | chapters 12–13 |
+| building a new graph: `Graph`, `node_copy`, `create_node`, `map_arg`, `output`, `lint`, `GraphModule` with a dict root | `streamization/builder.py:193, 234` (`node_copy`), `:230` (`create_node`), `:214` (`map_arg`), `:523-526` (`lint`, `GraphModule`) | chapters 12–13 |
 | `int`-valued nodes | `streamization/registry/handlers/shape.py:124-141` `_size`, `_int_arith`: classified `CONST`, tagged `dyn_time` when they depend on the sequence length | chapters 8–9 |
 
 ## 3. Worked example

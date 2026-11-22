@@ -44,16 +44,18 @@
 * `linear` / `bilinear` interpolation —— 分數 rate 的 window op（roadmap）。`reflect` / `replicate` / `circular` padding 與 `padding_mode != 'zeros'` —— pad 的值是 *幀的複本*，所以是帶 lookahead 的 window op（roadmap）。
 * 帶 `output_size` 的 `ConvTranspose`、`*Cell` module（改用 `nn.LSTM/GRU/RNN`）、`split/chunk/unbind`、`einsum`、`bmm`、`gather/scatter`、`repeat/tile`、`PixelShuffle`、`Embedding`，以及任何 *未知* op：未知的 leaf module 即使形狀相符也 **不** 假設為 pointwise（`registry/core.py:146-147`），錯誤訊息會提示你若它是 pointwise 就呼叫 `register_pointwise`。
 
+*In-place 寫入*在這一切之前處理（`streamization/inplace.py`，第 7 章），只有無法表達成資料流時才拒絕：透過另一個 tensor 讀到它（view、detach、被寫 view 的 base），寫進模型會讀的模組狀態（每個 chunk 都會再寫一次；`x * self.p.clamp_(0)` 這種冪等寫入也一樣，請改寫成 `self.p.clamp(0)`），或是 trace 成 out-of-place 之後 dtype 會改變的 `+=`。還剩兩個盲點，都是 graph 本身看不到的：呼叫端自己用 `fx.symbolic_trace` trace 的圖裡的 `+=`（圖裡只剩普通的 `add`；請改傳 `nn.Module`），以及 leaf module 內部繞過 version counter 的寫入（`x.data`、numpy）。
+
 `GroupNorm` / `InstanceNorm` 屬於 (a)：它們對每個 sample 沿 `(C, T)` / `T` 做 normalise。因此 handler（`pointwise.py` 的 `_per_sample_norm`）只在時間*就是* batch 維時放行——把 frame 折進 batch，或 time-major 的排列——這時每個 frame 自成一個 sample，op 對時間是逐點的。注意：PyTorch 的 `InstanceNorm1d(affine=True)` 在空 batch 上會崩潰，而有 lookahead 的串流在 warm-up 時會餵出空 batch；請用 `affine=False` 或 `GroupNorm(C, C)`。
 
-### 1.2 「Notes / limitations」解讀（`README.md:317-323`）
+### 1.2 「Notes / limitations」解讀（`README.md:356-365`）
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`StreamConv`、`StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
 3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:388`）。
 4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
-### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:325-334`；PT2E 相關項目在 `docs/pt2e_zh.md` 的「Roadmap」）
+### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:367-379`；PT2E 相關項目在 `docs/pt2e_zh.md` 的「Roadmap」）
 
 * **靜態 shape 的 steady-state graph** — 已實作。`specialize`（`steady.py:166-254`）用 `fx.Interpreter` 在 steady state 跑一次 forward graph，把每個 python 整數節點換成它的值，移除變成 no-op 的 `narrow` / `pad` / `cat` 成員與為空的 state；`warm_up`（`steady.py:107-135`）找出到達這個狀態前的呼叫次數。`SteadyRunner`（`runner.py:64`）先用動態 graph 跑暖機再切換。暖機本身也已實作（`static_warmup=True`）：`specialize` 把每個暖機呼叫凍結在它之前的 state（`WarmupGraph`，`steady.py:38`），並保留所有 state 作為輸出，因為暖機呼叫會把一開始為空的 state 填滿；lower 後的部署除了 flush 以外不再需要 eager graph。尚未處理的是靜態的 flush graph。
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `upsample_spec`（`registry/handlers/resample.py:58-59`）的 mode 檢查。
@@ -86,8 +88,9 @@
 | getitem | `registry/handlers/shape.py:27-28`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
 | linear / matmul / norms | `registry/handlers/pointwise.py:110-111` `_linear`、`registry/handlers/pointwise.py:123-131` `_matmul`、`registry/handlers/pointwise.py:190-191` `_batchnorm`、`registry/handlers/pointwise.py:213-214`、`registry/handlers/pointwise.py:225-226` `_layernorm_*`、`registry/handlers/pointwise.py:255-256` `_softmax_module`、`registry/handlers/pointwise.py:265-266` `_glu_module` | 沿時間收縮；training BN；normalise / split 的維度含時間 |
 | elementwise | `registry/handlers/helpers.py:58`、`registry/handlers/helpers.py:63`、`registry/handlers/helpers.py:73` `elementwise_spec`；`registry/handlers/helpers.py:40` `single_time_input`；`registry/handlers/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
+| in-place 寫入 | `streamization/inplace.py` `out_of_place`（分析之前） | 透過另一個 tensor 讀到的寫入、寫進會被讀的模組狀態；會被 fx 升型的 `+=`；在另一個長度或 batch 下不同、或無法確認的別名 |
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
-| rate / builder | `analysis.py:123-126`；`builder.py:180`、`builder.py:185`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
+| rate / builder | `analysis.py:123-126`；`builder.py:184`、`builder.py:189`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
 拒絕語料庫 `model_zoo/unsupported.py`（27 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
@@ -411,7 +414,7 @@ Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cac
 3. `axis.py:211-223` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
 4. `analysis.py:108-153` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
 5. `analysis.py:189-271` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算 steady / max 大小的 `frames` 陣列）。
-6. `builder.py:146-176` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。
+6. `builder.py:147-184` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。
 7. `report.py:157-162` `rows` —— 決定新 kind 的 `k / s / pl / pr` 是什麼（目前非 window 的 kind 都是 `None`）。
 8. 一個 zoo 模型（`model_zoo/`，第 15 章）搭配寬的 hop 集合；若 `N(T)` 有閉式解就加閉式 vs 模擬的測試；若該 kind 有區間 receptive field，加一個像 `tests/test_receptive_field_reference.py:54` 的 autograd 檢查。
 

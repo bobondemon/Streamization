@@ -59,8 +59,9 @@ shape 常數寫死。
 圖；兩者共享一個 module root dict。Recipe 新增 wrapper 時必須透過唯一命名介面，
 否則第二張圖會覆蓋第一張圖的 module。
 
-原始 inplace method 會被改發射成非 inplace 版本；inplace module 也會複製並關閉
-`inplace`，避免 state 或共用 activation 被意外修改。
+in-place 寫入在分析之前就由 `inplace.out_of_place` 處理：之後的讀取改接到該次寫入，
+`relu_` 這類 activation 換成 out-of-place 版本，其他寫入先 `clone` 運算元（無法這樣表達的寫入，例如之後透過 view 讀到，會指名 node 拒絕）；
+inplace module 則由 builder 複製並關閉 `inplace`，避免 state 或共用 activation 被意外修改。
 
 ## Flush 不是「再餵一塊零」
 
