@@ -1,0 +1,47 @@
+# The book (Traditional Chinese). Code blocks are static: nothing runs at render time.
+#   preview:  uv run --group site quarto preview docs
+#   build:    uv run --group site quarto render docs      (writes docs/_site/)
+# Plan and writing guide: _outline.md. List only pages that exist, both here and in the sidebar.
+project:
+  type: website
+  output-dir: _site
+  render:                       # explicit, so that backup/ and _outline.md are never built
+    - index.qmd
+    - 01_problem/*.qmd
+
+engine: markdown
+
+lang: zh-Hant                   # Pandoc's name for it; the language file keeps Quarto's own strings Traditional
+language: _language-zh-TW.yml
+
+website:
+  title: "Streamization：從觀念理解串流化"
+  page-navigation: true
+  sidebar:
+    style: docked
+    search: true
+    collapse-level: 2
+    contents:
+      - href: index.qmd
+        text: "總覽"
+      - section: "1 為什麼不能切開就跑"
+        contents:
+          - href: 01_problem/index.qmd
+            text: "第 1 章概覽"
+          - href: 01_problem/01_boundary.qmd
+            text: "1-1 切口旁為什麼算錯"
+          - href: 01_problem/02_contract.qmd
+            text: "1-2 怎樣才算做對"
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    grid:
+      body-width: 900px
+    from: markdown+east_asian_line_breaks
+    toc: true
+    toc-depth: 2
+    code-overflow: wrap
+    highlight-style: github
+    fig-align: center

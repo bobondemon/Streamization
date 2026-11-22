@@ -1,0 +1,168 @@
+# 教材大綱與寫作指引
+
+這份檔案不會 render. 寫或改任何一頁之前先讀它.
+舊文件在 `backup/` (已凍結, 有已知錯誤); 精簡前的 README 與 PLAN 用 `git show cdbd924:README.md`、`git show cdbd924:PLAN.md` 查.
+
+狀態: ✅ 已寫 / ⬜ 未寫
+
+## 寫作規則
+
+1. **先觀念與為什麼, 最後才是程式碼.**
+2. **名詞先定義再使用.** 標題、圖、表、程式碼、概覽裡的也算. 第一次出現時寫成 `[名詞]{.term #def-xxx}` 並用一句話說明; 子章節可以再展開.
+3. **程式碼只當例證.** 每段約 12 行內, 無關的用 `...`; 只標檔名與符號名, 不寫行號; 靜態區塊, 不在 render 時執行. 頁面上的輸出都要實際跑過.
+4. **文風照 <https://bobondemon.github.io/>.** 動機開場、口語但精確、半形標點、中英術語並列、先 toy example 再公式、偶爾反問.
+5. **圖**: 結構與資料流用 Graphviz (`{dot}`), 流程與時序用 Mermaid (`{mermaid}`). 例子的序列畫完整, 無關的幀畫淡, 不要只截切口附近.
+6. **先局部, 後全域.** 先懂一個 op 記什麼, 才談 [S,a,b]; 先懂觀念, 才看工具怎麼自動化.
+7. sidebar 與 render 清單只列已寫好的頁面; 還沒寫的章節在內文標「撰寫中」, 不放連結.
+
+### 頁面骨架
+
+- **大章概覽** (約 50 行; 第 1、4 章約 100 行): 承接上一個問題 → 白話情境 → 一張地圖 → 各子章的「問題 / 為什麼在意」.
+  原則上不放程式碼, 例外是第 1 章的最短例子與第 4 章走一遍 pipeline 的輸出.
+- **子章節** (約 80-140 行): 問題 → 直覺與為什麼 → 定義 → 圖 → 手算 → 程式裡長這樣 → 常見誤解 (至多一個) → 一句話帶走.
+- **第 4 章子章節**: 頁首標出在 pipeline 的哪個階段; 「直覺與為什麼」之後多一段「不這樣設計會怎樣」.
+
+## 貫穿全書的小模型
+
+```
+r = x + Conv(k=3,s=1,p=1)(x)
+y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
+```
+
+- 第 1 章只用第一個 conv (權重全 1, 無 bias): 輸入 1..8 的 offline 是 `3 6 9 12 15 18 21 15`; 4+4 直接跑是 `3 6 9 7 | 11 18 21 15`.
+- 完整模型 (T=16): [a,b]=[-4,4], min hop 2; 每次餵 1 幀吐 `0 0 0 1 0 2 0 2 ...`, 每次餵 4 幀吐 `1 4 4 4`; 兩者 flush 都再吐 3.
+- 兩個合流的中心都對齊, 卻各需要 1、2 幀 delay line (warm-up 時最多 3): 對齊不代表不用等.
+
+## 總覽
+
+| 頁 | 問題 | 名詞 | 圖 | 狀態 |
+|---|---|---|---|---|
+| `index` | 這個 repo 解決什麼, 裡面有什麼? | 模型、op、時間軸、幀、序列、offline、chunk、串流 | dot: 兩種跑法; dot: repo 地圖 | ✅ |
+
+## 1 問題 `01_problem/`
+
+| 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
+|---|---|---|---|---|---|---|
+| `index` | 怎麼用? 又為什麼不能自己切開就跑? | batch、channel、conv、bias、kernel、padding、`streamize`、runner、feed、flush | mermaid: 呼叫時序 | 最短例子 | 先會用, 再提三個問題 | ✅ |
+| `01_boundary` | 切口旁為什麼算錯? | 切口、state | dot: 切口; dot: 三次呼叫 | `emit_window` | 缺未來只能等, 缺過去只能記 | ✅ |
+| `02_contract` | 怎樣才算做對? | 切法、空 chunk、chunk invariance、精確、容許誤差 | dot: 四種切法; dot: 同樣的幀、同樣的 state | `verify_equivalence` | 只看收到什麼, 不看怎麼收到; 捨入 vs 算錯 (換 float64); 近乎 0 的輸出會讓比較失去意義 | ✅ |
+
+## 2 一個 op `02_one_op/`
+
+| 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
+|---|---|---|---|---|---|---|
+| `index` | 一個 op 要記住什麼? | | mermaid | | | ⬜ |
+| `01_window` | 一幀輸出要看幾幀輸入? | pointwise、window、stride、dilation、左右 padding | dot: 視窗 | `_expected_out_len` | 看的是對時間軸做什麼, 不是 op 名稱 | ⬜ |
+| `02_fifo` | 留哪幾幀, 結尾怎麼辦? | FIFO、初始內容、消耗 | dot: 三次呼叫 | `emit_window` | 每層自己的 padding (max pool 是 -inf); k<s 時用 max(k,s) | ⬜ |
+| `03_recurrence` | 過去無限長, 怎麼只記一點? | 遞迴、hidden state、scan | dot: 迴圈 | `emit_scan` | 空 chunk 不能推進 state; `linear_scan` 為何不用 cumsum 湊 | ⬜ |
+| `04_output` | 輸出變長或變短時記什麼? | crop、upsample、transposed conv、overlap-add | dot: 重疊相加 | `emit_convt` | drop、hold; bias 在相加之後才加; tail crop 例子遠小於 64 幀 | ⬜ |
+| `05_history` | 要回頭看一段歷史怎麼辦? | attention、mask、視窗 attention、frame counter | dot: 視窗 | `window_attention` | 補零的 key 會搶 softmax 權重; 計數器用 int64; 長串流時位置超出訓練範圍是模型的問題 | ⬜ |
+
+## 3 整個網路 `03_network/`
+
+| 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
+|---|---|---|---|---|---|---|
+| `index` | 很多 op 接起來會怎樣? | | mermaid | | | ⬜ |
+| `01_coordinates` | 一幀輸出對到原輸入的哪一段? | graph、node、累積 stride、錨點、[S,a,b]、RF、lookahead | dot: 金字塔 | `_pass_rf` | 理論 RF 而非 effective RF; 分數 rate 時是超集合; 與 Distill 的對照 | ⬜ |
+| `02_counts` | 收到 T 幀時能吐幾幀? | N(T)、出幀延遲 | dot: 階梯 | `_pass_counts` | lookahead 不是出幀延遲; label shift 與 latency b-d (舊 ch19) | ⬜ |
+| `03_branches` | 先到的分支怎麼等? | 分支、合流、delay line、中心對齊 | dot: 合流 | `emit_sync` | 對齊與等待是兩件事; rate 不同無法合流 | ⬜ |
+| `04_steady` | 每次餵多少, 記憶體多大? | hop、min hop、warm-up、steady state、keeping / working buffer | dot: 週期 | `analyze` 的 lcm | steady state 的證明 (同斜率仿射函數相減是常數); RF 不是 buffer 大小; view 的 storage | ⬜ |
+
+## 4 自動化 `04_automation/`
+
+### 概覽: 六階段 pipeline
+
+先用一張表白話定義每個階段與產物, 再放圖, 最後用第 1 章那顆 conv 走一遍, 展示每個階段實際得到什麼.
+
+```{mermaid}
+flowchart TD
+    M["offline 模型<br/>nn.Module 或 export 後的圖"]
+    G["整理過的 GraphModule"]
+    I["每個 node 一份<br/>NodeInfo + TemporalSpec"]
+    A["Analysis + StateSpec"]
+    B["forward_gm + flush_gm"]
+    R["StreamizeResult"]
+    Y["一段一段的輸出"]
+
+    M -->|"① 抓圖與整理<br/>tracing、in-place、等價改寫<br/>(4-1、4-2)"| G
+    G -->|"② 看懂每個 op<br/>probe 找時間軸, handler 填 spec<br/>(4-3 到 4-6)"| I
+    I -->|"③ 分析<br/>S, a, b、幀數、state 大小<br/>(4-7、4-8)"| A
+    A -->|"④ 建圖<br/>builder 管 state, recipe 管運算<br/>(4-9、4-10)"| B
+    B -->|"⑤ 報表<br/>實測 working buffer<br/>(4-11)"| R
+    R -.->|"⑥ 串流, 轉換之後才發生<br/>runner 的 feed / flush<br/>(4-11)"| Y
+```
+
+| 階段 | 回答的問題 | 產物 | 程式入口 | 子章節 |
+|---|---|---|---|---|
+| ① 抓圖與整理 | 模型算了什麼? | GraphModule | `symbolic_trace`、`normalize_exported`、`out_of_place` | 4-1、4-2 |
+| ② 看懂每個 op | 每個 op 對時間做了什麼? | NodeInfo + TemporalSpec | `classify_graph` | 4-3 到 4-6 |
+| ③ 分析 | 要等多久、記多少? | Analysis + StateSpec | `analyze` | 4-7、4-8 |
+| ④ 建圖 | 每次呼叫要算什麼? | forward_gm + flush_gm | `build_graphs` | 4-9、4-10 |
+| ⑤ 報表 | 實際要多少記憶體? | StreamizeResult | `Report.from_analysis` | 4-11 |
+| ⑥ 串流 | 怎麼一段一段跑? | 輸出 | `StreamRunner` | 4-11 |
+
+### 子章節 (sidebar 分 A-E 五組)
+
+**A 看懂模型**
+
+| 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
+|---|---|---|---|---|---|---|
+| `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ⬜ |
+| `02_normalize` | 先把圖整理好 | 圖為什麼會「說謊」(in-place); 為什麼先改寫成已會串流的形式, 而不是多支援一種 op | 正規化、alias、等價改寫 | dot: 寫入前後 | `out_of_place`、`positions_as_frame_index` | ⬜ |
+| `03_probe` | Probe: 時間軸在哪 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ⬜ |
+
+**B 描述每個 op**
+
+| 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
+|---|---|---|---|---|---|---|
+| `04_spec` | TemporalSpec | 幾百種 op 為什麼只需要 11 種 Kind; spec 記什麼、刻意不記什麼 | Kind、TemporalSpec | dot: 多對少 | `Kind`、`TemporalSpec` | ⬜ |
+| `05_handler` | Handler 與 registry | 「對時間做什麼」為什麼和 pipeline 分開; 多條規則時誰贏 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ⬜ |
+| `06_refuse` | 拒絕也是一種設計 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
+
+**C 算出計畫**
+
+| 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
+|---|---|---|---|---|---|---|
+| `07_analysis` | Analysis 第一趟: 座標 | 為什麼正向走一次就夠; rate 不合時怎麼發現 | analysis、NodeInfo、AlignmentError | dot: 逐 node 傳遞 | `_pass_rf` | ⬜ |
+| `08_state_spec` | Analysis 第二趟: StateSpec | 為什麼有了 [S,a,b] 還要模擬幀數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | 幀數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
+
+**D 造出串流模型**
+
+| 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
+|---|---|---|---|---|---|---|
+| `09_builder` | Builder: 一個 node 變一小段圖 | 為什麼 state 走函式的輸入輸出; 為什麼同一份分析要建兩張圖 | builder、forward graph、flush graph | dot: 一變多 | `build_graphs` | ⬜ |
+| `10_recipe` | Recipe: 只管怎麼算 | 為什麼看不到 state; 為什麼要包一層而不能改原本的 module | recipe、EmitCtx、wrapper | dot: 分工 | `conv_module`、`StreamConv` | ⬜ |
+| `11_runtime` | 結果、runner 與報表 | 誰保管 state; 權重更新時哪些會跟著變; working buffer 為什麼用量的 | StreamizeResult、Report、StaleResultError | mermaid: 生命週期 | `StreamRunner.feed` | ⬜ |
+
+**E 擴充與驗證**
+
+| 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
+|---|---|---|---|---|---|---|
+| `12_extend` | 教它一個新 op | 用一個 causal pool 串起 spec、handler、recipe; custom module 要當 leaf, 否則 handler 不會被呼叫 | 註冊、scoped、leaf module | mermaid: 三件事 | `handler_for`、`recipe_for` | ⬜ |
+| `13_trust` | 怎麼相信它是對的 | 每層測試各抓什麼; 為什麼「串流 = offline」仍然不夠; pl / pr 寫反照樣通過 probe | oracle、property test、differential test | mermaid: 防線 | `assert_streams_equal` | ⬜ |
+
+## 5 上線 `05_deploy/`
+
+| 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
+|---|---|---|---|---|---|---|
+| `index` | 離裝置還差什麼? | | mermaid | | | ⬜ |
+| `01_adapt` | 真實模型要先改什麼? | adapter、合法長度、export | dot: 核心與膠水 | `export_for_streaming` | Demucs、GTCRN 各一段; 動態時間軸 | ⬜ |
+| `02_quantize` | 量化後還會一樣嗎? | q/dq、校準、integer state | dot: 存 int8 | `_assign_int_states` | 基準換成量化後的 offline; 哪些 observer 與切法無關; q/dq 捨入 | ⬜ |
+| `03_backend` | 怎麼交給後端? | static graph、lowering、sub-pixel 改寫 | mermaid: 流程 | `export_steady` | 逐 bit 相同的條件: 同 backend 且含 warm-up; flush 仍是 eager | ⬜ |
+
+## 附錄 `appendix.qmd`
+
+名詞索引 (連回各自的定義) 與公式表, 不引入新名詞. ⬜
+
+## 不能沿用的舊說法
+
+| 舊說法 | 實際 |
+|---|---|
+| lookahead = 出幀延遲 | `x[..., :-5]` 的 b=0, 卻晚 5 幀; `Conv(k=1,s=4)` 的 b=0, 也要等到第 4 幀 |
+| RF = buffer 大小 | buffer 是各 node 局部決定: 兩層 k=3 的 RF 是 5 幀, state 是各 2 幀 |
+| global norm 和 RNN 一樣只讓 a=-inf | 它要看整段序列, b=+inf, 不能串流 |
+| probe 會抓到寫錯的 padding | 只驗長度: pl / pr 寫反照樣通過, 串流是錯的 |
+| 自訂 module 註冊 handler 就能用 | 不設成 leaf 時 fx 會 trace 進去, handler 沒被呼叫 |
+| 量化串流與 offline 一定逐 bit 相同 | 有條件, 見 5-3 |
+| min hop 是最小 chunk | 任意 chunk 都行; min hop 只讓 shape 固定 |
+| flush 等於在網路輸入補零 | 每層各補自己的右 padding |
