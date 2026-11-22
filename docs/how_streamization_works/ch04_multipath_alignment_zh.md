@@ -121,10 +121,10 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 | `SYNC` 與 `POINTWISE` | `streamization/registry/handlers/helpers.py:50-78` `elementwise_spec`（分類在 `:166-167`） | 有 > 1 個不同的帶時間軸輸入才是 `SYNC` |
 | 時間軸靠右對齊 | `registry/handlers/helpers.py:59-63` | 每個輸入的時間維度離右端的距離必須相同（練習 E4） |
 | 沒時間軸的輸入 | `registry/handlers/helpers.py:64-73` | 在時間的位置上必須是 size 1（可廣播） |
-| Eq.(11)：相同 `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
-| 聯集區間 | `streamization/analysis.py:127-129` | `a = min`、`b = max` |
-| 幀數與 surplus | `streamization/analysis.py:207-216` | `N = min`，每條 surplus > 0 的分支一個 `sync` state |
-| 中心與標記 | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`、`misaligned`、`centre_spread` |
+| Eq.(11)：相同 `S` | `streamization/analysis.py:124-127` | `AlignmentError` |
+| 聯集區間 | `streamization/analysis.py:128-130` | `a = min`、`b = max` |
+| 幀數與 surplus | `streamization/analysis.py:208-217` | `N = min`，每條 surplus > 0 的分支一個 `sync` state |
+| 中心與標記 | `streamization/analysis.py:56-72` `sync_details` | `centre = (a + b)/2`、`misaligned`、`centre_spread` |
 | 報表行 | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | 不需要 delay 時照常複製 | `streamization/builder.py:46` | `needs_sync == False` → 一般的 op（第 12 章） |
@@ -148,7 +148,7 @@ return spec
 **receptive-field 規則。** 在第 3 章看過的 `_pass_rf` 裡，`ins` 是這個 node 的帶時間軸輸入（每項是 `(NodeInfo, 時間維)`），`src` 是第一個，`S, a, b` 先取它的值：
 
 ```python
-# streamization/analysis.py:123-129
+# streamization/analysis.py:124-130
 if k is Kind.SYNC:
     for other, _ in ins[1:]:
         if other.S != S:
@@ -163,7 +163,7 @@ if k is Kind.SYNC:
 **幀數與 delay line。** 分析的第二個 pass 為每個 node 算出 `counts`：`T = 0, 1, …, T_max` 時的 `N(T)`，是一個 numpy 陣列（第 11 章）。合流點的規則就是 §1.3：
 
 ```python
-# streamization/analysis.py:207-216
+# streamization/analysis.py:208-217
 elif k is Kind.SYNC:
     N = np.minimum.reduce([i.counts for i, _ in ins])
     info.counts = N
@@ -183,7 +183,7 @@ elif k is Kind.SYNC:
 **中心與標記（Eq. 12）。** 報表的「branch alignment」段落來自 `sync_details`，對每個合流點的每個分支：
 
 ```python
-# streamization/analysis.py:63-70
+# streamization/analysis.py:64-71
 for src, surplus in info.sync_surplus.items():
     i = self.infos[src]
     centre = None if i.a == NEG_INF else (i.a + i.b) / 2

@@ -55,6 +55,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | `test_rnn.py:35` | 四次 1 幀的呼叫進入 `k=5` 的 valid conv，GRU 收到 **0** 幀；hidden state 保持為零 | ch13 |
 | `test_sync.py` | lookahead 不同時的 delay line、對齊時省略、三路 `cat`、crop + pad 混用、rank 不同 | ch04、ch12 |
 | `test_inplace.py`、`test_property_inplace.py` | in-place 寫入不是精確串流就是被拒絕；對照基準是未改動的 module，不是 trace 出來的 graph | ch07、ch18 |
+| `test_live_tensors.py` | `streamize` 之後，結果會跟著模型參數與 buffer 的更新，否則丟出 `StaleResultError` | ch07 |
 | `test_report.py` | keeping bytes == 實測 state bytes；working buffer 的界；`MISALIGNED` 區塊 | ch14 |
 | `test_fuzz.py:56` | 24 個 seed 的隨機鏈（層選單、追蹤 `S`、重試），誤差 `< 1e-4` | 全部 |
 | `test_receptive_field_reference.py` | 8 個 backbone 與 google-research/receptive_field 相符；`resnet_v1_50` 的 autograd row | ch17 |
@@ -279,15 +280,15 @@ attention           12  ok=10 err=2
 | `cumulative.py` | 18 | 沿時間的 running / sliding 統計：`cumsum_time`、`cumulative_mean(_2d)`、`cumulative_layernorm(_no_affine)`、`linear_scan_ops`、`ema(_2d)`、`sliding_stats_*`、`unfold_time_window`、`unfold_other_dim`、`tuple_reductions`（`Kind.SCAN` / `WINDOW`）；`bad_cumprod_over_time`、`bad_cumsum_over_folded_time`、`bad_nn_unfold` 必須被拒絕 |
 | `attention.py` | 12 | 有界視窗 attention：`window_attention_causal`、`window_attention_lookahead`（殘差的 SYNC）、`window_attention_stack`（lookahead 相加）、`window_attention_after_conv`（時間軸經過 transpose）、`window_attention_function`；沒有幀間混合的融合 SDPA：`sdpa_over_frequency`（時間在 batch 維）、`sdpa_query_memory`（時間只在 query 軸）；帶狀 mask 的融合 SDPA，改寫成 `window_attention`：`sdpa_sliding_window`（conv 之後的 bool 視窗）、`sdpa_alibi_causal`（每個 head 的 float bias 與 `scale`）、`mha_time_major_banded`（把 `nn.MultiheadAttention` 的資料路徑寫開：out-projection 作用在 time-major 摺疊 `(T·B, E)` 上）；`bad_causal_sdpa`（cache 無上界）與 `bad_sdpa_block_mask`（不是帶狀）必須被拒絕 |
 
-110 個模型要串流、37 個必須失敗，所以 `test_model_zoo.py` 產生 147 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 2202 個測試（其中一個被 skip：一個模型把輸出 detach 掉的 empirical analysis 案例）：
+110 個模型要串流、37 個必須失敗，所以 `test_model_zoo.py` 產生 147 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 2265 個測試（其中一個被 skip：一個模型把輸出 detach 掉的 empirical analysis 案例）：
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
 ...
-2201 passed, 1 skipped in 488.80s (0:08:08)
+2264 passed, 1 skipped in 507.66s (0:08:27)
 ```
 
-`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、analysis_empirical 195、analysis_gaps 7、attention_prototype 3、axis 10、call_forms 139、constant_branches 26、convtranspose 161、copy_gaps 11、core_gaps 29、differential 1、ema_and_windows 95、error_paths 2、export 165、extension_api 12、fuzz 24、getitem_gaps 24、inplace 115、kwarg_forms 29、lowering 17、metamorphic 2、model_zoo 147、mutation_gaps_5 29、norms_and_factories 16、observer_inplace_gaps 4、pretrained_demucs_dns48 3、pretrained_gtcrn 7、property_chunking 100、property_fuzz 1、property_inplace 1、pt2e 155、quant_handlers 11、quant_sync_gaps 6、receptive_field_reference 18、recipe_registry 6、registry 9、registry_tables 20、rejections_by_name 12、report 7、rnn 63、rnn_ops 13、scan 14、sdpa 15、sdpa_band 23、shape_gaps 37、smoke 2、state_specs 18、steady 227、subpixel 34、sync 5、time_major_fold 21、upsample 8、window 14、window_attention 74。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
+`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、analysis_empirical 195、analysis_gaps 7、attention_prototype 3、axis 10、call_forms 139、constant_branches 26、convtranspose 161、copy_gaps 11、core_gaps 29、differential 1、ema_and_windows 95、error_paths 2、export 165、extension_api 12、fuzz 24、getitem_gaps 24、inplace 115、kwarg_forms 29、live_tensors 63、lowering 17、metamorphic 2、model_zoo 147、mutation_gaps_5 29、norms_and_factories 16、observer_inplace_gaps 4、pretrained_demucs_dns48 3、pretrained_gtcrn 7、property_chunking 100、property_fuzz 1、property_inplace 1、pt2e 155、quant_handlers 11、quant_sync_gaps 6、receptive_field_reference 18、recipe_registry 6、registry 9、registry_tables 20、rejections_by_name 12、report 7、rnn 63、rnn_ops 13、scan 14、sdpa 15、sdpa_band 23、shape_gaps 37、smoke 2、state_specs 18、steady 227、subpixel 34、sync 5、time_major_fold 21、upsample 8、window 14、window_attention 74。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
 
 ### 3.2 親手重播有教學意義的測試
 

@@ -240,6 +240,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 * 「精確」指的是 fp32 下的 `torch.allclose(rtol=1e-5, atol=1e-6)`（不同 chunk 長度可能走到不同的 kernel）。
 * warm-up 期間 shape 會變；warm-up 之後且 hop 是 `min_hop` 的倍數時 shape 固定。
 * 只支援一個帶時間軸的 tensor 輸入；`init_state` 的 batch 大小預設為範例輸入的。
+* 結果和模型共用參數與 buffer，所以 `streamize` 之後的就地更新（`load_state_dict`、EMA）會反映到串流。只算一次的值跟不上 —— sub-pixel transposed conv 的權重、帶狀 attention mask 的 bias、整數 state 的 padding、trace 時只由 buffer 算出的值（`-self.slopes`、`float(self.alpha)`）—— 這時開始串流會丟出 `StaleResultError`：請重新 streamize。替換 tensor 物件（`model.buf = t`、`load_state_dict(assign=True)`）也需要重新 `streamize`，而且偵測不到；設定的改動（`.train()`）同理。
 * 對 tensor 做 `+=` 是一次寫入，但 `fx.symbolic_trace` 會把它記成 `a = a + b`：把 `nn.Module` 交給 `streamize`，會看到這次寫入的別名就會被拒絕；你自己 trace 的圖裡，這次寫入已經消失。leaf module 內部繞過 version counter 的寫入（`x.data`、numpy）同樣看不到。
 * export / 量化後的 graph 另有限制：見 [docs/pt2e_zh.md](docs/pt2e_zh.md#限制)。
 * receptive-field 的區間界限在整數 stride 的路徑上是緊的，跨分數 rate 時是超集合。

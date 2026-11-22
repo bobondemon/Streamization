@@ -814,7 +814,7 @@ wrapper 由 `new_module` 登記（§1.7）：每張 graph 都建一個新的 `St
 
 <details><summary>參考解答</summary>
 
-(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:180-181`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
+(1) `init_state` 用 `spec.init_value` 填初始 FIFO（`temporal.py:196-197`，第 6 章）；(2) `emit_window` 把 `v = spec.pad_value` 傳給兩個 `pad_time`（§1.6），而 `pad_time` 在值不是 0 時加上 `value` kwarg（§1.4），所以產生 `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`；(3) `StreamPool` 把時間軸 padding 歸零（`wrappers.py:66`），`max_pool1d` 不會再自己補 0。`tests/test_window.py:53-56` 用全負的輸入驗證這件事。
 </details>
 
 ## 下一章

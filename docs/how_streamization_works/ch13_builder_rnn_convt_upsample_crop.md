@@ -91,7 +91,7 @@ module's arguments. The next point is why they are separated.
 | convT emitter | `builder.py:410-463` `emit_convt` | `Lf` at `builder.py:421`, overlap-add `builder.py:426-429`, forward/flush `builder.py:430-435`, drop `builder.py:437-443`, hold `builder.py:447-461`, bias `builder.py:462-463` |
 | bias-free wrappers | `wrappers.py:79-106` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)` with `-1` on the channel dim |
-| constants | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
+| constants | `streamization/analysis.py:102-106` `_convt_consts` | `tau, D, h` |
 | upsample emitter | `builder.py:466-475` `emit_upsample` | `narrow(…, nfr·f)` |
 | crop emitters | `builder.py:478-508` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
 | empty-chunk test | `tests/test_rnn.py:35-56` | hidden untouched |

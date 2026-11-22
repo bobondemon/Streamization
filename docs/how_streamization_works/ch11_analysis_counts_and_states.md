@@ -4,7 +4,7 @@
 
 ## Goal
 
-* Read `_pass_counts` (`analysis.py:189-271`) piece by piece: over the whole vector `T = 0 … T_max` it computes every node's `N(T)` and builds a `StateSpec` for every node that needs memory.
+* Read `_pass_counts` (`analysis.py:190-272`) piece by piece: over the whole vector `T = 0 … T_max` it computes every node's `N(T)` and builds a `StateSpec` for every node that needs memory.
 * Know where each field of a `StateSpec` comes from: name, role, shape symbols, `init / steady / max` frames, `frame_numel`, bytes.
 * See how a transposed conv's `tail / drop / hold` and an RNN's `h / c` are derived from the frame-count vectors or the shape runs.
 
@@ -14,7 +14,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) (the transposed-conv
 
 ### 1.1 What pass 2 produces
 
-ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:384-386`), and each call produces
+ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T)` is the number of frames a node has emitted after the network has seen `T` input frames, and a state's size is a difference of a few `N`s (a window's FIFO, for example, is `pl + N_in − s·N`). Pass 2 turns those rules into code: `analyze` calls `_pass_counts` once per node in topological order (`analysis.py:389-391`), and each call produces
 
 * `info.counts`: the node's `N(T)`, a NumPy array of length `T_max + 1`;
 * zero to three `StateSpec`s, appended to the global `states` list and also recorded in `info.states`;
@@ -24,7 +24,7 @@ ch06 §1.2 already listed each `Kind`'s `N(T)` rule and the state it keeps: `N(T
 
 ### 1.2 The simulation vector
 
-`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:388-389`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
+`T = arange(T_max + 1)` and `T_steady = T_max` (`analysis.py:393-394`; how `T_max` is chosen is ch10 §1.3). Every node's rule is a NumPy operation on the whole array, computing all `T` at once. Two details:
 
 * `T` contains **every integer**, not only multiples of the hop. As ch06 §1.5 showed, how many frames a node has emitted depends only on how many frames it has seen in total, so whatever the chunking, the state at the end of each call is the state at one of the `T` in this array. Taking `max()` over all `T` gives the largest size a state can reach under any chunking.
 * `T_max` is a multiple of the hop, so `frames[T_steady]` is the size at the end of a call, i.e. the steady size kept between calls after warm-up (ch10 §1.3, exercise E3).
@@ -79,31 +79,31 @@ After `N_in` input frames the accumulator has `s·N_in + tau` positions; the fir
 
 ### 1.5 Names, shapes and bytes
 
-* **Name**: `s{i}_{node}_{role}`, where `i` is the state's position in the global `states` list; a `sync` state also gets the branch name, e.g. `s2_add_sync_relu` (`analysis.py:206-207`).
+* **Name**: `s{i}_{node}_{role}`, where `i` is the state's position in the global `states` list; a `sync` state also gets the branch name, e.g. `s2_add_sync_relu` (`analysis.py:207-208`).
 * **Shape**: `_state_shape` replaces the time dim of an example shape with `'T'` and the batch dim with `'B'`, e.g. `('B', 8, 'T')` (ch07 §1.3).
 * **`frame_numel`**: the number of elements in one frame, i.e. the product of every dim of the example shape except time — **including the example batch size** (exercise E3). An RNN state has no time dim and `frame_numel = 0`.
-* **Bytes** (`temporal.py:77-92`): for a state with a time dim, `frames × frame_numel × itemsize`; for an RNN state, the product of the integer dims of its shape, with `'B'` replaced by `example_batch` (ch10 §2.3), times `itemsize`. The sum over all states is the keeping buffer (`analysis.py:73-79`, ch06 §1.7).
-* **Integer frames** (`analysis.py:307-343` `_assign_int_states`, run right after the main loop at `analysis.py:398`): in a quantized graph a FIFO, a delay line or a crop hold whose input is a `dequantize` gets that dequantize's integer dtype, and its `init_value` becomes the padding value in the integer domain — the zero point for 0, `quant_min` for max-pool's `-inf` (`Decoder.encode`, `registry/handlers/quant.py`; `docs/pt2e.md` has the table). The frame counts are untouched — a dequantize keeps every frame — so only `dtype`, `init_value` and therefore the bytes change: a quarter for int8. The spec records the decoder in `extra["int_state"]` for the builder (ch12 §1.6). When the padding value has no exact integer form the state stays float.
+* **Bytes** (`temporal.py:79-94`): for a state with a time dim, `frames × frame_numel × itemsize`; for an RNN state, the product of the integer dims of its shape, with `'B'` replaced by `example_batch` (ch10 §2.3), times `itemsize`. The sum over all states is the keeping buffer (`analysis.py:74-80`, ch06 §1.7).
+* **Integer frames** (`analysis.py:308-348` `_assign_int_states`, run right after the main loop at `analysis.py:402`): in a quantized graph a FIFO, a delay line or a crop hold whose input is a `dequantize` gets that dequantize's integer dtype, and its `init_value` becomes the padding value in the integer domain — the zero point for 0, `quant_min` for max-pool's `-inf` (`Decoder.encode`, `registry/handlers/quant.py`; `docs/pt2e.md` has the table). The frame counts are untouched — a dequantize keeps every frame — so only `dtype`, `init_value` and therefore the bytes change: a quarter for int8. The spec records the decoder in `extra["int_state"]` for the builder (ch12 §1.6). When the padding value has no exact integer form the state stays float.
 
 ## 2. Where it lives in the code
 
 | Concept | Code | Notes |
 |---|---|---|
-| simulation vector | `analysis.py:388-389` | `T_steady = T_max`, `T = arange(T_max + 1)` |
-| pass-2 main loop | `analysis.py:384-386` | topological order, one shared `states` list |
-| state shape symbols | `analysis.py:161-170` `_state_shape` | `'T'` / `'B'` |
-| elements per frame | `analysis.py:176-181` `_frame_numel` | example batch included |
-| frame-count array → `StateSpec` | `analysis.py:181-186` `_mk_state` | `steady = frames[T_steady]`, `max = frames.max()` |
-| per-Kind rules | `analysis.py:189-271` `_pass_counts` | POINTWISE `:205`, SYNC `:207`, WINDOW `:217`, CONVT `:223`, UPSAMPLE `:240`, CROP `:242`, `:246`, RNN `:250` |
-| transposed-conv constants | `analysis.py:101-105` `_convt_consts` | ch05 §2 |
-| constant `h0` | `analysis.py:292-299` `_rnn_h0` | `h0_value` fetched in ch10 §2.3 |
-| state bytes | `temporal.py:77-92` | `bytes_steady`, `bytes_max`, `_fixed_bytes` |
-| keeping-buffer total | `analysis.py:73-79` | sum over `state_specs` |
+| simulation vector | `analysis.py:393-394` | `T_steady = T_max`, `T = arange(T_max + 1)` |
+| pass-2 main loop | `analysis.py:389-391` | topological order, one shared `states` list |
+| state shape symbols | `analysis.py:162-171` `_state_shape` | `'T'` / `'B'` |
+| elements per frame | `analysis.py:177-182` `_frame_numel` | example batch included |
+| frame-count array → `StateSpec` | `analysis.py:182-187` `_mk_state` | `steady = frames[T_steady]`, `max = frames.max()` |
+| per-Kind rules | `analysis.py:190-272` `_pass_counts` | POINTWISE `:206`, SYNC `:208`, WINDOW `:218`, CONVT `:224`, UPSAMPLE `:241`, CROP `:243`, `:247`, RNN `:251` |
+| transposed-conv constants | `analysis.py:102-106` `_convt_consts` | ch05 §2 |
+| constant `h0` | `analysis.py:293-300` `_rnn_h0` | `h0_value` fetched in ch10 §2.3 |
+| state bytes | `temporal.py:79-94` | `bytes_steady`, `bytes_max`, `_fixed_bytes` |
+| keeping-buffer total | `analysis.py:74-80` | sum over `state_specs` |
 
 ### 2.1 Three small helpers
 
 ```python
-# streamization/analysis.py:161-186
+# streamization/analysis.py:162-187
 def _state_shape(shape: tuple, time_dim: Optional[int], batch_dim: Optional[int]) -> tuple:
     out = []
     for i, d in enumerate(shape):
@@ -139,7 +139,7 @@ def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.n
 ### 2.2 The start of `_pass_counts`
 
 ```python
-# streamization/analysis.py:189-203
+# streamization/analysis.py:190-204
 def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_steady: int, states: list) -> None:
     spec = info.spec
     k = spec.kind
@@ -164,7 +164,7 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
 ### 2.3 Pointwise, sync, window
 
 ```python
-# streamization/analysis.py:205-222
+# streamization/analysis.py:206-223
 if k in (Kind.POINTWISE, Kind.LAYOUT):
     info.counts = N_in.copy()
 elif k is Kind.SYNC:
@@ -191,7 +191,7 @@ elif k is Kind.WINDOW:
 ### 2.4 Transposed conv, upsample, crops
 
 ```python
-# streamization/analysis.py:223-249
+# streamization/analysis.py:224-250
 elif k is Kind.CONVT:
     tau, D, h = _convt_consts(spec)
     N1 = spec.s * N_in
@@ -221,7 +221,7 @@ elif k is Kind.CROP_TAIL:
                             np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t)))
 ```
 
-* `CONVT`: lines 232-234 are the `N1, N2, N` of §1.4. The `tail` is always created, even when `tau = 0` (a 0-frame state then); its shape comes from this node's output (`info.shape`, `out_t`). The comment says the tail holds the **bias-free** partial sums, for reasons given in ch13. `drop` is created only when `p > 0`, `hold` only when `h > 0`.
+* `CONVT`: lines 233-235 are the `N1, N2, N` of §1.4. The `tail` is always created, even when `tau = 0` (a 0-frame state then); its shape comes from this node's output (`info.shape`, `out_t`). The comment says the tail holds the **bias-free** partial sums, for reasons given in ch13. `drop` is created only when `p > 0`, `hold` only when `h > 0`.
 * `drop`'s shape is written directly as `("T",)`, with time dim 0, no batch dim, dtype `int8` and `frame_numel = 1`: it is just a length counter (§1.3).
 * `UPSAMPLE`: each input frame becomes `f` output frames; no state.
 * `CROP_HEAD` uses a `drop` to discard the first `c` frames; `CROP_TAIL` uses a `hold` to keep back the newest `c` frames until `flush` discards them (ch05 §1.4).
@@ -229,7 +229,7 @@ elif k is Kind.CROP_TAIL:
 ### 2.5 RNN
 
 ```python
-# streamization/analysis.py:250-277
+# streamization/analysis.py:251-278
 elif k is Kind.RNN:
     info.counts = N_in.copy()
     # hidden state(s): shape from the module's second output
@@ -269,7 +269,7 @@ info.states = [s for s in states if s.owner == node.name]
 ### 2.6 Bytes
 
 ```python
-# streamization/temporal.py:77-92
+# streamization/temporal.py:79-94
 @property
 def bytes_steady(self) -> int:
     return self.steady_frames * self.frame_numel * self.itemsize if self.time_dim is not None else self._fixed_bytes()
@@ -404,7 +404,7 @@ True True
 
 <details><summary>Answer</summary>
 
-First layer: `tau = 5 − 3 = 2`, `D = 2 + 0 = 2`, `h = max(0, 2 − 2 − 2) = 0`. Second layer: `tau = 4 − 2 = 2`, `D = 1`, `h = max(0, 1 − 2 − 1) = 0`. Both layers have a `tail` (fixed 2 frames) and a `drop` (`init` `p = 2` and `1` respectively, 0 once discarded); `h = 0`, so there is no `hold` (the `if h > 0` at `analysis.py:244` is skipped).
+First layer: `tau = 5 − 3 = 2`, `D = 2 + 0 = 2`, `h = max(0, 2 − 2 − 2) = 0`. Second layer: `tau = 4 − 2 = 2`, `D = 1`, `h = max(0, 1 − 2 − 1) = 0`. Both layers have a `tail` (fixed 2 frames) and a `drop` (`init` `p = 2` and `1` respectively, 0 once discarded); `h = 0`, so there is no `hold` (the `if h > 0` at `analysis.py:245` is skipped).
 
 ```python
 e = by_name("convt_output_padding")

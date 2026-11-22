@@ -21,7 +21,7 @@ download weights and CI never runs them.
 |---|---|
 | A new op (handler, recipe) | Add a model with `@register(...)` in a `model_zoo/*.py`; `test_model_zoo.py`, `test_export.py` and `test_pt2e.py` pick it up. Register in tests only inside `scoped()`, or the leak guard in `tests/conftest.py` fails |
 | A builtin registry entry (add, remove, rename, reword an error) | `python tests/regen_registry_golden.py`, read the diff by eye, update the pinned counts in `tests/test_registry_tables.py` |
-| Anything the analysis runs on probes | Keep it inside `_buffers_preserved`, so PT2E observers are not calibrated on probes (`test_pt2e.py`) |
+| Anything the analysis runs on probes | Keep it inside `_buffers_preserved`, so PT2E observers are not calibrated on probes (`test_pt2e.py`); never put a copy of a tensor in place of the model's (`test_live_tensors.py`) |
 | `steady.py` or the builder | `tests/test_steady.py` and `tests/test_differential.py`: the steady graph must stay bit-exact with `forward_gm` (a multi-channel 2D conv may differ by 1 ULP) |
 | Quantized / PT2E handling | `tests/test_pt2e.py` and `tests/test_quant_handlers.py` (needs torchao; skipped without it) |
 | A new zoo model that turns out slow | Re-measure with `--durations`; add it to `_SLOW_ZOO` in `tests/conftest.py` if needed |

@@ -21,7 +21,7 @@ A **node with memory** is one whose output needs frames delivered by *earlier* c
 
 ### 1.2 How many frames has a node emitted? `N(T)`
 
-Let `T` be the total number of network-input frames fed so far, `N(T)` the number of frames a node has emitted so far, and `N_in(T)` the number its input node has emitted. The `analyze()`' second pass `_pass_counts` (`analysis.py:189-271`) computes every node's `N(T)` for `T = 0, 1, …, T_max` and stores it as a NumPy array; `T_max` is the simulation length, chosen by a heuristic to be long enough that steady state has usually been reached (chapter 11; this is **not guaranteed**, see "`T_max` is not guaranteed to be in steady state" in §2 for exceptions). It goes through the nodes in topological order, with one rule per `Kind` that derives `N` from the input's `N_in`.
+Let `T` be the total number of network-input frames fed so far, `N(T)` the number of frames a node has emitted so far, and `N_in(T)` the number its input node has emitted. The `analyze()`' second pass `_pass_counts` (`analysis.py:190-272`) computes every node's `N(T)` for `T = 0, 1, …, T_max` and stores it as a NumPy array; `T_max` is the simulation length, chosen by a heuristic to be long enough that steady state has usually been reached (chapter 11; this is **not guaranteed**, see "`T_max` is not guaranteed to be in steady state" in §2 for exceptions). It goes through the nodes in topological order, with one rule per `Kind` that derives `N` from the input's `N_in`.
 
 **The table's third column: states and `frames(T)`.** A node with memory (§1.1) has to keep what it could not use up on this call but will need on the next; that is its **state**: a tensor the streaming graph hands out at the end of a call and takes back at the next one (`forward(x_chunk, *states) -> (y_chunk, *new_states)`, chapter 1). A window's FIFO is one kind of state (role `fifo`), chapter 4's delay line another (role `sync`). Apart from an RNN's `h` / `c` (fixed size), states have a time axis, and how many frames they hold changes with `T`. The third column is that frame count: "after `T` input frames, how many frames this state holds". The code computes it for every `T` as an array called `frames` (`frames[T]`); for a window, `frames(T) = pl + N_in(T) − s·N(T)`.
 
@@ -41,13 +41,13 @@ Let `T` be the total number of network-input frames fed so far, `N(T)` the numbe
 
 For a chain of windows the simulation equals the closed form `N(T) = max(0, ⌊(T − 1 − b)/S⌋ + 1)` (`tests/test_analysis.py:33-46`): output frame `j` appears when `T − 1 ≥ j·S + b` (the last input frame it needs has arrived), which is exactly the condition of §1.1. Merges, transposed convs and crops have no such simple closed form, so the library always simulates.
 
-**The three sizes of a state** (`_mk_state`, `analysis.py:181-186`):
+**The three sizes of a state** (`_mk_state`, `analysis.py:182-187`):
 
 * `init_frames`: the number of frames before the first call, i.e. how many frames the initial state has to provide (`pl` padding frames for a window; the `p` / `c` frames still to be dropped for a `drop`; 0 otherwise).
 * `steady_frames = frames[T_max]`: after warm-up, how many frames are held between calls (assuming `T_max` is already in steady state; see "`T_max` is not guaranteed to be in steady state" in §2 for exceptions).
 * `max_frames = frames.max()`: the most frames held at the end of any call; warm-up may exceed steady. It does not count the initial content: `init_frames` need not equal `frames[0]`. For example, `F.pad(x, (4, 0))` can emit its 4 padding frames before any input arrives, so its init is 4 frames while `frames` stays 0.
 
-The bytes are frames × elements per frame × dtype size (`temporal.py:78-92`).
+The bytes are frames × elements per frame × dtype size (`temporal.py:80-94`).
 
 Take the first layer of §3.1's toy model, `_0 = Conv1d(k=3, s=1, pl=1)`. Its input is the network input, so `N_in = T` and `N = max(0, T − 1)`:
 
@@ -121,30 +121,30 @@ $$N_n\big((m + 1)H\big) - N_n(mH) = \frac{H}{S_n}$$
 
 frames, independent of $m$; the state sizes do not change either, so intermediate tensors such as `cat(state, x)` have fixed lengths too. This $H/S_n$ is the report's `in/call` / `out/call` column (chapter 5 exercise E3). §3.3 checks it on the CRNN: $H = 4$, and at $T = 4m$ the $N$ of `c1`, `c2`, `pool` are $2m - 1$, $2m - 2$, $m - 1$, slopes $2, 2, 1 = 4/S$ ($S = 2, 2, 4$), with every state size constant.
 
-**A hop that is not a multiple of $H$.** Feeding hop frames per call, the $m$-th call ends at $T = m \cdot \mathrm{hop}$. Let $L = \operatorname{lcm}(\mathrm{hop}, H)$. Every $L/\mathrm{hop}$ calls, $T$ advances by $L$; $L$ is a multiple of $H$, so every $N_n$ grows by exactly the integer $L/S_n$ and the states return to the same sizes. So the sizes vary **periodically** with a period of $L/\mathrm{hop}$ calls (the actual period may be shorter). But within a period the number of frames emitted per call cannot be constant: the average is $\mathrm{hop}/S_n$ frames per call, and when that is not an integer it has to alternate. For example, the CRNN with $\mathrm{hop} = 3$: `pool` has $S = 4$, averaging $3/4$ frame per call, so it can only alternate between 0 and 1 (§3.3). The result is still exact, only the shapes change, which is why `analysis.py:411-411` merely warns. `tests/test_window.py:85-97` asserts that with a hop that is a multiple of $H$, shapes are constant after warm-up.
+**A hop that is not a multiple of $H$.** Feeding hop frames per call, the $m$-th call ends at $T = m \cdot \mathrm{hop}$. Let $L = \operatorname{lcm}(\mathrm{hop}, H)$. Every $L/\mathrm{hop}$ calls, $T$ advances by $L$; $L$ is a multiple of $H$, so every $N_n$ grows by exactly the integer $L/S_n$ and the states return to the same sizes. So the sizes vary **periodically** with a period of $L/\mathrm{hop}$ calls (the actual period may be shorter). But within a period the number of frames emitted per call cannot be constant: the average is $\mathrm{hop}/S_n$ frames per call, and when that is not an integer it has to alternate. For example, the CRNN with $\mathrm{hop} = 3$: `pool` has $S = 4$, averaging $3/4$ frame per call, so it can only alternate between 0 and 1 (§3.3). The result is still exact, only the shapes change, which is why `analysis.py:415-415` merely warns. `tests/test_window.py:85-97` asserts that with a hop that is a multiple of $H$, shapes are constant after warm-up.
 
 ### 1.7 Keeping vs working buffer
 
-* **keeping buffer** — the bytes that must be kept *between* calls: the sizes of all states added up (`analysis.py:73-79`), reported both in steady state and as the maximum during warm-up. This is the memory an embedded deployment must keep resident.
+* **keeping buffer** — the bytes that must be kept *between* calls: the sizes of all states added up (`analysis.py:74-80`), reported both in steady state and as the maximum during warm-up. This is the memory an embedded deployment must keep resident.
 * **working buffer** — the peak bytes of tensor storage alive at the same time *during* one steady-state call. It is measured by actually running `forward_gm` once (`report.py:37-75`, chapter 14): a few calls first bring the states into steady state, then an `fx.Interpreter` subclass records the storage each node's output occupies; views share storage and are not counted twice. The report also names the node where the peak occurs (`c2__stream` for the CRNN).
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| `N(T)` per kind | `streamization/analysis.py:189-271` `_pass_counts` | one array per node |
-| placeholder / pointwise | `analysis.py:198-200, 209-210` | `T`, `N_in` |
-| window counts and FIFO size | `analysis.py:217-222` | `k_fwd`, `pl + N_in − s·N` |
-| `k_fwd` | `streamization/temporal.py:49-52` | `max(k_eff, s)` |
-| padding value | `streamization/temporal.py:38`, `registry/handlers/window.py:127, 152` | `NEG_INF if kind == "max" else 0.0` |
-| convT / upsample / crop / rnn | `analysis.py:223-268` | `tail`, `drop`, `hold`, `h`/`c` |
-| init / steady / max | `analysis.py:181-186` `_mk_state`, `temporal.py:74-77` | `frames[T_steady]`, `frames.max()` |
-| bytes | `temporal.py:78-92` | frames × elements per frame × dtype size |
-| initial state | `streamization/temporal.py:173-187` `init_state` | `torch.full(shape, init_value)` |
-| `T_max`, `T_steady` | `analysis.py:386-389` | chapter 11 |
-| hop warning | `analysis.py:411-411` | non-multiple → periodic |
+| `N(T)` per kind | `streamization/analysis.py:190-272` `_pass_counts` | one array per node |
+| placeholder / pointwise | `analysis.py:199-201, 210-211` | `T`, `N_in` |
+| window counts and FIFO size | `analysis.py:218-223` | `k_fwd`, `pl + N_in − s·N` |
+| `k_fwd` | `streamization/temporal.py:51-54` | `max(k_eff, s)` |
+| padding value | `streamization/temporal.py:40`, `registry/handlers/window.py:127, 152` | `NEG_INF if kind == "max" else 0.0` |
+| convT / upsample / crop / rnn | `analysis.py:224-269` | `tail`, `drop`, `hold`, `h`/`c` |
+| init / steady / max | `analysis.py:182-187` `_mk_state`, `temporal.py:76-79` | `frames[T_steady]`, `frames.max()` |
+| bytes | `temporal.py:80-94` | frames × elements per frame × dtype size |
+| initial state | `streamization/temporal.py:188-203` `init_state` | `torch.full(shape, init_value)` |
+| `T_max`, `T_steady` | `analysis.py:391-394` | chapter 11 |
+| hop warning | `analysis.py:415-415` | non-multiple → periodic |
 | forward vs flush window | `streamization/builder.py:280-301` `emit_window` | chapter 12 §1.6 |
-| keeping bytes | `analysis.py:73-79` | steady / max |
+| keeping bytes | `analysis.py:74-80` | steady / max |
 | working bytes | `streamization/report.py:37-75` `measure_working_buffer` | warm up first, then measure one call |
 | tests | `tests/test_analysis.py:33-46`, `tests/test_window.py:30-38, 53-56, 85-97`, `tests/test_rnn.py:35-56`, `tests/conftest.py:42-49` | |
 | zoo | `model_zoo/pool.py:43-52` `maxpool_dilated_negative_input` | all-negative input, `−inf` padding |
@@ -152,7 +152,7 @@ frames, independent of $m$; the state sizes do not change either, so intermediat
 **Window counts and FIFO size.** These lines are inside `_pass_counts(node, info, infos, T, T_steady, states)`, which `analyze()` calls once per node in topological order, one node at a time:
 
 * `info`: the `NodeInfo` of **the current node**. A `NodeInfo` is the record the analysis keeps for every node (`temporal.py`, chapter 7 §2.4); the fields used here are `spec` (the node's `TemporalSpec`, holding `k_fwd`, `s`, `pl`, `pad_value`), `shape` / `dtype` (the tensor's shape and type from running the example input), and `counts` (the node's `N(T)`, which this code computes and fills in).
-* `src`: the `NodeInfo` of **this node's input**. `_time_inputs(node, infos)` lists all of a node's time-bearing inputs as `(NodeInfo, time dim)` pairs; a window has exactly one input, and `src, src_t = ins[0]` is it (`analysis.py:201-205`). `N_in = src.counts` is the input's already-computed `N(T)` array.
+* `src`: the `NodeInfo` of **this node's input**. `_time_inputs(node, infos)` lists all of a node's time-bearing inputs as `(NodeInfo, time dim)` pairs; a window has exactly one input, and `src, src_t = ins[0]` is it (`analysis.py:202-206`). `N_in = src.counts` is the input's already-computed `N(T)` array.
 * `src_t`: which dimension of `src`'s tensor is the time axis, e.g. 2 for a `(B, C, T)` layout.
 * `states`: the state list shared by the whole graph; every node appends its own states to it.
 
@@ -161,7 +161,7 @@ For example, take the second layer of §3.1's toy model, `_2 = Conv1d(4, 1, k=3,
 `N_in` is an array (one entry per `T`), so each line below handles every `T` at once:
 
 ```python
-# streamization/analysis.py:217-222
+# streamization/analysis.py:218-223
 elif k is Kind.WINDOW:
     N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)
     info.counts = N
@@ -176,12 +176,12 @@ Three things happen, matching the window row of §1.2's table:
 2. `frames = …`: how many frames the FIFO holds at every `T`, i.e. `frames(T) = pl + N_in − s·N`.
 3. `states.append(_mk_state(…))`: registers the FIFO. `_mk_state` produces a `StateSpec`, **a description, not a tensor**: a name (made by `sname`, e.g. `s0_c1_fifo`), the role `fifo`, a symbolic shape (the time dim replaced by `'T'`, the batch dim by `'B'`) and dtype, the initial content (`pl` frames of `pad_value`), and the three sizes read off `frames` (below). The FIFO holds *input* frames, so the shape, dtype and elements per frame (`_frame_numel`) come from `src`, not from this node's output: in the example above, `_2`'s FIFO `s1__2_fifo` is `('B', 4, 'T')` with 4 elements per frame (the 4 channels of its input `_1`), not the output's 1.
 
-The actual tensor is only created at run time: `init_state()` builds each initial state from its `StateSpec` with `torch.full`, `init_frames` frames of `init_value` (`temporal.py:173-187`), and the streaming graph updates it on every call.
+The actual tensor is only created at run time: `init_state()` builds each initial state from its `StateSpec` with `torch.full`, `init_frames` frames of `init_value` (`temporal.py:188-203`), and the streaming graph updates it on every call.
 
 **The three sizes of every state.** `_mk_state` does not count frames itself: it takes the `frames` array and `init_frames` computed by the caller, reads the three sizes off them in the last two lines of the `return`, and stores every other argument in the `StateSpec` as is:
 
 ```python
-# streamization/analysis.py:181-186
+# streamization/analysis.py:182-187
 def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.ndarray, init_frames: int,
               init_value: float, T_steady: int, frame_numel: int) -> StateSpec:
     return StateSpec(name=name, owner=owner, role=role, time_dim=time_dim,
@@ -200,9 +200,9 @@ The three sizes are three arguments of the `return`. For the window call above (
 
 Only `init_frames` is given directly by the caller (`pl` padding frames for a window); the other two are both read off the same `frames` array, one at `T_steady` and one as its maximum. For §1.2's `_0 = Conv1d(k=3, s=1, pl=1)`: passing `init_frames = 1` and `frames = [1, 2, 2, 2, …]` gives init 1, steady 2, max 2.
 
-`T_steady` is simply `T_max` (`analysis.py:388`).
+`T_steady` is simply `T_max` (`analysis.py:393`).
 
-**`T_max` is not guaranteed to be in steady state.** `T_max` is a heuristic: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, rounded up to a multiple of hop, where `span` is the largest `b − a` over all nodes (`analysis.py:383-387`). It assumes warm-up does not last longer than that. This holds for most models: with `a ≤ 0`, `span ≥ b`, and warm-up is usually governed by the lookahead `b`. But two ops shift `a` and `b` right together, so `span` stays small while warm-up is long:
+**`T_max` is not guaranteed to be in steady state.** `T_max` is a heuristic: `max(4·hop, 2·⌈span⌉ + 2·hop, 64)`, rounded up to a multiple of hop, where `span` is the largest `b − a` over all nodes (`analysis.py:388-392`). It assumes warm-up does not last longer than that. This holds for most models: with `a ≤ 0`, `span ≥ b`, and warm-up is usually governed by the lookahead `b`. But two ops shift `a` and `b` right together, so `span` stays small while warm-up is long:
 
 * **A head crop** `x[..., c:]`: `conv(x)[..., 100:]` has `span = 2` and `T_max = 64`, but its `drop` state finishes dropping only at `T = 101`. The report therefore says steady is 37 frames (really 0) and the steady keeping buffer is 53 bytes (really 16).
 * **A transposed conv with padding larger than `k − 1`** (PyTorch accepts it): `ConvTranspose1d(k=3, s=1, p=100)` has `T_max = 64`, but its `hold` state starts filling only after `T = 100` and is full with 98 frames at `T = 199`. The report says `hold` steady 0 and max 0 (`max_frames` only looks at `T ≤ T_max`) and a steady keeping buffer of 52 bytes, while the real value is 800: it **under-reports** the resident memory.
@@ -403,7 +403,7 @@ Still exact; the shapes just repeat every 4 calls (12 frames).
 8 frames: `N_out(8m) = ⌊(8m − 7)/4⌋ + 1 = 2m − 1` → `1, 2, 2, 2, …` per call (1 the first time, 2 afterwards). 6 frames: `N_out(6m) = ⌊(6m − 7)/4⌋ + 1 = 0, 2, 3, 5, 6, 8, …` → `0, 2, 1, 2, 1, 2, …` per call, with a period of 2 calls (`lcm(6, 4)/6 = 2`). The runner prints exactly `[1, 2, 2, 2, 2, 2]` and `[0, 2, 1, 2, 1, 2]`.
 </details>
 
-**E3.** `k_fwd = max(k_eff, s)` (`temporal.py:49-52`). Take `Conv1d(k=1, s=2)` with 3 frames (frames 0, 1, 2) in the FIFO: how many frames are emitted when counting with `k_eff = 1`, and with `k_fwd = 2`? Why is the former wrong?
+**E3.** `k_fwd = max(k_eff, s)` (`temporal.py:51-54`). Take `Conv1d(k=1, s=2)` with 3 frames (frames 0, 1, 2) in the FIFO: how many frames are emitted when counting with `k_eff = 1`, and with `k_fwd = 2`? Why is the former wrong?
 
 <details><summary>Answer</summary>
 

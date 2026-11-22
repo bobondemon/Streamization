@@ -4,7 +4,7 @@
 
 ## 目標
 
-* 看懂 `analyze()`（`analysis.py:307-370`）如何把前面幾章的規則串起來：解析 RNN 的 `h0`、用 pass 1（`_pass_rf`）算出每個 node 的 `S, a, b`、算最小 hop、選定模擬長度 `T_max`、交給 pass 2（第 11 章），最後填入每次呼叫的幀數。
+* 看懂 `analyze()`（`analysis.py:351-415`）如何把前面幾章的規則串起來：解析 RNN 的 `h0`、用 pass 1（`_pass_rf`）算出每個 node 的 `S, a, b`、算最小 hop、選定模擬長度 `T_max`、交給 pass 2（第 11 章），最後填入每次呼叫的幀數。
 * 逐行讀 `_pass_rf`：它怎麼挑輸入、怎麼跳過沒有時間軸的 node、怎麼在 `SYNC` 檢查幀率。各 `Kind` 的公式在第 3、4、5 章已經推導過，這裡只做總整理。
 * 理解 `T_max` 的公式：為什麼取所有 node 的 span、為什麼 RNN 之後改用 `b`、為什麼要向上取到 `hop` 的倍數。
 
@@ -57,28 +57,28 @@ T_max = max(4·hop, 2·⌈span⌉ + 2·hop, 64)，再向上取到 hop 的倍數
 
 `2·⌈span⌉ + 2·hop` 是兩倍的 span 再加兩個 hop，用來涵蓋第 1 點；`4·hop` 保證至少模擬四次呼叫；`64` 是下限，讓小模型也模擬足夠長。這是寬鬆的估計，不是精確的 warm-up 長度；多模擬幾幀只是多花一點時間。
 
-**RNN 之後為什麼改用 `b`。** RNN 讓 `a = −inf`，span 變成無限大，不能直接用。若把這些 node 的 span 當成 0，RNN 之後的東西就不會延長模擬；但 RNN 之後仍然可能有需要很長 warm-up 的結構，例如兩條 lookahead 相差很多的分支合流：它的 delay line（第 4 章 §1.3）要一直長到長分支吐出第一幀為止。這種 warm-up 由 `b` 決定，而 `b` 永遠有限，所以用 `b` 代替（`analysis.py:378-382` 的註解）。§3.4 用 `tests/test_rnn.py:71` 的模型示範：若把 span 當成 0，回報的 delay line 會比實際需要的少。
+**RNN 之後為什麼改用 `b`。** RNN 讓 `a = −inf`，span 變成無限大，不能直接用。若把這些 node 的 span 當成 0，RNN 之後的東西就不會延長模擬；但 RNN 之後仍然可能有需要很長 warm-up 的結構，例如兩條 lookahead 相差很多的分支合流：它的 delay line（第 4 章 §1.3）要一直長到長分支吐出第一幀為止。這種 warm-up 由 `b` 決定，而 `b` 永遠有限，所以用 `b` 代替（`analysis.py:383-387` 的註解）。§3.4 用 `tests/test_rnn.py:71` 的模型示範：若把 span 當成 0，回報的 delay line 會比實際需要的少。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 階段 2 的結果 | `analysis.py:29-79` `Analysis` | `infos, order, input_name, output_node, min_hop, hop, T_max, state_specs, output_infos, example_batch` |
-| 輸出摘要 | `analysis.py:43-53` `S_out`、`lookahead`、`receptive_field` | 都讀 `output_infos[0]` |
-| 分支對齊報表 | `analysis.py:55-71` `sync_details` | 第 4 章 |
-| keeping buffer | `analysis.py:73-79` `keeping_bytes_steady/max` | 第 6 章 §1.7 |
-| 帶時間軸的輸入 | `analysis.py:87-98` `_time_inputs` | 去重、依引數順序；第一個是參考輸入 |
-| transposed-conv 常數 | `analysis.py:101-105` `_convt_consts` | `τ, D, h`，pass 2 使用（第 5、11 章） |
-| pass 1 | `analysis.py:108-153` `_pass_rf` | 每種 `Kind` 一個分支 |
-| 進入點 | `analysis.py:307-370` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
-| 屬性查找 | `analysis.py:414-417` `getattr_recursive` | `"g.h0"` → tensor |
+| 階段 2 的結果 | `analysis.py:29-80` `Analysis` | `infos, order, input_name, output_node, min_hop, hop, T_max, state_specs, output_infos, example_batch` |
+| 輸出摘要 | `analysis.py:44-54` `S_out`、`lookahead`、`receptive_field` | 都讀 `output_infos[0]` |
+| 分支對齊報表 | `analysis.py:56-72` `sync_details` | 第 4 章 |
+| keeping buffer | `analysis.py:74-80` `keeping_bytes_steady/max` | 第 6 章 §1.7 |
+| 帶時間軸的輸入 | `analysis.py:88-99` `_time_inputs` | 去重、依引數順序；第一個是參考輸入 |
+| transposed-conv 常數 | `analysis.py:102-106` `_convt_consts` | `τ, D, h`，pass 2 使用（第 5、11 章） |
+| pass 1 | `analysis.py:109-154` `_pass_rf` | 每種 `Kind` 一個分支 |
+| 進入點 | `analysis.py:351-415` `analyze` | `h0`、pass 1、最小 hop、摘要、`T_max`、pass 2、每次呼叫的幀數 |
+| 屬性查找 | `analysis.py:418-421` `getattr_recursive` | `"g.h0"` → tensor |
 
 ### 2.1 `_time_inputs`：哪些輸入算數，哪一個是參考
 
 Pass 1、pass 2 與每次呼叫的幀數，都要先知道一個 node 有哪些帶時間軸的輸入：
 
 ```python
-# streamization/analysis.py:87-98
+# streamization/analysis.py:88-99
 def _time_inputs(node: Node, infos: dict) -> list:
     """[(NodeInfo, time_dim)] of time-bearing tensor inputs of `node` (deduplicated, arg order)."""
     from torch.utils._pytree import tree_flatten
@@ -101,7 +101,7 @@ def _time_inputs(node: Node, infos: dict) -> list:
 ### 2.2 `_pass_rf`
 
 ```python
-# streamization/analysis.py:108-153
+# streamization/analysis.py:109-154
 def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
     spec = info.spec
     k = spec.kind
@@ -152,20 +152,20 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 
 第 3 章 §2 與第 5 章 §2 各讀過其中幾個分支；這裡看整個函式的流程：
 
-* 第 111-112 行：`CONST` 與 `output` node 沒有時間軸，直接返回，`S, a, b` 留在 `None`。報表只列出有 `S` 的 node（`report.py:154-155`），所以它們不會出現在報表裡。
-* 第 113-115 行：placeholder 是起點，`S = 1, a = b = 0`。`Fraction` 讓之後的分數 `S` 保持精確（第 5 章 §1.1）。
-* 第 116-118 行：沒有帶時間軸輸入的 node 也直接返回。這種 node 通常在第 9 章就被分成 `CONST`，這裡是保險。
-* 第 119-120 行什麼也不做（`pass`）。註解說 RNN node 的 tuple 值「當作它的 `y`」處理，而下面的 `RNN` 分支本來就只算 `y` 的 `(S, a, b)`，所以這兩行沒有作用。
-* 第 121-122 行：取參考輸入的 `(S, a, b)`。
-* 第 123-129 行：`SYNC` 先確認所有輸入的 `S` 相同，不同就丟 `AlignmentError`；再取聯集 `[min a, max b]`。`min` 碰到 `−inf` 也得到 `−inf`。實際上幀率不同的分支長度也不同，通常在第 8 章的 shape run 就先失敗了（第 4 章 §3.3），這個檢查是後盾。
-* 第 130-151 行：§1.2 表格的逐行翻譯。會移動 `a` 的分支都寫成 `... if a != NEG_INF else NEG_INF`，讓 `−inf` 一路保持。最後一個分支（第 150-151 行）由 `RNN` 與 `SCAN`（沿時間的累加，見第 18 章 E3）共用：之前的每一幀都會影響幀 `j`，所以 `a = −inf`，lookahead `b` 沿用輸入的。
-* 第 152-153 行：沒有規則的 `Kind` 丟錯。十一種 `Kind` 都有對應（`CONST` 在最前面處理），所以正常不會走到這裡。
+* 第 112-113 行：`CONST` 與 `output` node 沒有時間軸，直接返回，`S, a, b` 留在 `None`。報表只列出有 `S` 的 node（`report.py:154-155`），所以它們不會出現在報表裡。
+* 第 114-116 行：placeholder 是起點，`S = 1, a = b = 0`。`Fraction` 讓之後的分數 `S` 保持精確（第 5 章 §1.1）。
+* 第 117-119 行：沒有帶時間軸輸入的 node 也直接返回。這種 node 通常在第 9 章就被分成 `CONST`，這裡是保險。
+* 第 120-121 行什麼也不做（`pass`）。註解說 RNN node 的 tuple 值「當作它的 `y`」處理，而下面的 `RNN` 分支本來就只算 `y` 的 `(S, a, b)`，所以這兩行沒有作用。
+* 第 122-123 行：取參考輸入的 `(S, a, b)`。
+* 第 124-130 行：`SYNC` 先確認所有輸入的 `S` 相同，不同就丟 `AlignmentError`；再取聯集 `[min a, max b]`。`min` 碰到 `−inf` 也得到 `−inf`。實際上幀率不同的分支長度也不同，通常在第 8 章的 shape run 就先失敗了（第 4 章 §3.3），這個檢查是後盾。
+* 第 131-152 行：§1.2 表格的逐行翻譯。會移動 `a` 的分支都寫成 `... if a != NEG_INF else NEG_INF`，讓 `−inf` 一路保持。最後一個分支（第 151-152 行）由 `RNN` 與 `SCAN`（沿時間的累加，見第 18 章 E3）共用：之前的每一幀都會影響幀 `j`，所以 `a = −inf`，lookahead `b` 沿用輸入的。
+* 第 153-154 行：沒有規則的 `Kind` 丟錯。十一種 `Kind` 都有對應（`CONST` 在最前面處理），所以正常不會走到這裡。
 
 ### 2.3 `analyze`：從 pass 1 到每次呼叫的幀數
 
 ```python
-# streamization/analysis.py:307-321
-def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> Analysis:
+# streamization/analysis.py:351-365
+def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_state: bool = True) -> Analysis:
     order = [n.name for n in gm.graph.nodes]
     nodes = {n.name: n for n in gm.graph.nodes}
     input_name = next(n for n in order if infos[n].spec.extra.get("placeholder"))
@@ -176,20 +176,20 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1) -> A
         spec = infos[name].spec
         if spec.kind is Kind.RNN and spec.extra.get("h0") is not None:
             from torch.utils._pytree import tree_map
-            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target).detach().clone(), spec.extra["h0"])
+            spec.extra["h0_value"] = tree_map(lambda n: getattr_recursive(gm, n.target), spec.extra["h0"])     # live
 
     for name in order:
         _pass_rf(nodes[name], infos[name], infos)
 ```
 
 * `order` 是所有 node 名稱，`gm.graph.nodes` 本來就是拓撲順序（第 2 章）。`input_name` 是帶 `extra["placeholder"]` 的 node（第 9 章 §2.10），`output_node` 是 `output` node。`time_dim` 參數沒有被用到：時間軸在第 8 章就已經記在每個 node 的 spec 裡了。
-* 第 353-357 行：RNN 的初始 state 若是模型的屬性，第 9 章 §2.7 在 `extra["h0"]` 記下了它的 `get_attr` node。這裡用 `getattr_recursive`（`:355-358`，把 `"g.h0"` 依 `.` 拆開，逐層 `getattr`）取出 tensor 的值，存成 `extra["h0_value"]`，pass 2 用它當 hidden state 的初值。`tree_map` 讓 LSTM 的 `(h0, c0)` 也能一次處理。
-* 第 403-404 行：pass 1。
+* 第 357-362 行：RNN 的初始 state 若是模型的屬性，第 9 章 §2.7 在 `extra["h0"]` 記下了它的 `get_attr` node。這裡用 `getattr_recursive`（`:418-421`，把 `"g.h0"` 按點切開、逐層 `getattr`）取出 tensor 本身（不是副本），存成 `extra["h0_value"]`；`init_state` 在每次串流開始時才複製，所以 `streamize` 之後更新的 h0 也跟得上。`tree_map` 讓 LSTM 的 `(h0, c0)` 一次處理完。
+* 第 364-365 行：pass 1。
 
-接著第 362-372 行算最小 hop 並檢查 `hop`，程式碼在第 5 章 §2 讀過。然後是輸出摘要與 `T_max`：
+接著第 367-377 行算最小 hop 並檢查 `hop`，程式碼在第 5 章 §2 讀過。然後是輸出摘要與 `T_max`：
 
 ```python
-# streamization/analysis.py:374-389
+# streamization/analysis.py:379-394
 # output summary
 out_infos = []
 for info, _ in _time_inputs(nodes[output_node], infos):
@@ -208,14 +208,14 @@ T_steady = T_max
 T = np.arange(T_max + 1, dtype=np.int64)
 ```
 
-* 第 375-377 行：`output_infos` 是 graph 回傳的帶時間軸 tensor，用 `_time_inputs` 從 `output` node 的引數挑出來。`Analysis` 的三個摘要屬性 `S_out`、`lookahead`、`receptive_field` 都只讀第一個（`:43-53`，練習 E4）。
-* 第 383-387 行：§1.3 的 span 與 `T_max`。`i.a is not None` 排除沒有 `S` 的 node；`((T_max + hop − 1) // hop) * hop` 是整數的向上取整。
-* 第 388-389 行：`T_steady` 就是 `T_max`；`T` 是 `0 … T_max` 的陣列，pass 2 用它一次算出所有 `T` 的幀數（第 6 章 §2）。
+* 第 380-382 行：`output_infos` 是 graph 回傳的帶時間軸 tensor，用 `_time_inputs` 從 `output` node 的引數挑出來。`Analysis` 的三個摘要屬性 `S_out`、`lookahead`、`receptive_field` 都只讀第一個（`:44-54`，練習 E4）。
+* 第 388-392 行：§1.3 的 span 與 `T_max`。`i.a is not None` 排除沒有 `S` 的 node；`((T_max + hop − 1) // hop) * hop` 是整數的向上取整。
+* 第 393-394 行：`T_steady` 就是 `T_max`；`T` 是 `0 … T_max` 的陣列，pass 2 用它一次算出所有 `T` 的幀數（第 6 章 §2）。
 
-第 391-398 行跑 pass 2（第 11 章）。它拿到 `batch`，也就是範例輸入在 batch 軸上的大小（第 8 章找到的 batch 軸；找不到時是 `None`），這樣 batch 與其他維度合併的 state — 例如逐頻率 RNN 的 `(B·F, T, C)` 輸入 — 會把那一維記成 `'B*F'` 而不是 `'B'`（`_state_shape`，第 11 章）。最後：
+第 396-402 行跑 pass 2（第 11 章）。它拿到 `batch`，也就是範例輸入在 batch 軸上的大小（第 8 章找到的 batch 軸；找不到時是 `None`），這樣 batch 與其他維度合併的 state — 例如逐頻率 RNN 的 `(B·F, T, C)` 輸入 — 會把那一維記成 `'B*F'` 而不是 `'B'`（`_state_shape`，第 11 章）。最後：
 
 ```python
-# streamization/analysis.py:400-411
+# streamization/analysis.py:404-415
 for name in order:
     info = infos[name]
     if info.S is not None:
@@ -230,9 +230,9 @@ an = Analysis(infos=infos, order=order, input_name=input_name, output_node=outpu
 return an
 ```
 
-* 第 400-405 行：每個有 `S` 的 node 填入每次呼叫的幀數。以 `hop` 個網路輸入幀呼叫一次，累積 stride 為 `S` 的 node 吐出 `hop / S` 幀（第 5 章 §1.6）；它吃進的是參考輸入吐出的 `hop / S_in` 幀；placeholder 沒有輸入，吃進的就是 `hop`。這是 steady state 下的每次呼叫幀數；`hop` 不是最小 hop 的倍數時可能不是整數（§3.2）。
-* 第 402-403 行：這個 `batch` 以 `example_batch` 抄進每個 `StateSpec`：state 的 shape 裡 batch 那一維記成 `'B'`（或 `'B*k'`，每個 batch 項目 k 個 row；第 7 章 §1.3），計算 bytes 時就用這個數字代入（`temporal.py:90-91`）。
-* 第 409-411 行：打包成 `Analysis`（`:29-40`）。`H` 是最小 hop，`hop` 是實際使用的 hop。
+* 第 404-409 行：每個有 `S` 的 node 填入每次呼叫的幀數。以 `hop` 個網路輸入幀呼叫一次，累積 stride 為 `S` 的 node 吐出 `hop / S` 幀（第 5 章 §1.6）；它吃進的是參考輸入吐出的 `hop / S_in` 幀；placeholder 沒有輸入，吃進的就是 `hop`。這是 steady state 下的每次呼叫幀數；`hop` 不是最小 hop 的倍數時可能不是整數（§3.2）。
+* 第 411-412 行：這個 `batch` 以 `example_batch` 抄進每個 `StateSpec`：state 的 shape 裡 batch 那一維記成 `'B'`（或 `'B*k'`，每個 batch 項目 k 個 row；第 7 章 §1.3），計算 bytes 時就用這個數字代入（`temporal.py:92-93`）。
+* 第 413-415 行：打包成 `Analysis`（`:29-42`）。`H` 是最小 hop，`hop` 是實際使用的 hop。
 
 ## 3. 手算範例
 
@@ -443,7 +443,7 @@ min_hop 1 hop 1 T_max 64 S_out 1 rf 5.0 look 4.0
 `[j·S + a, j·S + b]` 描述的是輸出幀 `j` 讀取哪些 *網路輸入* 幀。right padding 接在序列最後面，不是網路輸入；它只讓 offline 輸出多出最後幾幀，而串流時這幾幀由 `flush` 在自己的 FIFO 尾端補上 `pr` 幀之後才算出來（第 6 章 §1.4）。所以 `pr` 只影響輸出長度（第 8 章的 `_check`）與 flush，不影響 `a`、`b`。
 </details>
 
-**E3.** 為什麼 `analyze` 要把 `T_max` 向上取到 `hop` 的倍數（`analysis.py:387`）？用 CRNN 的 `pool` FIFO 說明，如果在不是 4 的倍數的 `T` 讀取 steady 大小會發生什麼事。
+**E3.** 為什麼 `analyze` 要把 `T_max` 向上取到 `hop` 的倍數（`analysis.py:392`）？用 CRNN 的 `pool` FIFO 說明，如果在不是 4 的倍數的 `T` 讀取 steady 大小會發生什麼事。
 
 <details><summary>參考解答</summary>
 
@@ -485,7 +485,7 @@ print([i.name for i in an.output_infos], an.S_out, an.lookahead, an.receptive_fi
 ['fc', 'pool'] 4 6.0 inf 11.0
 ```
 
-三個摘要屬性只讀 `output_infos[0]`（`analysis.py:43-53`），也就是第一個帶時間軸的輸出 `fc`。`pool` 輸出的 `rf = 11` 只能從它自己那一列看到；兩個輸出的 lookahead 或 `S` 不同時，摘要只反映第一個。`T_max` 不受影響：它對每個 node 取 span，已經涵蓋 `pool`。
+三個摘要屬性只讀 `output_infos[0]`（`analysis.py:44-54`），也就是第一個帶時間軸的輸出 `fc`。`pool` 輸出的 `rf = 11` 只能從它自己那一列看到；兩個輸出的 lookahead 或 `S` 不同時，摘要只反映第一個。`T_max` 不受影響：它對每個 node 取 span，已經涵蓋 `pool`。
 </details>
 
 ## 下一章

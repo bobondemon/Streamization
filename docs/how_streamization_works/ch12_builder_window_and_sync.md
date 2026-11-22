@@ -827,7 +827,7 @@ Wrappers are registered through `new_module` (§1.7): each graph builds a new `S
 
 <details><summary>Answer</summary>
 
-(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:180-181`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `StreamPool` zeroes the time padding (`wrappers.py:66`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
+(1) `init_state` fills the initial FIFO with `spec.init_value` (`temporal.py:196-197`, chapter 6); (2) `emit_window` passes `v = spec.pad_value` to both `pad_time` calls (§1.6), and `pad_time` adds the `value` kwarg when the value is not 0 (§1.4), hence `pad_2 = F.pad(cat_3, [0, max_6], value = -inf)`; (3) `StreamPool` zeroes the time padding (`wrappers.py:66`), so `max_pool1d` never pads with zeros itself. `tests/test_window.py:53-56` checks this with an all-negative input.
 </details>
 
 ## Next

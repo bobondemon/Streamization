@@ -359,6 +359,11 @@ ported yet.
 * "Exact" means `torch.allclose(rtol=1e-5, atol=1e-6)` in fp32 (different chunk lengths may pick different kernels).
 * Shapes vary during warm-up; after warm-up and at a multiple of `min_hop` they are constant.
 * One time-bearing tensor input; the batch size of `init_state` defaults to the example's.
+* The result shares the model's parameters and buffers, so in-place updates after `streamize` (`load_state_dict`, an EMA step)
+  reach the stream. What is computed once cannot follow -- a sub-pixel transposed-conv weight, a banded attention mask's
+  bias, an integer state's padding, what tracing evaluates from buffers alone (`-self.slopes`, `float(self.alpha)`) --
+  and starting a stream then raises `StaleResultError`: streamize again. Replacing a tensor object (`model.buf = t`,
+  `load_state_dict(assign=True)`) needs a new `streamize` too and is not detected, nor is a change of a setting (`.train()`).
 * `+=` on a tensor is a write, but `fx.symbolic_trace` records it as `a = a + b`: give `streamize` the `nn.Module` and an
   alias that would see the write is refused; in a graph you traced yourself the write is already gone. A write inside a
   leaf module that bypasses the version counter (`x.data`, numpy) is not seen either.
