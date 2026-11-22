@@ -118,7 +118,7 @@ A slice along time is not a window but a delay or a hold-back:
 
 ### 1.5 RNNs
 
-The output of a (unidirectional) `nn.RNN / GRU / LSTM` depends on *all* past inputs: $a = -\infty$, $b$ unchanged, $S$ unchanged (`analysis.py:150-151`). $\mathrm{rf}$ becomes $\infty$ while the lookahead stays finite; the centre is undefined (chapter 4's `sync_details` skips such branches). When streaming, its memory is simply the hidden state (`h` for a GRU, `h` and `c` for an LSTM), of fixed size, not growing with time.
+The output of a (unidirectional) `nn.RNN / GRU / LSTM` depends on *all* past inputs: $a = -\infty$, $b$ unchanged, $S$ unchanged (`analysis.py:151-152`). $\mathrm{rf}$ becomes $\infty$ while the lookahead stays finite; the centre is undefined (chapter 4's `sync_details` skips such branches). When streaming, its memory is simply the hidden state (`h` for a GRU, `h` and `c` for an LSTM), of fixed size, not growing with time.
 
 ### 1.6 The minimal hop
 
@@ -126,12 +126,12 @@ The **hop** is the number of input frames fed per call (chapter 1). After warm-u
 
 $$H = \operatorname{lcm}_{n}\ \mathrm{num}(S_n)$$
 
-(`analysis.py:397-401`). Examples:
+(`analysis.py:367-372`). Examples:
 
 * The CRNN: $S = 1, 2, 4$ → numerators $1, 2, 4$ → $H = 4$.
 * The README's `Conv1d(s=2) → ConvTranspose1d(s=3) → Conv1d(s=2)`: $S = 1, 2, 2/3, 4/3$ → numerators $1, 2, 2, 4$ → $H = 4$; per call $4 \to 2 \to 6 \to 3$ frames (§3.1).
 
-A user-supplied `hop` that is not a multiple of `min_hop` only triggers a warning (`analysis.py:411-411`): the result is still exact, but the per-call shapes vary periodically instead of being constant (chapter 6).
+A user-supplied `hop` that is not a multiple of `min_hop` only triggers a warning (`analysis.py:415-415`): the result is still exact, but the per-call shapes vary periodically instead of being constant (chapter 6).
 
 ### 1.7 Caveat: bounds are a superset on fractional paths
 
@@ -178,31 +178,31 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 
 (`tests/test_analysis.py:173-181`, README "Notes"); exact non-interval sets are on the roadmap.
 
-**What it means for streaming.** The streaming result is unaffected: the size of every state (`fifo`, `sync`, `tail` …) comes from the $N(T)$ simulation (chapters 6 and 11), which is exact and does not use $[a, b]$. $[a, b]$ is used only for the report's `rf` and lookahead, chapter 4's centre comparison, and choosing the simulation length `T_max` (`analysis.py:383-386`). So the only cost of the superset is that the report's `rf` and lookahead may be too large (a conservative upper bound): the example reports a lookahead of 1 frame, but only even $j$ truly look 1 frame ahead.
+**What it means for streaming.** The streaming result is unaffected: the size of every state (`fifo`, `sync`, `tail` …) comes from the $N(T)$ simulation (chapters 6 and 11), which is exact and does not use $[a, b]$. $[a, b]$ is used only for the report's `rf` and lookahead, chapter 4's centre comparison, and choosing the simulation length `T_max` (`analysis.py:388-391`). So the only cost of the superset is that the report's `rf` and lookahead may be too large (a conservative upper bound): the example reports a lookahead of 1 frame, but only even $j$ truly look 1 frame ahead.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| `Fraction` fields | `streamization/temporal.py:129-131`, `analysis.py:14` | `S, a, b` |
-| `rate` | `streamization/temporal.py:145-147` | `1 / S` |
-| convT parameters | `streamization/temporal.py:40-41`, `registry/handlers/resample.py:13-18` `convt_spec` | `p`, `op`, `k_eff` |
+| `Fraction` fields | `streamization/temporal.py:131-133`, `analysis.py:14` | `S, a, b` |
+| `rate` | `streamization/temporal.py:147-149` | `1 / S` |
+| convT parameters | `streamization/temporal.py:42-43`, `registry/handlers/resample.py:13-18` `convt_spec` | `p`, `op`, `k_eff` |
 | convT length rule | `streamization/axis.py:217-218` | `(L − 1)·s − 2p + k_eff + op` |
-| `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
-| `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:136-151` | |
+| `tau, D, h` | `streamization/analysis.py:102-106` `_convt_consts` | |
+| `S, a, b` of convT / upsample / crop / RNN | `streamization/analysis.py:137-152` | |
 | upsample restrictions | `streamization/registry/handlers/resample.py:55-67` `upsample_spec` | integer `f`, nearest only |
 | crop classification and restrictions | `streamization/registry/handlers/shape.py:90-101` (inside `_getitem`) | `CROP_HEAD` / `CROP_TAIL` |
-| `NEG_INF` | `streamization/temporal.py:11` | the RNN's `a` |
-| min hop and warning | `streamization/analysis.py:397-404` | `lcm` of numerators; non-multiple → warning |
-| per-call frames | `streamization/analysis.py:404-405` | `hop / S` |
-| convT states | `streamization/analysis.py:223-239` | `tail` (tau), `drop` (p), `hold` (h); chapter 11 |
+| `NEG_INF` | `streamization/temporal.py:13` | the RNN's `a` |
+| min hop and warning | `streamization/analysis.py:367-377` | `lcm` of numerators; non-multiple → warning |
+| per-call frames | `streamization/analysis.py:408-409` | `hop / S` |
+| convT states | `streamization/analysis.py:224-240` | `tail` (tau), `drop` (p), `hold` (h); chapter 11 |
 | tests | `tests/test_analysis.py:68-74`, `tests/test_upsample.py:24-28`, `tests/test_convtranspose.py:10-11` `GRID`, `:36-41` | |
 | zoo | `model_zoo/upsample.py:19-27` (`convt_big_padding`, `convt_k_lt_s`), `:61-64`, `:80-99` `unet_convt` | |
 
 **The rules beyond Distill.** The remaining branches of chapter 3's `_pass_rf`, one per section §1.2–1.5 (`spec` is the node's `TemporalSpec`: `s`, `p`, `k_eff` are the transposed conv's parameters, `f` the upsample factor, `crop` the number of cropped frames; `NEG_INF` is `−∞`):
 
 ```python
-# streamization/analysis.py:136-151
+# streamization/analysis.py:137-152
 elif k is Kind.CONVT:
     info.S = S / spec.s
     info.a = a + Fraction(spec.p - spec.k_eff + 1, spec.s) * S if a != NEG_INF else NEG_INF
@@ -226,7 +226,7 @@ elif k is Kind.RNN:
 **The three constants**, exactly the three formulas of §1.2:
 
 ```python
-# streamization/analysis.py:101-105
+# streamization/analysis.py:102-106
 def _convt_consts(spec: TemporalSpec) -> tuple:
     tau = max(spec.k_eff - spec.s, 0)
     D = spec.p + max(0, spec.s - spec.k_eff)
@@ -237,7 +237,7 @@ def _convt_consts(spec: TemporalSpec) -> tuple:
 **The minimal hop.** `order` is the list of all node names (topological order), `_lcm` the least common multiple of two integers; `hop` is the value passed to `streamize` (`min_hop` when none is given):
 
 ```python
-# streamization/analysis.py:397-404
+# streamization/analysis.py:368-377
 H = 1
 for name in order:
     S = infos[name].S
@@ -420,7 +420,7 @@ The GRU makes $a = -\infty$ and $\mathrm{rf} = \infty$, but the lookahead is sti
 
 <details><summary>Answer</summary>
 
-Conv: $S = 2,\ a = -1,\ b = 2$. ConvT: $S = 2/2 = 1$, $a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$, $b = 2 + \frac{1}{2} \cdot 2 = 3$ — a match. $\tau = 4 - 2 = 2$, $D = 1 + 0 = 1$, $h = \max(0, 1 - 2 - 0) = 0$: a 2-frame `tail` and a `drop` with 1 frame to drop at the start, no `hold` (`analysis.py:232-239`). `streamize(mt, x).state_specs` lists `s1__1_tail` (2 frames) and `s2__1_drop` (1 at first, 0 afterwards).
+Conv: $S = 2,\ a = -1,\ b = 2$. ConvT: $S = 2/2 = 1$, $a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$, $b = 2 + \frac{1}{2} \cdot 2 = 3$ — a match. $\tau = 4 - 2 = 2$, $D = 1 + 0 = 1$, $h = \max(0, 1 - 2 - 0) = 0$: a 2-frame `tail` and a `drop` with 1 frame to drop at the start, no `hold` (`analysis.py:233-240`). `streamize(mt, x).state_specs` lists `s1__1_tail` (2 frames) and `s2__1_drop` (1 at first, 0 afterwards).
 </details>
 
 **E2.** A U-Net: encoder `Conv1d(s=2) → Conv1d(s=2)`, followed by two `ConvTranspose1d(s=2)` decoders (`model_zoo/upsample.py:80-99` `unet_convt`). What is the $S$ chain? The minimal hop? Why do the skip connections not change it?
@@ -434,7 +434,7 @@ $S = 1, 1, 2, 4, 2, 1, 1$ (the encoder doubles twice, the decoder halves twice);
 
 <details><summary>Answer</summary>
 
-Every per-call frame count is $\mathrm{hop}/S$ of the tensor concerned (`analysis.py:404-405`): `_1`'s `in/call` is its input's $\mathrm{hop}/S = 4/2 = 2$ frames, its `out/call` $4/(2/3) = 6$. All nodes share one hop and each divides it by its own $S$; counting in network-input frames is what lets one number describe the whole graph, and `min_hop` is the smallest value that makes all those quotients integers.
+Every per-call frame count is $\mathrm{hop}/S$ of the tensor concerned (`analysis.py:408-409`): `_1`'s `in/call` is its input's $\mathrm{hop}/S = 4/2 = 2$ frames, its `out/call` $4/(2/3) = 6$. All nodes share one hop and each divides it by its own $S$; counting in network-input frames is what lets one number describe the whole graph, and `min_hop` is the smallest value that makes all those quotients integers.
 </details>
 
 **E4.** Compute `min_hop` for `Conv1d(s=3) → Upsample(f=2) → Conv1d(s=5)`. Then explain why `min_hop` is never smaller than the largest *integer* $S$ in the graph.

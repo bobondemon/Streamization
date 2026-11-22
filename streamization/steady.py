@@ -273,6 +273,12 @@ def build_steady(result: StreamizeResult, hop: Optional[int] = None, batch_size:
                          "otherwise the per-call shapes are periodic, not constant")
     if batch_size is None:
         batch_size = result.example_batch
+    from . import _buffers_preserved
+    with _buffers_preserved(result.forward_gm):     # runs on zeros, and the observers / counters are the model's own
+        return _specialized(result, hop, batch_size, static_warmup)
+
+
+def _specialized(result: StreamizeResult, hop: int, batch_size: Optional[int], static_warmup: bool) -> SteadyGraph:
     W, snapshots, chunk_shape = warm_up(result, hop, batch_size)
     names = [s.name for s in result.state_specs]
     x = torch.zeros(chunk_shape, dtype=result.input_dtype)

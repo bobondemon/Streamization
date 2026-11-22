@@ -14,7 +14,7 @@
 
 ### 1.1 報表的 `lookahead` 說了什麼，沒說什麼
 
-`lookahead = max(b, 0)`（`temporal.py:157-159`）是關於 *graph* 的陳述：輸出幀 `j` 是網路輸入幀到 `j·S + b` 的函數，所以串流 graph 不可能在那一幀輸入到達之前吐出它。分析完全不知道「輸出 `j`」*代表什麼*。輸出 `j` 是時間 `j·S` 的答案、時間 `j·S + b` 的答案、還是別的，是由訓練目標決定的，不是由架構決定的。
+`lookahead = max(b, 0)`（`temporal.py:159-161`）是關於 *graph* 的陳述：輸出幀 `j` 是網路輸入幀到 `j·S + b` 的函數，所以串流 graph 不可能在那一幀輸入到達之前吐出它。分析完全不知道「輸出 `j`」*代表什麼*。輸出 `j` 是時間 `j·S` 的答案、時間 `j·S + b` 的答案、還是別的，是由訓練目標決定的，不是由架構決定的。
 
 因此實際 latency 是
 
@@ -58,10 +58,10 @@ Library 裡沒有任何東西實作 label 平移；那是訓練時的決定。�
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| 每個 node 的結構性 lookahead | `streamization/temporal.py:157-159` `NodeInfo.lookahead` | `max(b, 0)` |
-| 整個網路的 lookahead（摘要） | `streamization/analysis.py:47-49`、`:318-320` | 第一個帶時間軸的輸出（`output_infos[0]`） |
-| window 的 `b` 規則 | `streamization/analysis.py:132-135` | `b' = b + (k_eff − 1 − pl)·S`：對稱 padding → `b > 0`，左 padding `pl = k_eff − 1` → `b' = b` |
-| 輸出 `j` 何時被吐出 | `streamization/analysis.py:225` | `N = max(0, (pl + N_in − k_fwd)//s + 1)`：輸入 `j·S + b` 進來後幀 `j` 才存在 |
+| 每個 node 的結構性 lookahead | `streamization/temporal.py:159-161` `NodeInfo.lookahead` | `max(b, 0)` |
+| 整個網路的 lookahead（摘要） | `streamization/analysis.py:48-50`、`:380-382` | 第一個帶時間軸的輸出（`output_infos[0]`） |
+| window 的 `b` 規則 | `streamization/analysis.py:133-136` | `b' = b + (k_eff − 1 − pl)·S`：對稱 padding → `b > 0`，左 padding `pl = k_eff − 1` → `b' = b` |
+| 輸出 `j` 何時被吐出 | `streamization/analysis.py:226` | `N = max(0, (pl + N_in − k_fwd)//s + 1)`：輸入 `j·S + b` 進來後幀 `j` 才存在 |
 | `flush()` 的幀 | `streamization/wrappers.py:26-28` | 每層接上自己的 `pr` 幀 padding、改用 `k_eff` 計數；`S = 1` 時吐出的就是最後 `b` 幀 |
 | latency = lookahead + hop | `examples/demucs_dns48.py:100`（印出的 `algorithmic latency` 那行） | `d = 0` 的讀法 |
 | zoo 裡的 causal padding | `model_zoo/conv.py:9-16` `CausalBlock`（`conv_causal_tcn` 在 `:19-21`）、`model_zoo/residual.py:9-18` `ResBlock(causal=True)` | `ConstantPad1d((k−1)·d, 0)` / `F.pad(x, (k−1, 0))` |
@@ -69,7 +69,7 @@ Library 裡沒有任何東西實作 label 平移；那是訓練時的決定。�
 決定一層會不會增加 lookahead 的那一行：
 
 ```python
-# streamization/analysis.py:132-135
+# streamization/analysis.py:133-136
 elif k is Kind.WINDOW:
     info.S = S * spec.s
     info.a = a - spec.pl * S if a != NEG_INF else NEG_INF

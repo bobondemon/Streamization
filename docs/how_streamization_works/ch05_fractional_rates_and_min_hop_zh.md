@@ -118,7 +118,7 @@ $b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往�
 
 ### 1.5 RNN
 
-`nn.RNN / GRU / LSTM`（單向）的輸出依賴 *所有* 過去的輸入：$a = -\infty$、$b$ 不變、$S$ 不變（`analysis.py:150-151`）。$\mathrm{rf}$ 變成 $\infty$，但 lookahead 仍有限；中心沒有定義（第 4 章的 `sync_details` 跳過這種分支）。串流時它的記憶就是 hidden state 本身（GRU 的 `h`，LSTM 的 `h` 與 `c`），大小固定，不隨時間增長。
+`nn.RNN / GRU / LSTM`（單向）的輸出依賴 *所有* 過去的輸入：$a = -\infty$、$b$ 不變、$S$ 不變（`analysis.py:151-152`）。$\mathrm{rf}$ 變成 $\infty$，但 lookahead 仍有限；中心沒有定義（第 4 章的 `sync_details` 跳過這種分支）。串流時它的記憶就是 hidden state 本身（GRU 的 `h`，LSTM 的 `h` 與 `c`），大小固定，不隨時間增長。
 
 ### 1.6 最小 hop
 
@@ -126,12 +126,12 @@ $b$ 不變（輸出 $m$ 永遠不需要 $m/f$ 之後的輸入），而 $a$ 往�
 
 $$H = \operatorname{lcm}_{n}\ \mathrm{num}(S_n)$$
 
-（`analysis.py:397-401`）。例子：
+（`analysis.py:367-372`）。例子：
 
 * CRNN：$S = 1, 2, 4$ → 分子 $1, 2, 4$ → $H = 4$。
 * README 的 `Conv1d(s=2) → ConvTranspose1d(s=3) → Conv1d(s=2)`：$S = 1, 2, 2/3, 4/3$ → 分子 $1, 2, 2, 4$ → $H = 4$；每次呼叫 $4 \to 2 \to 6 \to 3$ 幀（§3.1）。
 
-使用者指定的 `hop` 若不是 `min_hop` 的倍數，只會觸發警告（`analysis.py:411-411`）：結果仍然 exact，只是每次呼叫的 shape 會週期性變化而不是固定（第 6 章）。
+使用者指定的 `hop` 若不是 `min_hop` 的倍數，只會觸發警告（`analysis.py:415-415`）：結果仍然 exact，只是每次呼叫的 shape 會週期性變化而不是固定（第 6 章）。
 
 ### 1.7 注意事項：分數路徑上的界限是 superset
 
@@ -178,31 +178,31 @@ $$[\, \lceil j \cdot S + a \rceil,\ \ \lfloor j \cdot S + b \rfloor \,]$$
 
 之內（`tests/test_analysis.py:173-181`、README「Notes」）；精確的非區間集合在 roadmap 上。
 
-**對串流的影響。** 串流結果不受影響：每個 state（`fifo`、`sync`、`tail` …）的大小都由 $N(T)$ 模擬決定（第 6、11 章），模擬是精確的，不用 $[a, b]$。$[a, b]$ 只用在報表的 `rf` 與 lookahead、第 4 章的中心比較，以及選模擬長度 `T_max`（`analysis.py:383-386`）。所以 superset 的代價只是報表的 `rf` 與 lookahead 可能偏大（保守的上界）：上例報告 lookahead 1 幀，但只有偶數的 $j$ 真的往右看 1 幀。
+**對串流的影響。** 串流結果不受影響：每個 state（`fifo`、`sync`、`tail` …）的大小都由 $N(T)$ 模擬決定（第 6、11 章），模擬是精確的，不用 $[a, b]$。$[a, b]$ 只用在報表的 `rf` 與 lookahead、第 4 章的中心比較，以及選模擬長度 `T_max`（`analysis.py:388-391`）。所以 superset 的代價只是報表的 `rf` 與 lookahead 可能偏大（保守的上界）：上例報告 lookahead 1 幀，但只有偶數的 $j$ 真的往右看 1 幀。
 
 ## 2. 程式碼在哪裡
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| `Fraction` 欄位 | `streamization/temporal.py:129-131`、`analysis.py:14` | `S, a, b` |
-| `rate` | `streamization/temporal.py:145-147` | `1 / S` |
-| convT 參數 | `streamization/temporal.py:40-41`、`registry/handlers/resample.py:13-18` `convt_spec` | `p`、`op`、`k_eff` |
+| `Fraction` 欄位 | `streamization/temporal.py:131-133`、`analysis.py:14` | `S, a, b` |
+| `rate` | `streamization/temporal.py:147-149` | `1 / S` |
+| convT 參數 | `streamization/temporal.py:42-43`、`registry/handlers/resample.py:13-18` `convt_spec` | `p`、`op`、`k_eff` |
 | convT 長度規則 | `streamization/axis.py:217-218` | `(L − 1)·s − 2p + k_eff + op` |
-| `tau, D, h` | `streamization/analysis.py:101-105` `_convt_consts` | |
-| convT / upsample / crop / RNN 的 `S, a, b` | `streamization/analysis.py:136-151` | |
+| `tau, D, h` | `streamization/analysis.py:102-106` `_convt_consts` | |
+| convT / upsample / crop / RNN 的 `S, a, b` | `streamization/analysis.py:137-152` | |
 | upsample 的限制 | `streamization/registry/handlers/resample.py:55-67` `upsample_spec` | 整數 `f`、僅 nearest |
 | crop 的分類與限制 | `streamization/registry/handlers/shape.py:90-101`（`_getitem` 內） | `CROP_HEAD` / `CROP_TAIL` |
-| `NEG_INF` | `streamization/temporal.py:11` | RNN 的 `a` |
-| min hop 與警告 | `streamization/analysis.py:397-404` | 分子的 `lcm`；非倍數 → 警告 |
-| 每次呼叫的幀數 | `streamization/analysis.py:404-405` | `hop / S` |
-| convT 的 state | `streamization/analysis.py:223-239` | `tail`（tau）、`drop`（p）、`hold`（h）；第 11 章 |
+| `NEG_INF` | `streamization/temporal.py:13` | RNN 的 `a` |
+| min hop 與警告 | `streamization/analysis.py:367-377` | 分子的 `lcm`；非倍數 → 警告 |
+| 每次呼叫的幀數 | `streamization/analysis.py:408-409` | `hop / S` |
+| convT 的 state | `streamization/analysis.py:224-240` | `tail`（tau）、`drop`（p）、`hold`（h）；第 11 章 |
 | 測試 | `tests/test_analysis.py:68-74`、`tests/test_upsample.py:24-28`、`tests/test_convtranspose.py:10-11` `GRID`、`:36-41` | |
 | zoo | `model_zoo/upsample.py:19-27`（`convt_big_padding`、`convt_k_lt_s`）、`:61-64`、`:80-99` `unet_convt` | |
 
 **Distill 之外的規則。** 第 3 章 `_pass_rf` 的其餘分支，逐一對應 §1.2–1.5（`spec` 是 node 的 `TemporalSpec`：`s`、`p`、`k_eff` 是 transposed conv 的參數，`f` 是 upsample 倍率，`crop` 是裁掉的幀數；`NEG_INF` 是 `−∞`）：
 
 ```python
-# streamization/analysis.py:136-151
+# streamization/analysis.py:137-152
 elif k is Kind.CONVT:
     info.S = S / spec.s
     info.a = a + Fraction(spec.p - spec.k_eff + 1, spec.s) * S if a != NEG_INF else NEG_INF
@@ -226,7 +226,7 @@ elif k is Kind.RNN:
 **三個常數**，就是 §1.2 那三條式子：
 
 ```python
-# streamization/analysis.py:101-105
+# streamization/analysis.py:102-106
 def _convt_consts(spec: TemporalSpec) -> tuple:
     tau = max(spec.k_eff - spec.s, 0)
     D = spec.p + max(0, spec.s - spec.k_eff)
@@ -237,7 +237,7 @@ def _convt_consts(spec: TemporalSpec) -> tuple:
 **最小 hop。** `order` 是所有 node 的名稱（拓撲順序），`_lcm` 是兩個整數的最小公倍數；`hop` 是使用者傳給 `streamize` 的值（沒給就用 `min_hop`）：
 
 ```python
-# streamization/analysis.py:397-404
+# streamization/analysis.py:368-377
 H = 1
 for name in order:
     S = infos[name].S
@@ -420,7 +420,7 @@ GRU 讓 $a = -\infty$、$\mathrm{rf} = \infty$，但 lookahead 仍是 conv 帶�
 
 <details><summary>參考解答</summary>
 
-Conv：$S = 2,\ a = -1,\ b = 2$。ConvT：$S = 2/2 = 1$、$a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$、$b = 2 + \frac{1}{2} \cdot 2 = 3$ — 吻合。$\tau = 4 - 2 = 2$、$D = 1 + 0 = 1$、$h = \max(0, 1 - 2 - 0) = 0$：一個 2 幀的 `tail` 與一個開頭要丟 1 幀的 `drop`，沒有 `hold`（`analysis.py:232-239`）。`streamize(mt, x).state_specs` 印出 `s1__1_tail`（2 幀）與 `s2__1_drop`（一開始 1、之後 0）。
+Conv：$S = 2,\ a = -1,\ b = 2$。ConvT：$S = 2/2 = 1$、$a = -1 + \frac{1 - 4 + 1}{2} \cdot 2 = -3$、$b = 2 + \frac{1}{2} \cdot 2 = 3$ — 吻合。$\tau = 4 - 2 = 2$、$D = 1 + 0 = 1$、$h = \max(0, 1 - 2 - 0) = 0$：一個 2 幀的 `tail` 與一個開頭要丟 1 幀的 `drop`，沒有 `hold`（`analysis.py:233-240`）。`streamize(mt, x).state_specs` 印出 `s1__1_tail`（2 幀）與 `s2__1_drop`（一開始 1、之後 0）。
 </details>
 
 **E2.** 一個 U-Net：encoder `Conv1d(s=2) → Conv1d(s=2)`，接兩個 `ConvTranspose1d(s=2)` decoder（`model_zoo/upsample.py:80-99` `unet_convt`）。$S$ 鏈是什麼？最小 hop 是多少？為什麼加上 skip connection 不會改變它？
@@ -434,7 +434,7 @@ $S = 1, 1, 2, 4, 2, 1, 1$（encoder 加倍兩次，decoder 減半兩次）；分
 
 <details><summary>參考解答</summary>
 
-每個「每次呼叫的幀數」都是相關 tensor 的 $\mathrm{hop}/S$（`analysis.py:404-405`）：`_1` 的 `in/call` 是它輸入的 $\mathrm{hop}/S = 4/2 = 2$ 幀，`out/call` 是 $4/(2/3) = 6$。所有 node 共用同一個 hop、各自除以自己的 $S$；以網路輸入為單位才能用一個數描述整張圖，而 `min_hop` 正是讓這些商全部是整數的最小值。
+每個「每次呼叫的幀數」都是相關 tensor 的 $\mathrm{hop}/S$（`analysis.py:408-409`）：`_1` 的 `in/call` 是它輸入的 $\mathrm{hop}/S = 4/2 = 2$ 幀，`out/call` 是 $4/(2/3) = 6$。所有 node 共用同一個 hop、各自除以自己的 $S$；以網路輸入為單位才能用一個數描述整張圖，而 `min_hop` 正是讓這些商全部是整數的最小值。
 </details>
 
 **E4.** 算 `Conv1d(s=3) → Upsample(f=2) → Conv1d(s=5)` 的 `min_hop`。再解釋為什麼 `min_hop` 永遠不會小於 graph 中最大的 *整數* $S$。

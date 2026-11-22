@@ -121,10 +121,10 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 | `SYNC` vs `POINTWISE` | `streamization/registry/handlers/helpers.py:50-78` `elementwise_spec` (the decision at `:166-167`) | `SYNC` iff > 1 distinct time-bearing input |
 | time axes right-aligned | `registry/handlers/helpers.py:59-63` | every input's time dim must be the same distance from the right (exercise E4) |
 | inputs without a time axis | `registry/handlers/helpers.py:64-73` | must have size 1 at the time position (broadcastable) |
-| Eq.(11): equal `S` | `streamization/analysis.py:123-126` | `AlignmentError` |
-| union interval | `streamization/analysis.py:127-129` | `a = min`, `b = max` |
-| counts and surplus | `streamization/analysis.py:207-216` | `N = min`, one `sync` state per branch with surplus > 0 |
-| centres and the flag | `streamization/analysis.py:55-71` `sync_details` | `centre = (a + b)/2`, `misaligned`, `centre_spread` |
+| Eq.(11): equal `S` | `streamization/analysis.py:124-127` | `AlignmentError` |
+| union interval | `streamization/analysis.py:128-130` | `a = min`, `b = max` |
+| counts and surplus | `streamization/analysis.py:208-217` | `N = min`, one `sync` state per branch with surplus > 0 |
+| centres and the flag | `streamization/analysis.py:56-72` `sync_details` | `centre = (a + b)/2`, `misaligned`, `centre_spread` |
 | report line | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | copied as usual when no delay is needed | `streamization/builder.py:46` | `needs_sync == False` → an ordinary op (chapter 12) |
@@ -148,7 +148,7 @@ It counts a set of *names*, so `x + x` is one input and stays `POINTWISE`.
 **The receptive-field rule.** In chapter 3's `_pass_rf`, `ins` is the node's list of time-bearing inputs (each entry is `(NodeInfo, time dim)`), `src` the first one, and `S, a, b` start as its values:
 
 ```python
-# streamization/analysis.py:123-129
+# streamization/analysis.py:124-130
 if k is Kind.SYNC:
     for other, _ in ins[1:]:
         if other.S != S:
@@ -163,7 +163,7 @@ The first three lines are Eq.(11), the last three the union interval.
 **Counts and delay lines.** The analysis' second pass computes each node's `counts`: `N(T)` for `T = 0, 1, …, T_max`, as a numpy array (chapter 11). The merge rule is exactly §1.3:
 
 ```python
-# streamization/analysis.py:207-216
+# streamization/analysis.py:208-217
 elif k is Kind.SYNC:
     N = np.minimum.reduce([i.counts for i, _ in ins])
     info.counts = N
@@ -183,7 +183,7 @@ elif k is Kind.SYNC:
 **Centres and the flag (Eq. 12).** The report's "branch alignment" section comes from `sync_details`, for every branch of every merge point:
 
 ```python
-# streamization/analysis.py:63-70
+# streamization/analysis.py:64-71
 for src, surplus in info.sync_surplus.items():
     i = self.infos[src]
     centre = None if i.a == NEG_INF else (i.a + i.b) / 2

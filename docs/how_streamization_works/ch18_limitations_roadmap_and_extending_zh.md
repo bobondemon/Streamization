@@ -52,8 +52,8 @@
 
 1. **「Exact」是 `allclose`，不是 bit-exact。** Streaming graph 呼叫 *同樣的* kernel（`StreamConv`、`StreamPool`，第 12 章），但每個 chunk 的 tensor 長度不同，PyTorch 可能依長度挑不同演算法（blocking / 向量化），結果可在 1e-7 等級出現差異。§3.3 顯示 `5.96e-08`。
 2. **Warm-up 期間 shape 會變。** FIFO 從 `pl` 幀開始（第 6 章）；在 `N(T)` 變成仿射之前，每次呼叫的輸出長度都在變。Warm-up 之後 *且* hop 是 `min_hop` 的倍數時，每個 tensor 長度固定 —— roadmap 的靜態 graph 就是利用這點。
-3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:388`）。
-4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:132-149`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
+3. **只有一個帶時間軸的輸入。** `run_shape_props` 只沿時間延長 `args[0]`（`axis.py:139`），`analyze` 把唯一帶 `extra["placeholder"]` 的 placeholder 當 `input_name`（`analysis.py:393`）。
+4. **分數 rate 路徑上的區間是 superset。** `_pass_rf` 以區間 `[a, b]` 傳播（`analysis.py:133-150`）。沿整數 stride 區間裡每一幀都真的被用到（第 17 章的 autograd 測試），但經過 `ConvTranspose` 或 `Upsample` 後，不同輸出相位用的是區間的不同子集，報表給的是聯集。
 
 ### 1.3 Roadmap：每一項在本 repo 需要什麼（`README.md:367-379`；PT2E 相關項目在 `docs/pt2e_zh.md` 的「Roadmap」）
 
@@ -63,7 +63,7 @@
 * **純因果 / block-wise attention（帶 KV cache）。** *有界視窗* attention 已經完成，而且不需要新的 `Kind`：`WindowAttention`（`ops/attention.py`）就是 `F.pad` 加 `Tensor.unfold`（一個 `past + future + 1` 幀的 WINDOW），softmax 作用在視窗維，所以第 `i` 幀看第 `i − past .. i + future` 幀，state 是最近 `past + future` 幀的 key / value，lookahead 是 `future`。補出來的格子用一個跟 key 一樣開視窗的 `valid` channel 遮掉，因為零 key 會搶走 softmax 的權重。仍然拒絕的：`past = None`（純因果：精確，但 cache 隨序列變長，沒有有界的 state 可給）、沒有 mask、或 mask 不是有界帶狀的沿時間融合 `scaled_dot_product_attention`（見下文）、block-wise mask（不是平移不變，只在 chunk 為 block 的倍數時成立，也就是 `length_step`）、絕對 / 旋轉位置編碼（需要「幀計數器」state）。只有無界 cache 才需要新的 `Kind`（例如 `ATTN`）。
 
   帶狀 mask 的融合 op 會在分析之前改寫成這個視窗（`streamization/sdpa_rewrite.py`，由 `streamize()` 在 `normalize_exported` 之後執行）。手刻的滑動視窗（`arange`、比較運算）、最大長度 buffer 的切片（`self.band[:T, :T]`，經 `torch.export`）、或 ALiBi 這類相對位置 bias（float mask，每個 head 不同），都只是長度的函數。若 mask 的子圖從不讀取輸入的*值*，就單獨在幾個長度下求值，它必須是同一條 Toeplitz 帶 `bias[j − i]`：每個長度都一樣，而且 offset 0 沒有被遮掉。這樣它就精確等於 `window_attention(q, k, v, past, future, bias=..., scale=...)`。帶的位置是在至少四倍於其範圍的長度下找出來的，所以純因果（`tril`）會被認出是無界的，而不是一個很寬的視窗。是 `(T, T)` 但不是這種帶的 mask，會在 SDPA node 上連同原因一起被拒絕（「not a band」、「not a bounded band」、「does not let a frame attend to itself」）；被自身計算以外的 op 原地寫入的 mask 也一樣，因為單獨求值看不到那次寫入。帶狀 mask 的 `nn.MultiheadAttention` 經 `torch.export` 可以串流（fx 會把這個 module 當成 leaf，因而拒絕）：改寫之後，它的 out-projection 仍以 *time-major* 把時間摺進 batch，`(T, B, E) -> (T·B, E)`，再用 `view` 摺回來。第 `t·B + b` 個 row 是第 `b` 筆的第 `t` 幀，所以摺疊與反摺疊之間的 row 就跟 dual-path RNN 的 batch-major 摺疊一樣是逐幀的，而 `c` 幀的 chunk 就是 `c·B` 個 row。`_fold_spec`（`registry/handlers/shape.py`）接受 batch 維在時間的任一側，並把順序記在 `extra["fold_major"]`；`_propagate_fold`（`axis.py`）把它沿著整個區域傳下去、拒絕混用兩種順序的 op，而反摺疊必須還原摺疊時的順序（zoo 條目 `mha_time_major_banded`、`bad_fold_order_swapped`、`bad_mixed_fold_orders`）。
-* **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:87-98`）已經會收集一個節點的多個輸入，但 placeholder 的處理假設只有一個（`registry/core.py:133-137`、`analysis.py:388`、`wrappers.py:110-112`），`StreamRunner.feed` 也只吃一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
+* **多個帶時間軸的輸入。** `_time_inputs`（`analysis.py:88-99`）已經會收集一個節點的多個輸入，但 placeholder 的處理假設只有一個（`registry/core.py:133-137`、`analysis.py:393`、`wrappers.py:110-112`），`StreamRunner.feed` 也只吃一個 chunk。每個額外輸入需要自己的 `S = 1` anchor，加上第一次合流處的 SYNC。
 * **分數 rate 路徑上的精確 receptive-field 集合。** 把區間 `[a, b]` 換成逐輸出相位的集合（stride-`s` 的 CONVT 有 `s` 個區間）；`Report.receptive_field` 同時報聯集與各相位。
 * **window 範圍的量化統計量，以及 int8 state**（PT2E 之下尚未完成的項目；`docs/pt2e.md`）。在 `W` 幀的有限 window 上取的動態 scale 或 observer 統計量，就是 window 上的 reduction — sliding 為 `WINDOW(k=W, s=1)`、block-wise 為 `WINDOW(k=W, s=W)` — 所以它的 `[a, b]`、lookahead 與 FIFO 直接由第 3 / 6 章得出；目前整個 tensor 的形式由 `_dynamic_per_tensor`（`registry/handlers/quant.py:96-101`）拒絕，moving-average observer 由 `_observer`（`registry/handlers/quant.py:238-250`）拒絕。running 統計量則是因果的遞迴 state（`a = −inf`，和 RNN 一樣）。另外，量化 graph 的 FIFO 存的是 dequantize 後的 float 幀；把 state 移到 `dequantize` 之前就能存 int8，keeping buffer 降為四分之一。
 
@@ -90,7 +90,7 @@
 | elementwise | `registry/handlers/helpers.py:58`、`registry/handlers/helpers.py:63`、`registry/handlers/helpers.py:73` `elementwise_spec`；`registry/handlers/helpers.py:40` `single_time_input`；`registry/handlers/context.py:47` `in_time` | AT：時間軸遺失 / 未對齊；常數輸入沿時間變動；直接消費 tuple |
 | in-place 寫入 | `streamization/inplace.py` `out_of_place`（分析之前） | 透過另一個 tensor 讀到的寫入、寫進會被讀的模組狀態；會被 fx 升型的 `+=`；在另一個長度或 batch 下不同、或無法確認的別名 |
 | 未知 op | `registry/core.py:141-158` `extract` | 未知 module / function / method →「use `register_pointwise()`」 |
-| rate / builder | `analysis.py:123-126`；`builder.py:184`、`builder.py:189`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
+| rate / builder | `analysis.py:124-127`；`builder.py:184`、`builder.py:189`、`:397`、`registry/handlers/resample.py:55` | AL：SYNC 輸入的 `S` 不同；某 `Kind` 沒有 recipe；functional `conv2d(padding='same')`；未知 `recipe_args["type"]` |
 
 拒絕語料庫 `model_zoo/unsupported.py`（27 個，由 `test_zoo_model_errors` 驗證，`tests/test_model_zoo.py:23-27`）；「錯誤」欄與節點名稱由 §3.1 最後那段程式碼印出：
 
@@ -409,11 +409,11 @@ max abs err over hops (1, 3, 8, 32) = 5.960464477539063e-08
 
 Handler 只能表達既有的 kind。一種新的時間行為（例如帶 KV cache 的 `ATTN`，或 `LINEAR_UPSAMPLE`）依 pipeline 順序要碰：
 
-1. `temporal.py:14-24` —— 新增 `Kind` 成員；在 `TemporalSpec`（`:27-46`）加上需要的新欄位。
+1. `temporal.py:16-26` —— 新增 `Kind` 成員；在 `TemporalSpec`（`:29-48`）加上需要的新欄位。
 2. `registry/handlers/` —— 回傳該 spec 的 handler，放在所屬 op 家族的模組裡，從該模組的 `install(reg)` 註冊，或用 `register_handler` / `handler_for`。若這個 kind 的 emit 有逐 op 的變化，recipe 放 `registry/recipes/`（見下面第 6 步）。
 3. `axis.py:211-223` `_expected_out_len` —— `L → L'` 規則，讓 `_check` 能驗證你的 handler。
-4. `analysis.py:108-153` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
-5. `analysis.py:189-271` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算 steady / max 大小的 `frames` 陣列）。
+4. `analysis.py:109-154` `_pass_rf` —— `S, a, b` 的更新（遞迴類的 kind 用 `a = −inf`）。
+5. `analysis.py:190-272` `_pass_counts` —— `N(T)` 與每個攜帶的 state 的 `StateSpec`（role 名稱、初始幀數、用來算 steady / max 大小的 `frames` 陣列）。
 6. `builder.py:147-184` `_emit` 分派 + 一個同時處理 forward *與* flush（`self.final`）的 `emit_*` 方法，對你宣告的每個 state 寫 `self.state_out[...]`。
 7. `report.py:157-162` `rows` —— 決定新 kind 的 `k / s / pl / pr` 是什麼（目前非 window 的 kind 都是 `None`）。
 8. 一個 zoo 模型（`model_zoo/`，第 15 章）搭配寬的 hop 集合；若 `N(T)` 有閉式解就加閉式 vs 模擬的測試；若該 kind 有區間 receptive field，加一個像 `tests/test_receptive_field_reference.py:54` 的 autograd 檢查。

@@ -65,7 +65,7 @@ y_tail = runner.flush()         # end of stream: emits the remaining frames
 
 ### 1.4 The six-stage pipeline
 
-Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:54-85`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
+Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:60-94`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
 
 ```
 nn.Module
@@ -112,17 +112,18 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | concept | code | note |
 |---|---|---|
 | entry point | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
-| stage calls | `__init__.py:70-72` | `classify_graph` → `analyze` → `build_graphs` |
-| result assembly | `__init__.py:77-84` | `StreamizeResult(...)`, then `Report.from_analysis` |
-| result type | `streamization/temporal.py:162-191` `StreamizeResult` | `init_state()`, `runner()` |
+| stage calls | `__init__.py:77-79` | `classify_graph` → `analyze` → `build_graphs` |
+| result assembly | `__init__.py:84-93` | `StreamizeResult(...)`, then `Report.from_analysis` |
+| result type | `streamization/temporal.py:164-207` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
 | equivalence check | `streamization/runner.py:148-177` `verify_equivalence` | used by every test |
 
 The heart of `streamize()`:
 
 ```python
-# streamization/__init__.py:56-72
-given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
+# streamization/__init__.py:62-79
+baked: list = []                  # (node, tensor) whose values, rather than the tensor, end up in the result
+given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, baked)
 stripped = normalize_exported(given, prune=False)
 # the probes run the model, which may write into its input
 example_input = tree_map(lambda v: v.detach().clone() if isinstance(v, torch.Tensor) else v, example_input)
@@ -131,14 +132,14 @@ if stripped is not given:         # export's dead nodes; only now, as an unused 
     gm.graph.eliminate_dead_code()
     gm.recompile()
 with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
-    gm = banded_sdpa_as_window(gm, example_input, time_dim)
+    gm = banded_sdpa_as_window(gm, example_input, time_dim, baked)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
-    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None, baked=baked)
 with _buffers_preserved(gm):      # the shape probes run the graph: keep observers / running stats as they were
     infos = classify_graph(gm, example_input, time_dim, batch_dim, length_step)          # stage 1
-    an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)             # stage 2
-    fwd, fls = build_graphs(gm, an)                                                      # stage 3
+an = analyze(gm, infos, hop=hop, time_dim=time_dim, int_state=int_state)     # neither runs the model  # stage 2
+fwd, fls = build_graphs(gm, an)                                                      # stage 3
 ```
 
 and the runner is deliberately trivial, because the generated graphs are *functional*:
@@ -228,7 +229,7 @@ Two convs with `padding=1` have lookahead 1 each, total 2: the first 3-frame cal
 
 <details><summary>Answer</summary>
 
-`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:400-405`.)
+`in/call = hop / S_of_input`. `relu`'s input is `c1`, whose cumulative stride is `S = 2`, so per 4-frame call it receives `4 / 2 = 2` frames. `x` is the placeholder with `S = 1`, so it receives all 4. (`analysis.py:404-409`.)
 </details>
 
 **E2.** Using the small two-conv model above, feed the chunks `[0:1], [1:1], [1:6], [6:12]` (an empty chunk in the middle!) and then `flush()`. Predict the number of frames emitted per call, then check.
@@ -242,7 +243,7 @@ Lookahead is 2 frames, so after 1 frame: 0 emitted; after the empty chunk: still
 
 <details><summary>Answer</summary>
 
-`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the `lcm` of the numerators of all cumulative strides (`analysis.py:397-401`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5 explains this rule, including the fractional case.
+`min hop` becomes 6: the cumulative strides are now 1, 2, 2, 2, 2, **6** (`2 × 3`), and the minimal hop is the `lcm` of the numerators of all cumulative strides (`analysis.py:367-372`), i.e. `lcm(1, 2, 6) = 6`. Chapter 5 explains this rule, including the fractional case.
 </details>
 
 **E4.** Run the whole test-suite and the receptive-field example:

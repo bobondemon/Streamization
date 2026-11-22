@@ -154,14 +154,14 @@ $$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S
 
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
-| `S, a, b` 欄位 | `streamization/temporal.py:129-131` `NodeInfo.S/a/b` | `Fraction`（第 5 章會出現分數 `S`）；RNN 的 `a = −inf` |
-| `rf`、`lookahead` | `streamization/temporal.py:149-159` | `b − a + 1`（`a = −inf` 時為 `inf`）；`max(b, 0)` |
+| `S, a, b` 欄位 | `streamization/temporal.py:131-133` `NodeInfo.S/a/b` | `Fraction`（第 5 章會出現分數 `S`）；RNN 的 `a = −inf` |
+| `rf`、`lookahead` | `streamization/temporal.py:151-161` | `b − a + 1`（`a = −inf` 時為 `inf`）；`max(b, 0)` |
 | `k_eff`（dilation） | `streamization/registry/handlers/window.py:15-20` `window_spec` | `k_eff = d·(k − 1) + 1` |
 | 從 conv 讀出 `k, s, d, pl` | `streamization/registry/handlers/window.py:33-45`（`_conv_module` 內） | 取時間軸那一項；`"same"` 的拆法 |
-| 輸入 node | `streamization/analysis.py:113-115` | `S = 1, a = b = 0` |
-| pointwise / layout | `streamization/analysis.py:130-131` | 沿用 `(S, a, b)` |
-| **window 規則** | `streamization/analysis.py:132-135` | §1.6 的正向規則 |
-| 輸出摘要 | `streamization/analysis.py:43-53` | 輸出 node 的 `S_out`、`receptive_field`、`lookahead` |
+| 輸入 node | `streamization/analysis.py:114-116` | `S = 1, a = b = 0` |
+| pointwise / layout | `streamization/analysis.py:131-132` | 沿用 `(S, a, b)` |
+| **window 規則** | `streamization/analysis.py:133-136` | §1.6 的正向規則 |
+| 輸出摘要 | `streamization/analysis.py:44-54` | 輸出 node 的 `S_out`、`receptive_field`、`lookahead` |
 | 報表中的 Distill 名稱 | `streamization/report.py:119-134` `receptive_field / effective_stride / effective_padding` | `rf`、`S`、`−a` |
 | 實證檢查 | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd 給出真正的依賴集合 |
 | tight 與 superset | `tests/test_analysis.py:163-181` | 整數 stride 路徑上是 tight 的 |
@@ -203,7 +203,7 @@ def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> Temporal
 **正向規則的程式碼。** `_pass_rf` 依拓撲順序對每個 node 呼叫一次。和本章有關的只有三個分支：
 
 ```python
-# streamization/analysis.py:113-115, 130-135
+# streamization/analysis.py:114-116, 131-136
 if spec.extra.get("placeholder"):
     info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
     return
@@ -225,7 +225,7 @@ elif k is Kind.WINDOW:
 `rf` 與 `lookahead` 是 `NodeInfo` 上由 `a, b` 算出的屬性：
 
 ```python
-# streamization/temporal.py:149-159
+# streamization/temporal.py:151-161
 @property
 def rf(self) -> Optional[float]:
     if self.a is None or self.b is None:
@@ -433,7 +433,7 @@ print(outs)
 
 <details><summary>參考解答</summary>
 
-`deps[3] = {0, 1, ..., 18}`：所有直到 $4 \cdot 3 + 6 = 18$ 的輸入幀。下界是 0，因為 GRU 讓 $a = -\infty$（`analysis.py:150-151`，§1.6）：receptive field 延伸到序列開頭，報表印 `rf = inf`。上界 18 就是 $j \cdot S + b$、$b = 6$ — RNN 不改變 $b$。
+`deps[3] = {0, 1, ..., 18}`：所有直到 $4 \cdot 3 + 6 = 18$ 的輸入幀。下界是 0，因為 GRU 讓 $a = -\infty$（`analysis.py:151-152`，§1.6）：receptive field 延伸到序列開頭，報表印 `rf = inf`。上界 18 就是 $j \cdot S + b$、$b = 6$ — RNN 不改變 $b$。
 </details>
 
 ## 下一章

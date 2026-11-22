@@ -380,6 +380,7 @@ fork 模式下被殺的判定不能當作證據，要用 harness 重驗。對這
 （「has no time axis but varies along it」、Linear / LayerNorm 作用在時間軸）。**PR #20 查證**：`emit_sync` / `decoder_of` 的 int8 路徑已補（含 `forward_gm` 寫回 state 的 dtype）；關鍵字 / 省略參數的呼叫形式大多走不到，因為 `torch.fx.symbolic_trace` 會把 `F.interpolate` 之類包裝函式的參數全部補成明確值，預設值與參數名從不被讀，實務上等價；per-channel observer 沿時間軸的拒絕也走不到（observer 狀態形狀由 T 決定，長度探測先失敗）。
 **仍未處理**：錯誤路徑的參數個數（少傳 `n.name`）、`max_(0, ...)` → `max_(1, ...)` 那組、`Builder.max_ / min_ / add` 的純 int 分支（可能是 dead code）。
 **[變更] 已修（2026-11-22）**：以具名變數呼叫 in-place 方法再重複使用該變數，串流輸出會默默出錯（`emit_copy` 把 `x.add_()` 改成 out-of-place）。`streamization/inplace.py` 現在以一次 probe 偵測寫入與別名：能改接的精確串流，其他指名 node 拒絕。
+**[變更] 已修（2026-11-22）**：`_buffers_preserved` 以副本換掉 buffer 物件，`streamize` 之後更新 buffer 時串流會默默沿用舊值。現在就地還原；只算一次的值（sub-pixel 權重、帶狀 mask、trace 時凍結的常數）改動時丟 `StaleResultError`。
 **這些數字仍是近似值**：分類與「被殺」的區分用的是 harness 的單次結果，沒有逐個人工複查；mutmut 本身的「被殺」判定不可信。
 **限制**：視窗展開（`unfold`）會讓每個 chunk 暫時多出 `window` 倍的 key / value 記憶體；`WindowAttention` 目前只有 batch-first 的 `(B, T, E)` 版本。
 
