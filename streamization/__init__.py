@@ -26,6 +26,9 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     `ExportedProgram` / `ep.module()` graph -- including one quantized by PT2E
     (`prepare_pt2e` / `convert_pt2e`); see `export_for_streaming`.
 
+    In-place writes stream exactly or are refused (`streamization.inplace`). Pass the nn.Module when it has `+=`
+    on tensors: a graph traced by `fx.symbolic_trace` no longer says that those were writes.
+
     `length_step`: the time-axis analysis runs the model at a second sequence length (default 2L, then a search);
     models that only accept lengths L0 + k*P (valid convs + skip connections) should pass their period P.
 
@@ -43,13 +46,21 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     from .axis import classify_graph
     from .builder import build_graphs
     from .export import exported_module, normalize_exported
+    from .inplace import out_of_place
     from .report import Report
     from .sdpa_rewrite import banded_sdpa_as_window
+    from .tracing import symbolic_trace
 
     if isinstance(model, torch.export.ExportedProgram):
         model = exported_module(model)
-    gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-    gm = normalize_exported(gm)
+    given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
+    stripped = normalize_exported(given, prune=False)
+    # the probes run the model, which may write into its input
+    example_input = tree_map(lambda v: v.detach().clone() if isinstance(v, torch.Tensor) else v, example_input)
+    gm = out_of_place(stripped, example_input, time_dim, batch_dim, length_step)
+    if stripped is not given:         # export's dead nodes; only now, as an unused in-place write looks dead before
+        gm.graph.eliminate_dead_code()
+        gm.recompile()
     with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
         gm = banded_sdpa_as_window(gm, example_input, time_dim)
     if subpixel_convtranspose is not False:

@@ -17,6 +17,7 @@ from torch.fx.node import map_arg
 from .analysis import Analysis, _convt_consts
 from .registry.recipes.emit import EmitCtx, lookup_recipe
 from .errors import UnsupportedOpError
+from .inplace import WRITES
 from .temporal import Kind, NodeInfo, TemporalSpec
 
 # --------------------------------------------------------------------------------------
@@ -153,6 +154,9 @@ class _Builder:
                 self.env[n] = g.node_copy(n, self.lookup)
                 return
             kind = spec.kind
+            if n.meta.get(WRITES) and kind not in (Kind.CONST, Kind.POINTWISE, Kind.LAYOUT, Kind.SYNC):
+                # the private clone covers a copy, not a buffer assembled from a FIFO
+                raise UnsupportedOpError(n.name, f"writes in place, which a {kind.value} op cannot: it would edit its state")
             if n.op == "call_function" and n.target is operator.getitem and isinstance(self.env.get(n.args[0]), (tuple, list)):
                 self.env[n] = self.env[n.args[0]][n.args[1]]
                 return
@@ -201,11 +205,6 @@ class _Builder:
     def emit_copy(self, n: Node, info: NodeInfo):
         spec = info.spec
         self._register_module_node(n)
-        if n.op == "call_method" and isinstance(n.target, str) and n.target.endswith("_") and not n.target.startswith("__"):
-            new = self.g.create_node("call_method", n.target[:-1], map_arg(n.args, self.lookup), map_arg(n.kwargs, self.lookup), n.name)
-            new.meta = dict(n.meta)
-            self.env[n] = new
-            return
         if spec.extra.get("rewrite_time_size") and spec.out_time_dim is not None:
             x = n.args[0]
             t_in = spec.time_dim
