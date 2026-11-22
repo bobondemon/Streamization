@@ -8,6 +8,8 @@ from typing import Any, Callable, Optional, Sequence
 
 import torch
 
+from .errors import StaleResultError
+
 NEG_INF = float("-inf")
 
 
@@ -169,13 +171,27 @@ class StreamizeResult:
     analysis: Any
     example_batch: Optional[int] = None
     time_dim: int = -1
+    baked: list = field(default_factory=list)    # (node, live tensor, its values when streamize computed with it)
+
+    def check_baked(self) -> None:
+        """Raise when a tensor whose *values* went into the graphs has changed since `streamize`.
+
+        Every other parameter and buffer is shared with the model, so the stream follows it. These cannot be: a
+        sub-pixel weight is the transposed conv's rearranged, a band's bias and width are read off the mask.
+        """
+        for node, live, then in self.baked:
+            if not same_values(live, then.to(live.device, live.dtype)):
+                raise StaleResultError(node, "a tensor that streamize() computed with has changed since, and the "
+                                             "stream would keep using the old values; call streamize() again "
+                                             "(load the weights before streamizing)")
 
     def init_state(self, batch_size: Optional[int] = None, device=None, dtype=None) -> list:
+        self.check_baked()
         bs = batch_size if batch_size is not None else self.example_batch
         out = []
         for spec in self.state_specs:
             if spec.init_tensor is not None:
-                t = spec.init_tensor.clone()
+                t = spec.init_tensor.detach().clone()      # the model's own h0, read when the stream starts
             else:
                 shape = spec.concrete_shape(spec.init_frames, bs)
                 t = torch.full(shape, spec.init_value, dtype=spec.dtype)
@@ -198,3 +214,16 @@ class StreamizeResult:
         """
         from .steady import build_steady
         return build_steady(self, hop, batch_size, static_warmup)
+
+
+def same_values(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Equal shape, dtype and values, a NaN being equal to a NaN."""
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    if a.is_meta:
+        return True
+    if a.layout is not torch.strided:
+        a, b = a.to_dense(), b.to_dense()
+    if torch.equal(a, b):
+        return True
+    return (a.is_floating_point() or a.is_complex()) and torch.allclose(a, b, rtol=0, atol=0, equal_nan=True)

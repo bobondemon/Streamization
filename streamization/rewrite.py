@@ -296,6 +296,15 @@ def _sinkable_chain(n: Node, env: dict) -> list:
     return chain
 
 
+def _sources(gm: fx.GraphModule, n: Node, a: dict) -> list:
+    """The model's tensors that the sub-pixel form of `n` copied values from."""
+    if n.op == "call_module":                     # its tensors, not `m.weight`: a parametrization computes that
+        m = gm.get_submodule(n.target)
+        return [*m.parameters(), *m.buffers()]
+    quant = [q[k] for q in (a["wq"], a["bq"]) if q is not None for k in ("scales", "zps") if k in q]
+    return [t for t in (a["weight"], a["bias"], *quant) if isinstance(t, torch.Tensor)]
+
+
 def _emit(gm: fx.GraphModule, new: dict, g: fx.Graph, n: Node, a: dict, env: dict) -> tuple:
     """Emit the sub-pixel form of transposed conv `n`. Returns (value, the original nodes it replaces)."""
     nd = a["nd"]
@@ -375,7 +384,7 @@ def _may_write(gm: fx.GraphModule, n: Node) -> bool:
     return name.endswith("_") or not (getattr(n.target, "__module__", None) or "torch").startswith("torch")
 
 
-def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModule:
+def subpixel_convtranspose(model, only_quantized: bool = False, baked: Optional[list] = None) -> fx.GraphModule:
     """A copy of `model` with every transposed conv in its sub-pixel form (see the module docstring).
 
     `model` is an nn.Module (symbolically traced) or an fx.GraphModule, including a
@@ -391,6 +400,9 @@ def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModul
 
     `only_quantized=True` rewrites only the transposed convs of the second kind and leaves
     every other one, without a warning -- what `streamize` does by default.
+
+    The new weights are rearranged copies. `baked` (a list) receives the (node, tensor) pairs they were made from,
+    by which `StreamizeResult.check_baked` notices that the model's weights changed afterwards.
     """
     gm = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
     g = fx.Graph()
@@ -409,6 +421,8 @@ def subpixel_convtranspose(model, only_quantized: bool = False) -> fx.GraphModul
         for r in replaced[:-1]:
             env[r] = None                        # only read by the next op of the chain, which is replaced too
         env[replaced[-1]] = y
+        if baked is not None:
+            baked += [(n.name, t) for t in _sources(gm, n, a)]
         count += 1
     if count == 0:
         return gm

@@ -31,3 +31,12 @@ class AlignmentError(StreamizationError):
         self.node = node
         self.reason = reason
         super().__init__(f"node '{node}': {reason}")
+
+
+class StaleResultError(StreamizationError):
+    """A tensor that streamize() computed with has changed since: the result would stream the old values."""
+
+    def __init__(self, node: str, reason: str):
+        self.node = node
+        self.reason = reason
+        super().__init__(f"node '{node}': {reason}")
