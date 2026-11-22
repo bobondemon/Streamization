@@ -125,7 +125,7 @@ add_2 = narrow_4 + narrow_5                               # 原本的 add
 | 聯集區間 | `streamization/analysis.py:128-130` | `a = min`、`b = max` |
 | 幀數與 surplus | `streamization/analysis.py:208-217` | `N = min`，每條 surplus > 0 的分支一個 `sync` state |
 | 中心與標記 | `streamization/analysis.py:56-72` `sync_details` | `centre = (a + b)/2`、`misaligned`、`centre_spread` |
-| 報表行 | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
+| 報表行 | `streamization/report.py:202-210` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | 不需要 delay 時照常複製 | `streamization/builder.py:46` | `needs_sync == False` → 一般的 op（第 12 章） |
 | delay line 的串流程式碼 | `streamization/builder.py:253-277` `emit_sync` | §1.4 的虛擬碼；第 12 章 §1.8 |

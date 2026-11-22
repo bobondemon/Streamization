@@ -65,7 +65,7 @@ y_tail = runner.flush()         # 串流結尾：吐出剩下的幀
 
 ### 1.4 六階段 pipeline
 
-tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:60-94`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
+tracing 與 (1)–(4) 都在 `streamize()` 裡（`streamization/__init__.py:61-96`），跑完回傳 `StreamizeResult`；(5) 是拿到結果之後才用 `result.runner()` 建立的。圖中每個箭頭旁寫的是那一階段做什麼，箭頭之間是它產生的東西：
 
 ```
 nn.Module
@@ -112,8 +112,8 @@ StreamizeResult（streamize() 回傳）
 | 觀念 | 程式碼 | 備註 |
 |---|---|---|
 | 進入點 | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | 收到 `nn.Module` 會先 trace |
-| 呼叫各階段 | `__init__.py:77-79` | `classify_graph` → `analyze` → `build_graphs` |
-| 組裝結果 | `__init__.py:84-93` | `StreamizeResult(...)`，再 `Report.from_analysis` |
+| 呼叫各階段 | `__init__.py:79-81` | `classify_graph` → `analyze` → `build_graphs` |
+| 組裝結果 | `__init__.py:86-95` | `StreamizeResult(...)`，再 `Report.from_analysis` |
 | 結果型別 | `streamization/temporal.py:164-207` `StreamizeResult` | `init_state()`、`runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`、`flush`、`run`、`reset` |
 | 等價性檢查 | `streamization/runner.py:148-177` `verify_equivalence` | 所有測試都用它 |
@@ -121,7 +121,7 @@ StreamizeResult（streamize() 回傳）
 `streamize()` 的核心：
 
 ```python
-# streamization/__init__.py:62-79
+# streamization/__init__.py:63-81
 baked: list = []                  # (node, tensor) whose values, rather than the tensor, end up in the result
 given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, baked)
 stripped = normalize_exported(given, prune=False)
@@ -131,8 +131,9 @@ gm = out_of_place(stripped, example_input, time_dim, batch_dim, length_step)
 if stripped is not given:         # export's dead nodes; only now, as an unused in-place write looks dead before
     gm.graph.eliminate_dead_code()
     gm.recompile()
-with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+with _buffers_preserved(gm):      # the mask sub-graphs and the position probes run at probe lengths
     gm = banded_sdpa_as_window(gm, example_input, time_dim, baked)
+    gm = positions_as_frame_index(gm, example_input, time_dim, batch_dim, length_step)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
     gm = subpixel(gm, only_quantized=subpixel_convtranspose is None, baked=baked)

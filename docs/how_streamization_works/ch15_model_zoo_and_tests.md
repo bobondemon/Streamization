@@ -23,7 +23,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 
 | field | meaning | who uses it |
 |---|---|---|
-| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 27 models of `unsupported.py` |
+| `expect_error` | the exception `streamize()` must raise (`UnsupportedOpError`, `AxisTrackingError`) | `test_zoo_model_errors` — the 26 models of `unsupported.py` |
 | `hops` | override the default hop set (slow or large models) | the 8 image backbones (`[32, 64]`), Demucs (`[256, 512, 257, 853]`) |
 | `length_step` | passed to `streamize()` for models valid only at `L0 + k·P` | Demucs (`256`), ch16 |
 | `batch_dim` | `None` for unbatched inputs | `conv_unbatched`, `gru_unbatched` |
@@ -71,7 +71,7 @@ A zoo model is a `ZooEntry`: a name, a `build()` that returns an `eval()` module
 | registration | `model_zoo/__init__.py:35-43` `register` | seeds + `.eval()` in `seeded_build` |
 | lookup | `model_zoo/__init__.py:46` `by_name` | used by `test_report.py`, `examples/rf_backbones.py` |
 | stable names | `model_zoo/__init__.py:53` `Seq` | nodes `body_0`, `body_1`, ... |
-| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 147 |
+| sub-module import | `model_zoo/__init__.py:68` | importing the package registers all 156 |
 | the oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop set line 37, random chunking lines 39-46 |
 | zoo tests | `tests/test_model_zoo.py:11`, `:24` | 76 streamed + 23 expected errors |
 | closed form | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -244,7 +244,7 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 147
+len(ZOO) = 156
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
@@ -252,7 +252,7 @@ layout               9  ok=9 err=0
 rnn                 10  ok=10 err=0
 upsample            12  ok=12 err=0
 speech               8  ok=8 err=0
-unsupported         27  ok=0 err=27
+unsupported         26  ok=0 err=26
 pretrained_demucs    1  ok=1 err=0
 pretrained_gtcrn     1  ok=1 err=0
 rf_backbones         8  ok=8 err=0
@@ -260,6 +260,7 @@ dbmif                6  ok=3 err=3
 norms_and_factories  8  ok=6 err=2
 cumulative          18  ok=15 err=3
 attention           12  ok=10 err=2
+positions           10  ok=7 err=3
 ```
 
 | file | # | models — and the one thing each exercises |
@@ -271,7 +272,7 @@ attention           12  ok=10 err=2
 | `rnn.py` | 10 | `gru_batch_first`, `lstm_time_first_2layers`, `rnn_tanh_returns_hn` (final state as output), `lstm_returns_state_tuple`, `gru_unbatched`, `lstm_constant_h0` (`get_attr` h0), `crnn` (the ch01 example), `gru_after_valid_conv_warmup` (empty chunks into the GRU), `lstm_proj_residual` (`proj_size` + sync), `gru_then_conv_then_lstm` |
 | `upsample.py` | 12 | `convt_basic`, `convt_output_padding`, `convt_big_padding` (`hold` state), `convt_k_lt_s`, `convt_dilated_groups`, `convt_no_bias_functional`, `convt2d_time_w`, `convt2d_time_h`, `upsample_nearest_x2_x3` (`nearest` and `nearest-exact`), `upsample_functional_2d`, `unet_convt` (used by `test_report.py`), `autoencoder_pool_convt` |
 | `speech.py` | 8 | `spectrogram_crnn` (Conv2d front-end, time = dim 2), `tasnet_like_separator` (causal TCN + mask + convT decoder), `wavenet_gated`, `enhancement_encoder_decoder` (GRU bottleneck on a 2-d map), `vad_time_first`, `multi_rate_fusion` (rates 1, 1/4 fused back at 1), `dual_path_rnn` and `framewise_fold_flatten` (time folded into the batch dim for an intra-frame bidirectional RNN) |
-| `unsupported.py` | 27 | every rejected pattern, one per model — the subject of ch18 |
+| `unsupported.py` | 26 | every rejected pattern, one per model — the subject of ch18 |
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained` (`hops`, `length_step`, `ZooUnavailable`) — ch16 |
 | `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained` (GTCRN, ICASSP 2024; `time_dim=2` on an STFT, `ZooUnavailable` without network) |
 | `rf_backbones.py` | 8 | `alexnet_v2`, `vgg_16`, `mobilenet_v1`, `mobilenet_v1_075`, `resnet_v1_50/101/152/200` (`time_dim=2`, `hops=[32, 64]`) — ch17 |
@@ -279,16 +280,17 @@ attention           12  ok=10 err=2
 | `norms_and_factories.py` | 8 | `like_factories`, `groupnorm_framewise`, `instancenorm_framewise`, `functional_norms_framewise`, `groupnorm_time_major`, `weight_norm_convs`; `bad_instancenorm_over_time` and `bad_functional_group_norm_over_time` must be rejected |
 | `cumulative.py` | 18 | running / sliding statistics over time: `cumsum_time`, `cumulative_mean(_2d)`, `cumulative_layernorm(_no_affine)`, `linear_scan_ops`, `ema(_2d)`, `sliding_stats_*`, `unfold_time_window`, `unfold_other_dim`, `tuple_reductions` (`Kind.SCAN` / `WINDOW`); `bad_cumprod_over_time`, `bad_cumsum_over_folded_time`, `bad_nn_unfold` must be rejected |
 | `attention.py` | 12 | bounded-window attention: `window_attention_causal`, `window_attention_lookahead` (SYNC on the residual), `window_attention_stack` (lookaheads add), `window_attention_after_conv` (time axis through a transpose), `window_attention_function`; fused SDPA with no frame mixing: `sdpa_over_frequency` (time on a batch dim), `sdpa_query_memory` (time on the query axis only); fused SDPA with a banded mask, rewritten to `window_attention`: `sdpa_sliding_window` (a bool window after a conv), `sdpa_alibi_causal` (a per-head float bias and `scale`), `mha_time_major_banded` (`nn.MultiheadAttention`'s data path written out: the out-projection on the time-major fold `(T·B, E)`); `bad_causal_sdpa` (unbounded cache) and `bad_sdpa_block_mask` (not a band) must be rejected |
+| `positions.py` | 10 | absolute positions rewritten into an int64 frame counter (`Kind.SCAN`): `pos_sinusoidal_arange`, `pos_learned_table_after_conv` (a sliced table, positions of a lagging tensor), `pos_embedding_arange`, `pos_after_strided_conv` (the counter at half rate), `rope_reference`, `rope_window_attention` (keys cached rotated), `rope_banded_sdpa` (the rotary angles and the band share one `arange`); `bad_positional_arange_offset`, `bad_positional_table_offset`, `bad_relative_positions` must be rejected |
 
-110 models are streamed, 37 must fail. `test_model_zoo.py` therefore yields 147 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 2265 tests (one is skipped: an empirical-analysis case whose model detaches its output):
+117 models are streamed, 39 must fail. `test_model_zoo.py` therefore yields 156 tests; with the 161 of `test_convtranspose.py` (159 grid cases plus 2 other tests), the export / PT2E / steady / lowering suites that re-run the zoo, and the other files the suite has 2366 tests (one is skipped: an empirical-analysis case whose model detaches its output):
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
 ...
-2264 passed, 1 skipped in 507.66s (0:08:27)
+2365 passed, 1 skipped in 528.33s (0:08:48)
 ```
 
-The `addopts` of `pyproject.toml` already contain `-q`; adding another `-q` on the command line drops even this final summary line. The seconds depend on the machine. Tests per file (`pytest --collect-only -q`): analysis 15, analysis_empirical 195, analysis_gaps 7, attention_prototype 3, axis 10, call_forms 139, constant_branches 26, convtranspose 161, copy_gaps 11, core_gaps 29, differential 1, ema_and_windows 95, error_paths 2, export 165, extension_api 12, fuzz 24, getitem_gaps 24, inplace 115, kwarg_forms 29, live_tensors 63, lowering 17, metamorphic 2, model_zoo 147, mutation_gaps_5 29, norms_and_factories 16, observer_inplace_gaps 4, pretrained_demucs_dns48 3, pretrained_gtcrn 7, property_chunking 100, property_fuzz 1, property_inplace 1, pt2e 155, quant_handlers 11, quant_sync_gaps 6, receptive_field_reference 18, recipe_registry 6, registry 9, registry_tables 20, rejections_by_name 12, report 7, rnn 63, rnn_ops 13, scan 14, sdpa 15, sdpa_band 23, shape_gaps 37, smoke 2, state_specs 18, steady 227, subpixel 34, sync 5, time_major_fold 21, upsample 8, window 14, window_attention 74. The tests of `test_pretrained_demucs_dns48.py` need the `denoiser` package; without it the whole file is skipped, and `test_pretrained_gtcrn.py` skips without network / `einops`.
+The `addopts` of `pyproject.toml` already contain `-q`; adding another `-q` on the command line drops even this final summary line. The seconds depend on the machine. Tests per file (`pytest --collect-only -q`): analysis 15, analysis_empirical 209, analysis_gaps 7, attention_prototype 3, axis 10, call_forms 139, constant_branches 26, convtranspose 161, copy_gaps 11, core_gaps 29, differential 1, ema_and_windows 95, error_paths 2, export 174, extension_api 12, fuzz 24, getitem_gaps 24, inplace 115, kwarg_forms 29, live_tensors 63, lowering 17, metamorphic 2, model_zoo 156, mutation_gaps_5 29, norms_and_factories 16, observer_inplace_gaps 4, positions 41, pretrained_demucs_dns48 3, pretrained_gtcrn 7, property_chunking 107, property_fuzz 1, property_inplace 1, pt2e 162, quant_handlers 11, quant_sync_gaps 6, receptive_field_reference 18, recipe_registry 6, registry 9, registry_tables 20, rejections_by_name 12, report 7, rnn 63, rnn_ops 13, scan 14, sdpa 15, sdpa_band 23, shape_gaps 37, smoke 2, state_specs 18, steady 241, subpixel 34, sync 5, time_major_fold 21, upsample 8, window 14, window_attention 74. The tests of `test_pretrained_demucs_dns48.py` need the `denoiser` package; without it the whole file is skipped, and `test_pretrained_gtcrn.py` skips without network / `einops`.
 
 ### 3.2 The instructive tests, replayed by hand
 

@@ -74,11 +74,6 @@ def bad_flatten_time():
     return Seq(nn.Flatten(1), nn.Linear(40, 3))
 
 
-@register("bad_positional_arange", randn(1, 2, 20), expect_error=UnsupportedOpError, tags={"unsupported"})
-def bad_positional_arange():
-    return _fn(lambda x: x + torch.arange(x.size(-1)))()
-
-
 @register("bad_linear_over_time", randn(1, 2, 20), expect_error=AxisTrackingError, tags={"unsupported"})
 def bad_linear_over_time():
     return Seq(nn.Linear(20, 20))

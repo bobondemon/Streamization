@@ -162,7 +162,7 @@ $$S' = S \cdot s, \qquad a' = a - p \cdot S, \qquad b' = b + (k - 1 - p) \cdot S
 | pointwise / layout | `streamization/analysis.py:131-132` | 沿用 `(S, a, b)` |
 | **window 規則** | `streamization/analysis.py:133-136` | §1.6 的正向規則 |
 | 輸出摘要 | `streamization/analysis.py:44-54` | 輸出 node 的 `S_out`、`receptive_field`、`lookahead` |
-| 報表中的 Distill 名稱 | `streamization/report.py:119-134` `receptive_field / effective_stride / effective_padding` | `rf`、`S`、`−a` |
+| 報表中的 Distill 名稱 | `streamization/report.py:121-136` `receptive_field / effective_stride / effective_padding` | `rf`、`S`、`−a` |
 | 實證檢查 | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd 給出真正的依賴集合 |
 | tight 與 superset | `tests/test_analysis.py:163-181` | 整數 stride 路徑上是 tight 的 |
 | 外部參考 | `examples/rf_backbones.py`、`model_zoo/rf_backbones.py:42-51` `RF_REFERENCE` | 8 / 8 吻合，第 17 章 |
@@ -242,7 +242,7 @@ def lookahead(self) -> Optional[float]:
 報表則以 Distill 的名稱曝露輸出 node 的值（`S_out` 是輸出 node 的 `S`，`output_infos` 是帶時間軸的輸出 node 列表）：
 
 ```python
-# streamization/report.py:123-134
+# streamization/report.py:125-136
 @property
 def effective_stride(self):
     """Net-input frames per output frame (`S`); the 'effective stride' of the RF literature."""

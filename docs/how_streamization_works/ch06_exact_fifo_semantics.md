@@ -410,7 +410,7 @@ Still exact; the shapes just repeat every 4 calls (12 frames).
 With `k_eff = 1`: `(3 − 1)//2 + 1 = 2` frames (reading frames 0 and 2), which would then consume `2·2 = 4` frames — but the FIFO holds only 3, frame 3 has not arrived yet. Consuming a frame that has not arrived means that frame 3, when the next call delivers it, is treated as the start of a new block, and every later frame is off by one. With `k_fwd = 2`: `(3 − 2)//2 + 1 = 1` frame (reading frame 0), consuming 2, leaving frame 2 in the FIFO; when frame 3 arrives, `(2 − 2)//2 + 1 = 1` reads frame 2 and everything stays aligned. Only in `flush` (no new frames will come) is the real `k_eff` used, with the consumption clamped to the FIFO length (chapter 12 exercise E2; the `k < s` configuration at `tests/test_window.py:15`).
 </details>
 
-**E4.** Why is the working buffer measured *after* warm-up (`report.py:48-55`) rather than on the first call?
+**E4.** Why is the working buffer measured *after* warm-up (`report.py:50-57`) rather than on the first call?
 
 <details><summary>Answer</summary>
 

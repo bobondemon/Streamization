@@ -162,7 +162,7 @@ A frame-by-frame (pointwise) layer such as `relu` reads no neighbouring frames a
 | pointwise / layout | `streamization/analysis.py:131-132` | keep `(S, a, b)` |
 | **window rule** | `streamization/analysis.py:133-136` | the forward rule of §1.6 |
 | output summary | `streamization/analysis.py:44-54` | `S_out`, `receptive_field`, `lookahead` of the output node |
-| Distill names in the report | `streamization/report.py:119-134` `receptive_field / effective_stride / effective_padding` | `rf`, `S`, `−a` |
+| Distill names in the report | `streamization/report.py:121-136` `receptive_field / effective_stride / effective_padding` | `rf`, `S`, `−a` |
 | empirical check | `tests/test_analysis.py:119-129` `empirical_dependencies` | autograd gives the true dependency set |
 | tight vs superset | `tests/test_analysis.py:163-181` | tight along integer-stride paths |
 | external reference | `examples/rf_backbones.py`, `model_zoo/rf_backbones.py:42-51` `RF_REFERENCE` | 8 / 8 match, chapter 17 |
@@ -242,7 +242,7 @@ def lookahead(self) -> Optional[float]:
 The report exposes the output node's values under the Distill names (`S_out` is the output node's `S`, `output_infos` the list of time-bearing output nodes):
 
 ```python
-# streamization/report.py:123-134
+# streamization/report.py:125-136
 @property
 def effective_stride(self):
     """Net-input frames per output frame (`S`); the 'effective stride' of the RF literature."""

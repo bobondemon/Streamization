@@ -24,7 +24,7 @@ Setup, extras and dependency changes: README and `pyproject.toml`. Optional-depe
 
 Pipeline, in the order `streamize()` runs it:
 
-1. normalize: `export.py`, `rewrite.py`, `rnn_ops.py`, `sdpa_rewrite.py` (banded-mask SDPA -> `window_attention`)
+1. normalize: `export.py`, `rewrite.py`, `rnn_ops.py`, `sdpa_rewrite.py` (banded-mask SDPA -> `window_attention`), `positions.py` (`arange(T)` / `table[:T]` -> int64 frame counter)
 2. axis tracking: `axis.py` (infers time / batch axes from shape probes)
 3. analysis: `analysis.py` (receptive field, rates, `min_hop`, frame counts, `StateSpec`s)
 4. builder: `builder.py` (emits `forward_gm` and `flush_gm`; runs twice over shared state)

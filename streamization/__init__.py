@@ -53,6 +53,7 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     from .builder import build_graphs
     from .export import exported_module, normalize_exported
     from .inplace import out_of_place
+    from .positions import positions_as_frame_index
     from .report import Report
     from .sdpa_rewrite import banded_sdpa_as_window
     from .tracing import symbolic_trace
@@ -68,8 +69,9 @@ def streamize(model, example_input, time_dim: int = -1, hop: Optional[int] = Non
     if stripped is not given:         # export's dead nodes; only now, as an unused in-place write looks dead before
         gm.graph.eliminate_dead_code()
         gm.recompile()
-    with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+    with _buffers_preserved(gm):      # the mask sub-graphs and the position probes run at probe lengths
         gm = banded_sdpa_as_window(gm, example_input, time_dim, baked)
+        gm = positions_as_frame_index(gm, example_input, time_dim, batch_dim, length_step)
     if subpixel_convtranspose is not False:
         from .rewrite import subpixel_convtranspose as subpixel
         gm = subpixel(gm, only_quantized=subpixel_convtranspose is None, baked=baked)

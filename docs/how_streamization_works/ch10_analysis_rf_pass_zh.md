@@ -152,7 +152,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 
 第 3 章 §2 與第 5 章 §2 各讀過其中幾個分支；這裡看整個函式的流程：
 
-* 第 112-113 行：`CONST` 與 `output` node 沒有時間軸，直接返回，`S, a, b` 留在 `None`。報表只列出有 `S` 的 node（`report.py:154-155`），所以它們不會出現在報表裡。
+* 第 112-113 行：`CONST` 與 `output` node 沒有時間軸，直接返回，`S, a, b` 留在 `None`。報表只列出有 `S` 的 node（`report.py:156-157`），所以它們不會出現在報表裡。
 * 第 114-116 行：placeholder 是起點，`S = 1, a = b = 0`。`Fraction` 讓之後的分數 `S` 保持精確（第 5 章 §1.1）。
 * 第 117-119 行：沒有帶時間軸輸入的 node 也直接返回。這種 node 通常在第 9 章就被分成 `CONST`，這裡是保險。
 * 第 120-121 行什麼也不做（`pass`）。註解說 RNN node 的 tuple 值「當作它的 `y`」處理，而下面的 `RNN` 分支本來就只算 `y` 的 `(S, a, b)`，所以這兩行沒有作用。

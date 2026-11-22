@@ -36,8 +36,8 @@ The repo walks **forward** in topological order from the input ($S = 1,\ a = b =
 |---|---|---|---|---|
 | invariant | output frame $j$ reads net-input frames $[\, j \cdot S + a,\ j \cdot S + b \,]$ | $[u_0, v_0]$ with $u_L = v_L = j$ (Eqs. 5–6) | `streamization/temporal.py:131-133` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | anchor | $j \cdot S$ | $u_L \cdot S_0$ | — | [ch03 §1.6](ch03_receptive_field_single_path.md) |
-| $S$ | cumulative stride = net-input frames per output frame, a `Fraction`; $S = 1$ at the input | effective stride $S_0$ (Eqs. 7–8) | `temporal.py:131`, `report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
-| effective padding | $-a$ (`None` when $a = -\infty$) | $P_0$ (Eqs. 7, 9) | `report.py:128-134` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
+| $S$ | cumulative stride = net-input frames per output frame, a `Fraction`; $S = 1$ at the input | effective stride $S_0$ (Eqs. 7–8) | `temporal.py:131`, `report.py:125-128` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
+| effective padding | $-a$ (`None` when $a = -\infty$) | $P_0$ (Eqs. 7, 9) | `report.py:130-136` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
 | $\mathrm{rf}$ | $b - a + 1$; $\infty$ when $a = -\infty$ | $r_0$ (Eq. 2) | `temporal.py:151-157` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path.md) |
 | lookahead | $\max(b, 0)$ | not in Distill | `temporal.py:159-161` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path.md), [ch06 §1.3](ch06_exact_fifo_semantics.md) |
 | rate | $1/S$ = frames emitted per net-input frame | — | `temporal.py:147-149` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop.md) |
@@ -131,7 +131,7 @@ Closed form for a chain of windows (`tests/test_analysis.py:33-46`; [ch06 §1.2]
 | `frame_numel` | product of the non-time dims of the example shape (example batch included) | `analysis.py:177-182` | [ch11 §1.2](ch11_analysis_counts_and_states.md) |
 | bytes of a time state | `steady_frames · frame_numel · itemsize` (`bytes_steady`) and `max_frames · frame_numel · itemsize` (`bytes_max`) | `temporal.py:88-94` | [ch07 §2.3](ch07_pipeline_and_data_structures.md) |
 | bytes of a fixed state (`h`, `c`) | product of the integer dims × `example_batch` for `'B'` × `itemsize` | `temporal.py:88-94` `_fixed_bytes` | [ch11 §1.5](ch11_analysis_counts_and_states.md) |
-| keeping buffer (steady / max) | the sum of `bytes_steady` / of `bytes_max` over all states | `analysis.py:74-80`, `report.py:140-146` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §3.2](ch14_runner_and_report.md) |
+| keeping buffer (steady / max) | the sum of `bytes_steady` / of `bytes_max` over all states | `analysis.py:74-80`, `report.py:142-148` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §3.2](ch14_runner_and_report.md) |
 | working buffer | peak, over the nodes of one steady-state `forward_gm` call, of the total `nbytes` of distinct live storages (views not double-counted); measured after $n_{\mathrm{warmup}} = \min\big(64,\ \lceil (\lfloor \mathrm{lookahead} \rfloor + 1)/\mathrm{hop} \rceil + 2\big)$ hop-sized feeds | `report.py:37-75` `measure_working_buffer` (`:49-50`), `:18-34` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics.md), [ch14 §1.5](ch14_runner_and_report.md) |
 | initial state tensors | `torch.full(concrete_shape(init_frames, B), init_value)` or `init_tensor.detach().clone()` | `temporal.py:188-203` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures.md) |
 

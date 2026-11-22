@@ -69,7 +69,7 @@ def test_table_sizes():
     fn, me, mod = _tables()
     py_fn = [k for k in fn if not isinstance(k, (torch._ops.OpOverload, torch._ops.OpOverloadPacket))]
     n_types = sum(len(t) if isinstance(t, tuple) else 1 for t, _ in mod)
-    assert (len(py_fn), len(me), len(mod), n_types) == (188, 143, 51, 77)
+    assert (len(py_fn), len(me), len(mod), n_types) == (192, 144, 51, 77)
     assert len(fn) - len(py_fn) > 300
 
 
@@ -97,7 +97,7 @@ def test_module_resolution(module, label):
 
 def test_forbidden_modules_are_rejected():
     for m in (nn.LocalResponseNorm(2), nn.MultiheadAttention(4, 2), nn.AdaptiveAvgPool1d(4),
-              nn.Embedding(4, 4), nn.LSTMCell(4, 4), nn.ReflectionPad1d(1)):
+              nn.PixelShuffle(2), nn.LSTMCell(4, 4), nn.ReflectionPad1d(1)):
         h = _resolve_module(m)
         assert h is not None and "forbidden" in h.__qualname__.replace("_", "").lower(), \
             f"{type(m).__name__} is no longer forbidden"

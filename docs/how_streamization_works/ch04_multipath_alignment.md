@@ -125,7 +125,7 @@ Note that `relu_1` has no "the remaining frames become the new delay line" step:
 | union interval | `streamization/analysis.py:128-130` | `a = min`, `b = max` |
 | counts and surplus | `streamization/analysis.py:208-217` | `N = min`, one `sync` state per branch with surplus > 0 |
 | centres and the flag | `streamization/analysis.py:56-72` `sync_details` | `centre = (a + b)/2`, `misaligned`, `centre_spread` |
-| report line | `streamization/report.py:200-208` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
+| report line | `streamization/report.py:202-210` | `-> aligned` / `-> MISALIGNED centres (spread ...)` |
 | `AlignmentError` | `streamization/errors.py:27-33` | |
 | copied as usual when no delay is needed | `streamization/builder.py:46` | `needs_sync == False` → an ordinary op (chapter 12) |
 | streaming code of the delay line | `streamization/builder.py:253-277` `emit_sync` | the pseudo-code of §1.4; chapter 12 §1.8 |

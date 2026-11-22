@@ -36,8 +36,8 @@
 |---|---|---|---|---|
 | 不變式 | 輸出幀 $j$ 讀取網路輸入幀 $[\, j \cdot S + a,\ j \cdot S + b \,]$ | $u_L = v_L = j$ 時的 $[u_0, v_0]$（式 5–6） | `streamization/temporal.py:131-133` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | anchor（錨點） | $j \cdot S$ | $u_L \cdot S_0$ | — | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
-| $S$ | cumulative stride（累積步幅）= 每個輸出幀對應的網路輸入幀數，是 `Fraction`；輸入處 $S = 1$ | effective stride $S_0$（式 7–8） | `temporal.py:131`、`report.py:123-126` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
-| effective padding | $-a$（$a = -\infty$ 時為 `None`） | $P_0$（式 7、9） | `report.py:128-134` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
+| $S$ | cumulative stride（累積步幅）= 每個輸出幀對應的網路輸入幀數，是 `Fraction`；輸入處 $S = 1$ | effective stride $S_0$（式 7–8） | `temporal.py:131`、`report.py:125-128` `effective_stride` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
+| effective padding | $-a$（$a = -\infty$ 時為 `None`） | $P_0$（式 7、9） | `report.py:130-136` `effective_padding` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
 | $\mathrm{rf}$ | $b - a + 1$；$a = -\infty$ 時為 $\infty$ | $r_0$（式 2） | `temporal.py:151-157` `NodeInfo.rf` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md) |
 | lookahead（前瞻） | $\max(b, 0)$ | Distill 沒有 | `temporal.py:159-161` `NodeInfo.lookahead` | [ch03 §1.6](ch03_receptive_field_single_path_zh.md)、[ch06 §1.3](ch06_exact_fifo_semantics_zh.md) |
 | rate（幀率） | $1/S$ = 每個網路輸入幀吐出的幀數 | — | `temporal.py:147-149` `NodeInfo.rate` | [ch05 §1.1](ch05_fractional_rates_and_min_hop_zh.md) |
@@ -131,7 +131,7 @@ window 鏈的封閉式（`tests/test_analysis.py:33-46`；[ch06 §1.2](ch06_exac
 | `frame_numel` | 範例 shape 中非時間維度的乘積（含範例 batch） | `analysis.py:177-182` | [ch11 §1.2](ch11_analysis_counts_and_states_zh.md) |
 | 時間 state 的 bytes | `steady_frames · frame_numel · itemsize`（`bytes_steady`）與 `max_frames · frame_numel · itemsize`（`bytes_max`） | `temporal.py:88-94` | [ch07 §2.3](ch07_pipeline_and_data_structures_zh.md) |
 | 固定 state（`h`、`c`）的 bytes | 整數維度的乘積 × `'B'` 對應的 `example_batch` × `itemsize` | `temporal.py:88-94` `_fixed_bytes` | [ch11 §1.5](ch11_analysis_counts_and_states_zh.md) |
-| keeping buffer（steady / max） | 所有 state 的 `bytes_steady` 總和 / `bytes_max` 總和 | `analysis.py:74-80`、`report.py:140-146` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §3.2](ch14_runner_and_report_zh.md) |
+| keeping buffer（steady / max） | 所有 state 的 `bytes_steady` 總和 / `bytes_max` 總和 | `analysis.py:74-80`、`report.py:142-148` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §3.2](ch14_runner_and_report_zh.md) |
 | working buffer | 一次 steady-state `forward_gm` 呼叫中，逐 node 統計「同時存活的相異 storage 的 `nbytes` 總和」的峰值（view 不重複計算）；先餵 $n_{\mathrm{warmup}} = \min\big(64,\ \lceil (\lfloor \mathrm{lookahead} \rfloor + 1)/\mathrm{hop} \rceil + 2\big)$ 次 hop 大小的 chunk 再量 | `report.py:37-75` `measure_working_buffer`（`:49-50`）、`:18-34` `_LiveTracker` | [ch06 §1.7](ch06_exact_fifo_semantics_zh.md)、[ch14 §1.5](ch14_runner_and_report_zh.md) |
 | 初始 state 張量 | `torch.full(concrete_shape(init_frames, B), init_value)` 或 `init_tensor.detach().clone()` | `temporal.py:188-203` `init_state` | [ch07 §2.5](ch07_pipeline_and_data_structures_zh.md) |
 

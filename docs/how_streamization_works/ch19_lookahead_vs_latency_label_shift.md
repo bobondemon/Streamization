@@ -234,7 +234,7 @@ Latency `6 − 5 = 1` frame; future context 1 frame; the last `d = 5` output fra
 
 <details><summary>Answer</summary>
 
-Replace `padding=2` by `F.pad(x, (4, 0))` before `c1` and `padding=1` by `F.pad(·, (2, 0))` before `c2` (the `Causal` class of §3.1), or use `ConstantPad1d((k−1, 0))` as `model_zoo/conv.py:9-24` does. Check it with the `r` (`Sym`) and `rc` (`Causal`) of §3.1; `effective_padding` is the output's `−a` (`report.py:128-134`):
+Replace `padding=2` by `F.pad(x, (4, 0))` before `c1` and `padding=1` by `F.pad(·, (2, 0))` before `c2` (the `Causal` class of §3.1), or use `ConstantPad1d((k−1, 0))` as `model_zoo/conv.py:9-24` does. Check it with the `r` (`Sym`) and `rc` (`Causal`) of §3.1; `effective_padding` is the output's `−a` (`report.py:130-136`):
 
 ```python
 for res in (r, rc):

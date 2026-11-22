@@ -23,7 +23,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 
 | 欄位 | 意義 | 誰在用 |
 |---|---|---|
-| `expect_error` | `streamize()` 必須丟出的例外（`UnsupportedOpError`、`AxisTrackingError`） | `test_zoo_model_errors` —— `unsupported.py` 的 27 個模型 |
+| `expect_error` | `streamize()` 必須丟出的例外（`UnsupportedOpError`、`AxisTrackingError`） | `test_zoo_model_errors` —— `unsupported.py` 的 26 個模型 |
 | `hops` | 覆蓋預設 hop 集合（慢或大的模型） | 8 個影像 backbone（`[32, 64]`）、Demucs（`[256, 512, 257, 853]`） |
 | `length_step` | 傳給 `streamize()`，給只在 `L0 + k·P` 長度合法的模型 | Demucs（`256`），第 16 章 |
 | `batch_dim` | unbatched 輸入時為 `None` | `conv_unbatched`、`gru_unbatched` |
@@ -71,7 +71,7 @@ Zoo 裡的一個模型是一個 `ZooEntry`：名字、在固定 seed 下建出 `
 | 註冊 | `model_zoo/__init__.py:35-43` `register` | `seeded_build` 裡先 seed 再 `.eval()` |
 | 查詢 | `model_zoo/__init__.py:46` `by_name` | `test_report.py`、`examples/rf_backbones.py` 使用 |
 | 穩定名稱 | `model_zoo/__init__.py:53` `Seq` | node 為 `body_0`、`body_1`、… |
-| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 147 個 |
+| 子模組 import | `model_zoo/__init__.py:68` | import 套件即註冊全部 156 個 |
 | oracle | `tests/conftest.py:12-47` `assert_streams_equal` | hop 集合在第 37 行，隨機切塊在 39-46 行 |
 | zoo 測試 | `tests/test_model_zoo.py:11`、`:24` | 76 個串流 + 23 個預期報錯 |
 | 閉式解 | `tests/test_analysis.py:39-46` | `expected = floor((t − 1 − b)/S) + 1` |
@@ -244,7 +244,7 @@ for mod, (ok, err) in per.items():
 ```
 
 ```
-len(ZOO) = 147
+len(ZOO) = 156
 conv                12  ok=12 err=0
 pool                 6  ok=6 err=0
 residual             9  ok=9 err=0
@@ -252,7 +252,7 @@ layout               9  ok=9 err=0
 rnn                 10  ok=10 err=0
 upsample            12  ok=12 err=0
 speech               8  ok=8 err=0
-unsupported         27  ok=0 err=27
+unsupported         26  ok=0 err=26
 pretrained_demucs    1  ok=1 err=0
 pretrained_gtcrn     1  ok=1 err=0
 rf_backbones         8  ok=8 err=0
@@ -260,6 +260,7 @@ dbmif                6  ok=3 err=3
 norms_and_factories  8  ok=6 err=2
 cumulative          18  ok=15 err=3
 attention           12  ok=10 err=2
+positions           10  ok=7 err=3
 ```
 
 | 檔案 | # | 模型 —— 以及每個模型針對的那一件事 |
@@ -271,7 +272,7 @@ attention           12  ok=10 err=2
 | `rnn.py` | 10 | `gru_batch_first`、`lstm_time_first_2layers`、`rnn_tanh_returns_hn`（final state 當輸出）、`lstm_returns_state_tuple`、`gru_unbatched`、`lstm_constant_h0`（`get_attr` 的 h0）、`crnn`（第 1 章的範例）、`gru_after_valid_conv_warmup`（空 chunk 進 GRU）、`lstm_proj_residual`（`proj_size` + sync）、`gru_then_conv_then_lstm` |
 | `upsample.py` | 12 | `convt_basic`、`convt_output_padding`、`convt_big_padding`（`hold` state）、`convt_k_lt_s`、`convt_dilated_groups`、`convt_no_bias_functional`、`convt2d_time_w`、`convt2d_time_h`、`upsample_nearest_x2_x3`（`nearest` 與 `nearest-exact`）、`upsample_functional_2d`、`unet_convt`（`test_report.py` 使用）、`autoencoder_pool_convt` |
 | `speech.py` | 8 | `spectrogram_crnn`（Conv2d 前端，time = dim 2）、`tasnet_like_separator`（因果 TCN + mask + convT decoder）、`wavenet_gated`、`enhancement_encoder_decoder`（2-d map 上的 GRU bottleneck）、`vad_time_first`、`multi_rate_fusion`（rate 1、1/4 融合回 1）、`dual_path_rnn` 與 `framewise_fold_flatten`（把時間摺進 batch 維，給 intra-frame 的雙向 RNN） |
-| `unsupported.py` | 27 | 每個被拒絕的模式各一個模型 —— 第 18 章的主題 |
+| `unsupported.py` | 26 | 每個被拒絕的模式各一個模型 —— 第 18 章的主題 |
 | `pretrained_demucs.py` | 1 | `demucs_dns48_pretrained`（`hops`、`length_step`、`ZooUnavailable`）—— 第 16 章 |
 | `pretrained_gtcrn.py` | 1 | `gtcrn_dns3_pretrained`（GTCRN，ICASSP 2024；STFT 上 `time_dim=2`，沒有網路時 `ZooUnavailable`） |
 | `rf_backbones.py` | 8 | `alexnet_v2`、`vgg_16`、`mobilenet_v1`、`mobilenet_v1_075`、`resnet_v1_50/101/152/200`（`time_dim=2`、`hops=[32, 64]`）—— 第 17 章 |
@@ -279,16 +280,17 @@ attention           12  ok=10 err=2
 | `norms_and_factories.py` | 8 | `like_factories`、`groupnorm_framewise`、`instancenorm_framewise`、`functional_norms_framewise`、`groupnorm_time_major`、`weight_norm_convs`；`bad_instancenorm_over_time`、`bad_functional_group_norm_over_time` 必須被拒絕 |
 | `cumulative.py` | 18 | 沿時間的 running / sliding 統計：`cumsum_time`、`cumulative_mean(_2d)`、`cumulative_layernorm(_no_affine)`、`linear_scan_ops`、`ema(_2d)`、`sliding_stats_*`、`unfold_time_window`、`unfold_other_dim`、`tuple_reductions`（`Kind.SCAN` / `WINDOW`）；`bad_cumprod_over_time`、`bad_cumsum_over_folded_time`、`bad_nn_unfold` 必須被拒絕 |
 | `attention.py` | 12 | 有界視窗 attention：`window_attention_causal`、`window_attention_lookahead`（殘差的 SYNC）、`window_attention_stack`（lookahead 相加）、`window_attention_after_conv`（時間軸經過 transpose）、`window_attention_function`；沒有幀間混合的融合 SDPA：`sdpa_over_frequency`（時間在 batch 維）、`sdpa_query_memory`（時間只在 query 軸）；帶狀 mask 的融合 SDPA，改寫成 `window_attention`：`sdpa_sliding_window`（conv 之後的 bool 視窗）、`sdpa_alibi_causal`（每個 head 的 float bias 與 `scale`）、`mha_time_major_banded`（把 `nn.MultiheadAttention` 的資料路徑寫開：out-projection 作用在 time-major 摺疊 `(T·B, E)` 上）；`bad_causal_sdpa`（cache 無上界）與 `bad_sdpa_block_mask`（不是帶狀）必須被拒絕 |
+| `positions.py` | 10 | 改寫成 int64 幀計數器（`Kind.SCAN`）的絕對位置：`pos_sinusoidal_arange`、`pos_learned_table_after_conv`（切片的表，位置屬於一個有延遲的張量）、`pos_embedding_arange`、`pos_after_strided_conv`（計數器跑在一半的速率）、`rope_reference`、`rope_window_attention`（快取的是已旋轉的 key）、`rope_banded_sdpa`（旋轉角度和帶狀 mask 共用同一個 `arange`）；`bad_positional_arange_offset`、`bad_positional_table_offset`、`bad_relative_positions` 必須被拒絕 |
 
-110 個模型要串流、37 個必須失敗，所以 `test_model_zoo.py` 產生 147 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 2265 個測試（其中一個被 skip：一個模型把輸出 detach 掉的 empirical analysis 案例）：
+117 個模型要串流、39 個必須失敗，所以 `test_model_zoo.py` 產生 156 個測試；加上 `test_convtranspose.py` 的 161 個（159 個網格案例加 2 個其他測試）、重跑 zoo 的 export / PT2E / steady / lowering 測試與其他檔案，全套件共 2366 個測試（其中一個被 skip：一個模型把輸出 detach 掉的 empirical analysis 案例）：
 
 ```
 $ .venv/bin/python -m pytest -p no:warnings
 ...
-2264 passed, 1 skipped in 507.66s (0:08:27)
+2365 passed, 1 skipped in 528.33s (0:08:48)
 ```
 
-`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、analysis_empirical 195、analysis_gaps 7、attention_prototype 3、axis 10、call_forms 139、constant_branches 26、convtranspose 161、copy_gaps 11、core_gaps 29、differential 1、ema_and_windows 95、error_paths 2、export 165、extension_api 12、fuzz 24、getitem_gaps 24、inplace 115、kwarg_forms 29、live_tensors 63、lowering 17、metamorphic 2、model_zoo 147、mutation_gaps_5 29、norms_and_factories 16、observer_inplace_gaps 4、pretrained_demucs_dns48 3、pretrained_gtcrn 7、property_chunking 100、property_fuzz 1、property_inplace 1、pt2e 155、quant_handlers 11、quant_sync_gaps 6、receptive_field_reference 18、recipe_registry 6、registry 9、registry_tables 20、rejections_by_name 12、report 7、rnn 63、rnn_ops 13、scan 14、sdpa 15、sdpa_band 23、shape_gaps 37、smoke 2、state_specs 18、steady 227、subpixel 34、sync 5、time_major_fold 21、upsample 8、window 14、window_attention 74。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
+`pyproject.toml` 的 `addopts` 已經帶 `-q`；指令上再加一個 `-q` 會連最後這行摘要都省略。秒數依機器而定。各檔案的測試數（`pytest --collect-only -q`）：analysis 15、analysis_empirical 209、analysis_gaps 7、attention_prototype 3、axis 10、call_forms 139、constant_branches 26、convtranspose 161、copy_gaps 11、core_gaps 29、differential 1、ema_and_windows 95、error_paths 2、export 174、extension_api 12、fuzz 24、getitem_gaps 24、inplace 115、kwarg_forms 29、live_tensors 63、lowering 17、metamorphic 2、model_zoo 156、mutation_gaps_5 29、norms_and_factories 16、observer_inplace_gaps 4、positions 41、pretrained_demucs_dns48 3、pretrained_gtcrn 7、property_chunking 107、property_fuzz 1、property_inplace 1、pt2e 162、quant_handlers 11、quant_sync_gaps 6、receptive_field_reference 18、recipe_registry 6、registry 9、registry_tables 20、rejections_by_name 12、report 7、rnn 63、rnn_ops 13、scan 14、sdpa 15、sdpa_band 23、shape_gaps 37、smoke 2、state_specs 18、steady 241、subpixel 34、sync 5、time_major_fold 21、upsample 8、window 14、window_attention 74。`test_pretrained_demucs_dns48.py` 的 3 個測試需要 `denoiser` 套件，沒有安裝時整個檔案會被 skip。
 
 ### 3.2 親手重播有教學意義的測試
 

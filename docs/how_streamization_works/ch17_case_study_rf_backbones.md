@@ -63,7 +63,7 @@ Three details of the slim graphs matter for the numbers and are easy to get wron
 | the example | `examples/rf_backbones.py:44-68` | streamize each, compare, print `resnet_v1_50`'s table |
 | saved report | `examples/output/rf_backbones/report.txt:11-22` | the 8/8 table |
 | tests | `tests/test_receptive_field_reference.py:29`, `:36`, `:45`, `:54` | table, offsets, `Report` properties, autograd rows |
-| report properties | `streamization/report.py:120-134` | `receptive_field`, `effective_stride`, `effective_padding` |
+| report properties | `streamization/report.py:122-136` | `receptive_field`, `effective_stride`, `effective_padding` |
 
 The two conventions side by side:
 
@@ -218,7 +218,7 @@ The ported definition (`rf_backbones.py:128-140`): `Conv2d(k=11, s=4)` VALID →
 | `pad_3` / `_7_conv` | (1, 1) / conv k=3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool k=3, s=2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verify it with `streamize`: print the columns of the report's `rows()` (ch14 §1.4) that matter here, with the numbers formatted by the report's `_fmt` (`report.py:78-89`) (the snippets below run in order in one Python session, from the repo root):
+`rf = 130 − (−64) + 1 = 195`, `S = 32`, `−a = 64` — the reference row. Verify it with `streamize`: print the columns of the report's `rows()` (ch14 §1.4) that matter here, with the numbers formatted by the report's `_fmt` (`report.py:80-91`) (the snippets below run in order in one Python session, from the repo root):
 
 ```python
 import torch, torch.nn as nn, torch.fx as fx

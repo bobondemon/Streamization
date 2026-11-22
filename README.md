@@ -158,12 +158,19 @@ after warm-up (otherwise periodic, with a period of `min_hop` input frames = `lc
   at several lengths and rewrites the op into `window_attention(q, k, v, past, future, bias=..., scale=...)`, exactly.
   A mask that is not such a band is refused at the SDPA node, with the reason. `nn.MultiheadAttention` with such a mask
   streams through `export_for_streaming` (fx cannot trace the module)
+* absolute positions over time: `torch.arange(T)` with `T` a time length (sinusoidal encodings, rotary / RoPE angles,
+  `Embedding(arange(T))`) and a table sliced to the length (`self.pe[:, :T]`, a learned or a `torch.export`-ed
+  sinusoid table). `streamize` rewrites both into an int64 frame counter (a running count of the frames, `Kind.SCAN`,
+  exact over any stream length) and `index_select` by it, so RoPE on q / k before bounded attention streams exactly.
+  A sliced table bounds the stream as it bounds the offline model. (`fx.symbolic_trace` itself fails on a *buffer*
+  sliced by the length; export the model with `export_for_streaming`, or keep the table a parameter.) `nn.Embedding` / `index_select` by a time-bearing
+  index, and `torch.outer` with one time-bearing vector, are pointwise along time
 * `GroupNorm` / `InstanceNorm` when time is the batch dim (frames folded into it); `max / min / median(dim)` with their
   `(values, indices)`; `zeros_like / ones_like / full_like`; `weight_norm` (folded into the weight on `export_for_streaming`)
 
 Rejected with `UnsupportedOpError` / `AxisTrackingError` naming the node: anything that mixes frames across the
 whole sequence (attention over time: `nn.MultiheadAttention` / `F.scaled_dot_product_attention` with time on the key axis and no banded mask, `is_causal=True`, softmax / normalisation / reduction over time, adaptive pooling, flatten merging time,
-positional `arange`), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
+positions other than `arange(0, T)` / `table[:T]`, e.g. `arange(1, T + 1)` or pairwise offsets outside an attention mask), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`, an in-place write that is read through
 another tensor (a view, a `detach`, the base of the written view) or that changes module state the model reads
 (`x * self.p.clamp_(0)`: use `clamp`), a `+=` that changes dtype out of place. Unknown ops are rejected too;
@@ -284,8 +291,8 @@ STFT / iSTFT stay outside, like Demucs' normalisation; the stream unit is one ST
 
 ## Model zoo
 
-`model_zoo/` holds 147 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
-composites, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
+`model_zoo/` holds 156 models (conv, pool, residual, layout, RNN, transposed conv / upsample, speech-style
+composites, positional encodings and RoPE, the pre-trained Demucs and GTCRN adapters, the image backbones of the receptive-field validation below, and
 models that must be rejected). `tests/test_model_zoo.py` streams every one of them with several
 hops (1, minimal, multiples, non-multiples, random chunkings) and checks `allclose` + exact lengths against the
 offline model; see `examples/crnn.py` for an end-to-end walk-through.

@@ -36,7 +36,7 @@ A miss raises "unknown …; use register_pointwise() if it is pointwise along ti
 
 The three tables live on one `Registry` object (`registry/tables.py:42-128`), and the process-wide instance is `registry.REGISTRY`. It is filled once at import by `install_builtins` (`registry/core.py:40-45`), which calls each op module's `install(reg)` and then the forbidden lists. After import it holds 188 function, 143 method and 51 module entries (77 types), plus 11 recipes (§2.11). On top of the 188 Python-API functions there are several hundred ATen `OpOverload` entries (`registry/handlers/aten.py`, `quant.py`) for graphs from `torch.export` — one per overload, so their count follows the installed torch; see `docs/pt2e.md`.
 
-The count of function entries is 188 rather than the 189 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
+The count of function entries is 192 rather than the 193 you get from counting the literal lists: `torch.contiguous_format` used to sit in the layout list, but it is a `memory_format` enum and not callable, so it could never be a call target.
 
 ### 1.3 The shape of a handler
 
@@ -80,7 +80,8 @@ There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the 
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`, `h0` |
 | indexing / shape ints | `registry/handlers/shape.py:18-102` `_getitem`, `registry/handlers/shape.py:105-115` `_getattr`, `registry/handlers/shape.py:124-133` `_size`, `registry/handlers/shape.py:136-141` `_int_arith` | `_int_arith` handles the `operator.*` arithmetic in `_INT_ARITH_FNS` (`registry/handlers/names.py:20-21`) and keeps `dyn_time`, see §2.8 |
-| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:105-112` `_linear`, `registry/handlers/pointwise.py:115-136` `_matmul`, `registry/handlers/pointwise.py:118-165` norm / softmax / GLU | |
+| ops with a `dim` | `registry/handlers/pointwise.py:25-52` `_dim_op`, `registry/handlers/pointwise.py:105-112` `_linear`, `registry/handlers/pointwise.py:115-136` `_matmul`, `registry/handlers/pointwise.py:251-329` norm / softmax / GLU | |
+| lookups | `registry/handlers/pointwise.py:139-156` `lookup_spec`, `registry/handlers/pointwise.py:159-184` `_embedding*` / `_index_select`, `registry/handlers/pointwise.py:187-198` `_outer` | a table without time indexed by a time-bearing index; see ch18 §1.3 |
 | tables | `registry/handlers/names.py` lists; each op module's `install(reg)` | |
 | registry object | `registry/tables.py:42-128` `Registry`, priority bands `:23-26` | |
 | extension API | `registry/core.py:76-118` `register_pointwise`, `register_handler`, `handler_for`, `scoped` | |
@@ -394,9 +395,9 @@ The other handlers with dim restrictions:
 
 * `_linear` (`registry/handlers/pointwise.py:105-112`): `Linear` acts on the last dim, so time on the last dim is rejected — that would mix all frames into one vector.
 * `_matmul` (`registry/handlers/pointwise.py:115-136`): when both operands carry time, it must be a batch dim of both (not one of the two matrix dims) and aligned; when only one does, time must not be the summed-over dim (the last dim of `x`, the second-to-last of `y`).
-* `_batchnorm` (`registry/handlers/pointwise.py:189-192`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
-* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:207-227`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
-* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:249-267`): rejected when `dim` is time.
+* `_batchnorm` (`registry/handlers/pointwise.py:251-254`): training mode uses statistics of the current batch (all frames included), rejected; eval mode is an elementwise affine map.
+* `_layernorm_module` / `_layernorm_fn` (`registry/handlers/pointwise.py:269-289`): normalisation covers the last `len(normalized_shape)` dims; rejected if time is among them.
+* `_softmax_module`, `_glu_module` (`registry/handlers/pointwise.py:311-329`): rejected when `dim` is time.
 
 ### 2.10 Tables, dispatch, extension
 

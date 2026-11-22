@@ -136,6 +136,68 @@ def _matmul(ctx: NodeCtx) -> TemporalSpec:
     return spec
 
 
+def lookup_spec(ctx: NodeCtx, table, index) -> TemporalSpec:
+    """Rows of a table without time, picked by a time-bearing index: output frame j is table[index_j], pointwise.
+
+    This is how `embedding` reads tokens, and how a positional table sliced by the length (`pe[:T]`) streams once
+    the slice has become `index_select` by the frame index (see `streamization/positions.py`).
+    """
+    if not ctx.time_args():
+        return const_spec(ctx)
+    if isinstance(table, Node) and ctx.in_time(table) is not None:
+        raise ctx.err("looks up rows of a time-bearing table (only a table without time, by a time-bearing index)")
+    t = ctx.in_time(index)
+    if t is None:
+        raise ctx.err("lookup with a time-bearing argument other than the index")
+    if ctx.out_time_dim is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in lookup")
+    spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=ctx.out_time_dim)
+    spec.extra["time_inputs"] = [(index.name, t)]
+    return spec
+
+
+def _embedding(ctx: NodeCtx) -> TemporalSpec:
+    """torch.embedding(weight, indices, ...) and aten.embedding: the table comes first. (An exported max_norm is a
+    separate in-place `embedding_renorm_` node, refused by `inplace.py`.)"""
+    return lookup_spec(ctx, ctx.arg(0, "weight"), ctx.arg(1, "indices"))
+
+
+def _embedding_fn(ctx: NodeCtx) -> TemporalSpec:
+    """F.embedding(input, weight, padding_idx, max_norm, ...), which fx keeps as one call."""
+    b = bind_args(ctx, ["input", "weight", "padding_idx", "max_norm"], {"padding_idx": None, "max_norm": None})
+    if b["max_norm"] is not None:
+        raise ctx.err("embedding with max_norm renormalises the table in place on every call")
+    return lookup_spec(ctx, b["weight"], b["input"])
+
+
+def _embedding_module(ctx: NodeCtx) -> TemporalSpec:
+    if ctx.module.max_norm is not None:
+        raise ctx.err("Embedding with max_norm renormalises the table in place on every call")
+    return lookup_spec(ctx, None, ctx.arg(0, "input"))
+
+
+def _index_select(ctx: NodeCtx) -> TemporalSpec:
+    """index_select(input, dim, index), also as a method and as aten.index_select."""
+    b = bind_args(ctx, ["input", "dim", "index"], {})
+    if isinstance(b.get("dim"), Node):
+        raise ctx.err("dynamic dim argument")
+    return lookup_spec(ctx, b.get("input"), b.get("index"))
+
+
+def _outer(ctx: NodeCtx) -> TemporalSpec:
+    """outer(a, b) = a[:, None] * b[None, :]: pointwise along the time axis of the one vector that has it."""
+    ta = ctx.time_args()
+    if not ta:
+        return const_spec(ctx)
+    if len(ta) > 1:
+        raise ctx.err("outer product of two time-bearing vectors")
+    if ctx.out_time_dim is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in outer")
+    spec = TemporalSpec(Kind.POINTWISE, time_dim=ta[0][1], out_time_dim=ctx.out_time_dim)
+    spec.extra["time_inputs"] = [(ta[0][0].name, ta[0][1])]
+    return spec
+
+
 _SDPA_ARGS = ["query", "key", "value", "attn_mask", "dropout_p", "is_causal"]
 _SDPA_DEFAULTS = {"attn_mask": None, "dropout_p": 0.0, "is_causal": False}
 
@@ -302,6 +364,14 @@ def install(reg) -> None:
     for op in LINEAR_SCAN_OPS:                  # the overload and the packet: fx records whichever the caller wrote
         reg.function(op, _linear_scan)
     reg.method("cumsum", _cumsum)
+    reg.function(torch.embedding, _embedding)
+    reg.function(F.embedding, _embedding_fn)
+    reg.module(nn.Embedding, _embedding_module)
+    reg.function(torch.index_select, _index_select)
+    reg.method("index_select", _index_select)
+    for f in (torch.outer, torch.ger):
+        reg.function(f, _outer)
+    reg.method("outer", _outer)
 
     reg.function(torch.matmul, _matmul)
     reg.function(operator.matmul, _matmul)

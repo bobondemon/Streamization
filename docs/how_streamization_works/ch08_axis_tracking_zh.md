@@ -39,7 +39,7 @@
 
 ### 1.4 動態長度
 
-在串流 graph 裡，`x.size(-1)` 或 `x.shape[-1]` 算出來的是「這次 chunk」的長度，不是整段序列的長度（第 2 章 §1.6）。所以代表時間長度的整數（標記為 `dyn_time`）只能流入「只是描述 shape」的 op（`view`、`reshape`、`expand`、`new_zeros` ……，builder 會把那一項換成實際長度，第 12 章 §1.5），或是本身也只產生整數的整數運算；`x * x.size(-1)` 或 `torch.arange(x.size(-1))` 用它當數值，串流時結果就不對了，所以會被拒絕。同理，RNN 的最終 hidden state（`y, h = gru(x)` 的 `h`）要到整段序列結束才是 offline 的值，串流中每次呼叫得到的只是中間值，所以只有 graph 的 `output`（或從 tuple 取值的 `getitem`）能使用它。
+在串流 graph 裡，`x.size(-1)` 或 `x.shape[-1]` 算出來的是「這次 chunk」的長度，不是整段序列的長度（第 2 章 §1.6）。所以代表時間長度的整數（標記為 `dyn_time`）只能流入「只是描述 shape」的 op（`view`、`reshape`、`expand`、`new_zeros` ……，builder 會把那一項換成實際長度，第 12 章 §1.5），或是本身也只產生整數的整數運算；`x * x.size(-1)` 或 `torch.arange(x.size(-1) + 1)` 用它當數值，串流時結果就不對了，所以會被拒絕。唯一能串流的數值用法是幀索引本身 — `torch.arange(T)` 與切到長度的表 `pe[:T]` — 它根本到不了這條規則：`streamization/positions.py` 已經先把它改寫成已送入幀數的累加（第 7 章 §2.1、第 18 章）。同理，RNN 的最終 hidden state（`y, h = gru(x)` 的 `h`）要到整段序列結束才是 offline 的值，串流中每次呼叫得到的只是中間值，所以只有 graph 的 `output`（或從 tuple 取值的 `getitem`）能使用它。
 
 ## 2. 程式碼在哪裡
 
@@ -377,11 +377,13 @@ print(inf["transpose"].out_time_dim, inf["transpose"].batch_dim)      # 0 2
 `t = 0` 與 `b = 0`（預設 `batch_dim = 0`）重合，所以第 169-170 行把 `b` 設成 `None`：batch run 靜靜地跳過，每個 node 的 `batch` 與 `batch_dim` 都是 `None`，所有 state shape 用具體大小而不是 `'B'`。明確傳 `batch_dim=None` 可以直接表達這個意圖。
 </details>
 
-**E4.** `x + torch.arange(x.size(-1))` — 哪條規則先拒絕它？訊息是什麼？動手試試（`model_zoo/unsupported.py:77-79`）。
+**E4.** `x + torch.arange(1, x.size(-1) + 1)` — 哪條規則先拒絕它？訊息是什麼？另外，為什麼 `x + torch.arange(x.size(-1))` 可以串流？兩個都試試（`model_zoo/positions.py:169-175`）。
 
 <details><summary>參考解答</summary>
 
-`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry/handlers/names.py:66`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry/handlers/helpers.py:93-95`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了 `size` 的 `dyn_time` 整數、又不在允許清單裡，所以訊息是 `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`。
+`arange` 在 registry 的禁止清單 `_FORBIDDEN_FNS` 裡（`registry/handlers/names.py:66`，「arange over a dynamic length」），但那個 handler 只在 node 有帶時間軸的 *tensor* 輸入時才丟錯（`registry/handlers/helpers.py:93-95`），而 `arange` 的引數是整數。更早一步，`axis.py:275-284` 的動態長度規則就看到 `arange` 使用了帶 `dyn_time` 的整數、又不在允許清單裡：`size` 的長度經過了 `+ 1`，而整數運算會保留這個標記（`_int_arith`）。所以訊息是 `node 'arange': uses the dynamic time length from 'add' (only view/reshape/expand may)`。
+
+`arange(x.size(-1))` 則根本走不到這裡：在分析之前，`streamization/positions.py` 會把 `T` 是時間長度的 `arange(0, T, 1)` 改寫成 `cumsum(ones) - 1`，也就是已送入幀數的累加（一個 int64 accumulator 的 SCAN）。`arange(1, T + 1)` 的值只是多加了 1，但這個改寫只認精確的形式，其他的都交給本章的規則處理。
 </details>
 
 ## 下一章

@@ -43,7 +43,9 @@ def measure_working_buffer(result, n_warmup: int = None):
     hop = result.hop
     shape = list(result.input_shape)
     shape[result.time_dim] = hop
-    x = torch.randn(shape, dtype=result.input_dtype)
+    dt = result.input_dtype
+    # an integer input (token ids) is measured on zeros: a valid id for any embedding table
+    x = torch.randn(shape, dtype=dt) if dt.is_floating_point or dt.is_complex else torch.zeros(shape, dtype=dt)
     runner = result.runner()
     look = an.lookahead or 0.0
     if n_warmup is None:
