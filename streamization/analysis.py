@@ -127,7 +127,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         a = min(i.a for i, _ in ins)
         b = max(i.b for i, _ in ins)
         info.S, info.a, info.b = S, a, b
-    elif k in (Kind.POINTWISE, Kind.LAYOUT):
+    elif k in (Kind.POINTWISE, Kind.LAYOUT) or node.meta.get("frame_counter"):     # a counter reads no values (positions.py)
         info.S, info.a, info.b = S, a, b
     elif k is Kind.WINDOW:
         info.S = S * spec.s
