@@ -234,7 +234,7 @@ latency `6 − 5 = 1` 幀；未來 context 1 幀；每條訓練序列最後 `d =
 
 <details><summary>參考解答</summary>
 
-把 `padding=2` 換成 `c1` 之前的 `F.pad(x, (4, 0))`、`padding=1` 換成 `c2` 之前的 `F.pad(·, (2, 0))`（§3.1 的 `Causal` 類別），或像 `model_zoo/conv.py:9-24` 用 `ConstantPad1d((k−1, 0))`。用 §3.1 的 `r`（`Sym`）與 `rc`（`Causal`）確認；`effective_padding` 是輸出的 `−a`（`report.py:128-134`）：
+把 `padding=2` 換成 `c1` 之前的 `F.pad(x, (4, 0))`、`padding=1` 換成 `c2` 之前的 `F.pad(·, (2, 0))`（§3.1 的 `Causal` 類別），或像 `model_zoo/conv.py:9-24` 用 `ConstantPad1d((k−1, 0))`。用 §3.1 的 `r`（`Sym`）與 `rc`（`Causal`）確認；`effective_padding` 是輸出的 `−a`（`report.py:130-136`）：
 
 ```python
 for res in (r, rc):

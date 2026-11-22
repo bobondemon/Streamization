@@ -152,7 +152,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
 
 ch03 §2 and ch05 §2 each read some of these branches; here we follow the function as a whole:
 
-* Lines 111-112: `CONST` and `output` nodes have no time axis and return at once, leaving `S, a, b` at `None`. The report lists only nodes with an `S` (`report.py:154-155`), so they never appear in it.
+* Lines 111-112: `CONST` and `output` nodes have no time axis and return at once, leaving `S, a, b` at `None`. The report lists only nodes with an `S` (`report.py:156-157`), so they never appear in it.
 * Lines 113-115: the placeholder is the starting point, `S = 1, a = b = 0`. `Fraction` keeps later fractional `S` exact (ch05 §1.1).
 * Lines 116-118: a node without time-bearing inputs also returns. Such a node is normally classified `CONST` already in ch09; this is a safety net.
 * Lines 119-120 do nothing (`pass`). The comment says an RNN node's tuple value is "treated like its `y`", and the `RNN` branch below only computes `y`'s `(S, a, b)` anyway, so these two lines have no effect.

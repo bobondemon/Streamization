@@ -39,7 +39,7 @@ Once the time axis is known, the registry's handler (chapter 9) reads the op's p
 
 ### 1.4 Dynamic lengths
 
-In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *this chunk*, not of the whole sequence (chapter 2 §1.6). So an integer that stands for a time length (tagged `dyn_time`) may only flow into ops that merely *describe a shape* (`view`, `reshape`, `expand`, `new_zeros`, …; the builder replaces that entry with the actual length, chapter 12 §1.5), or into integer arithmetic that itself only produces integers; `x * x.size(-1)` or `torch.arange(x.size(-1))` use it as a *value*, which would come out wrong when streaming, so they are rejected. Likewise, an RNN's final hidden state (the `h` of `y, h = gru(x)`) only equals the offline value once the whole sequence has been seen — each streaming call only has an intermediate value — so only the graph `output` (or a tuple-selecting `getitem`) may use it.
+In a streaming graph, `x.size(-1)` or `x.shape[-1]` evaluates to the length of *this chunk*, not of the whole sequence (chapter 2 §1.6). So an integer that stands for a time length (tagged `dyn_time`) may only flow into ops that merely *describe a shape* (`view`, `reshape`, `expand`, `new_zeros`, …; the builder replaces that entry with the actual length, chapter 12 §1.5), or into integer arithmetic that itself only produces integers; `x * x.size(-1)` or `torch.arange(x.size(-1) + 1)` use it as a *value*, which would come out wrong when streaming, so they are rejected. The one value use that streams, the frame index itself — `torch.arange(T)` and a table sliced to the length, `pe[:T]` — never reaches this rule: `streamization/positions.py` has already rewritten it into a running count of the frames (chapter 7 §2.1, chapter 18). Likewise, an RNN's final hidden state (the `h` of `y, h = gru(x)`) only equals the offline value once the whole sequence has been seen — each streaming call only has an intermediate value — so only the graph `output` (or a tuple-selecting `getitem`) may use it.
 
 ## 2. Where it lives in the code
 
@@ -377,11 +377,13 @@ Deep output lengths are about `L/32`; 7 more input frames may leave them unchang
 `t = 0` coincides with `b = 0` (the default `batch_dim = 0`), so lines 169-170 set `b` to `None`: the batch run is silently skipped, every node's `batch` and `batch_dim` are `None`, and every state shape uses concrete sizes instead of `'B'`. Passing `batch_dim=None` explicitly states the same intent.
 </details>
 
-**E4.** `x + torch.arange(x.size(-1))` — which rule rejects it first, and with what message? Try it (`model_zoo/unsupported.py:77-79`).
+**E4.** `x + torch.arange(1, x.size(-1) + 1)` — which rule rejects it first, and with what message? And why does `x + torch.arange(x.size(-1))` stream? Try both (`model_zoo/positions.py:169-175`).
 
 <details><summary>Answer</summary>
 
-`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/handlers/names.py:66`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/handlers/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using `size`'s `dyn_time` integer without being on the allow-list, so the message is `node 'arange': uses the dynamic time length from 'size' (only view/reshape/expand may)`.
+`arange` is in the registry's forbidden list `_FORBIDDEN_FNS` (`registry/handlers/names.py:66`, "arange over a dynamic length"), but that handler only raises when the node has a time-bearing *tensor* input (`registry/handlers/helpers.py:93-95`), and `arange`'s argument is an integer. One step earlier, the dynamic-length rule at `axis.py:275-284` sees `arange` using a `dyn_time` integer without being on the allow-list: `size`'s length went through `+ 1`, and integer arithmetic keeps the tag (`_int_arith`). So the message is `node 'arange': uses the dynamic time length from 'add' (only view/reshape/expand may)`.
+
+`arange(x.size(-1))` never gets that far: before the analysis, `streamization/positions.py` rewrites an `arange(0, T, 1)` whose `T` is a time length into `cumsum(ones) - 1`, a running count of the frames (a SCAN with an int64 accumulator). `arange(1, T + 1)` holds the same values plus one, but the rewrite only takes the exact form and leaves everything else to the rules of this chapter.
 </details>
 
 ## Next

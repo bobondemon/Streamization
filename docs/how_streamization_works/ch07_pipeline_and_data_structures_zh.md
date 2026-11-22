@@ -61,7 +61,7 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 | 攜帶的 tensor | `temporal.py:55-105` `StateSpec` | 由 `analysis.py:181-186` `_mk_state` 建立 |
 | 每個 node 的紀錄 | `temporal.py:117-159` `NodeInfo` | 在 `axis.py:358-360` 建立 |
 | 結果 | `temporal.py:162-191` `StreamizeResult` | `init_state`、`runner` |
-| 結果的額外屬性 | `__init__.py:68-71` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
+| 結果的額外屬性 | `__init__.py:70-73` | `input_shape`、`input_dtype`、`batch_dim`、`output_time_dims` |
 | 例外 | `streamization/errors.py:5-33` | 基底 + 3 個子類別，都帶 `(node, reason)` |
 
 ### 2.1 逐行讀 `streamize()`
@@ -69,13 +69,14 @@ state 的 shape 以「符號」儲存：`('B', 8, 'T')` 表示「batch、8 個 c
 主體是每個階段一行，另加幾行給來自 `torch.export` 與量化的 graph 做準備：
 
 ```python
-# streamization/__init__.py:49-61
+# streamization/__init__.py:50-63
 if isinstance(model, torch.export.ExportedProgram):
     model = exported_module(model)
 gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
 gm = normalize_exported(gm)
-with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
+with _buffers_preserved(gm):      # the mask sub-graphs and the position probes run at probe lengths
     gm = banded_sdpa_as_window(gm, example_input, time_dim)
+    gm = positions_as_frame_index(gm, example_input, time_dim, batch_dim, length_step)
 if subpixel_convtranspose is not False:
     from .rewrite import subpixel_convtranspose as subpixel
     gm = subpixel(gm, only_quantized=subpixel_convtranspose is None)
@@ -85,18 +86,19 @@ with _buffers_preserved(gm):      # the shape probes run the graph: keep observe
     fwd, fls = build_graphs(gm, an)
 ```
 
-* 第 49-52 行，階段 0：`ExportedProgram` 先取出它的 module，`nn.Module` 先 trace（第 2 章），已經是 `GraphModule` 就直接用。接著 `normalize_exported` 移除 `torch.export` 在 op 周圍加上的東西 — 執行期的 shape guard、assert node、pytree 輸出 codegen — 其他 graph 則原樣回傳（`docs/pt2e.md`）。
-* 第 53-54 行：沿時間的融合 `scaled_dot_product_attention`，若 `attn_mask` 只由序列長度算出、且是同一條有界的 Toeplitz 帶（滑動視窗、相對位置 bias），就改寫成 `window_attention`（`streamization/sdpa_rewrite.py`，第 18 章）。mask 子圖會在幾個探測長度下求值，和後面的階段同理包在 `_buffers_preserved` 裡。其他 graph 原封不動。
-* 第 55-57 行：在量化（`convert_pt2e`）的 graph 裡，weight 是 dequantize 過的 int8 常數的 transposed conv，會被改寫成 sub-pixel 形式 — 一個 conv 加上交錯，整數運算相同但沒有 overlap-add（`streamization/rewrite.py`、`docs/pt2e.md`）。float 的 graph 不受影響。
-* 第 58 行：接下來三個階段會把模型跑好幾次（第 8 章的 shape probe）；`_buffers_preserved` 事後把每個 buffer 放回去，所以 graph 裡的量化 observer 不會被 probe 的輸入校正。
-* 第 59 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
-* 第 60 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。`int_state` 讓由 `dequantize` 餵入的 state 存整數幀（第 11 章）。
-* 第 61 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
+* 第 50-53 行，階段 0：`ExportedProgram` 先取出它的 module，`nn.Module` 先 trace（第 2 章），已經是 `GraphModule` 就直接用。接著 `normalize_exported` 移除 `torch.export` 在 op 周圍加上的東西 — 執行期的 shape guard、assert node、pytree 輸出 codegen — 其他 graph 則原樣回傳（`docs/pt2e.md`）。
+* 第 54-55 行：沿時間的融合 `scaled_dot_product_attention`，若 `attn_mask` 只由序列長度算出、且是同一條有界的 Toeplitz 帶（滑動視窗、相對位置 bias），就改寫成 `window_attention`（`streamization/sdpa_rewrite.py`，第 18 章）。mask 子圖會在幾個探測長度下求值，和後面的階段同理包在 `_buffers_preserved` 裡。其他 graph 原封不動。
+* 第 56 行：沿時間的絕對位置 — `arange(T)` 與切到長度的表（`pe[:T]`）— 改寫成 int64 的幀計數器 `cumsum(ones) - 1`（以 `Kind.SCAN` 串流），以及用它做的 `index_select`（`streamization/positions.py`，第 18 章）。哪一維是時間，由第 8 章的 shape probe 在改寫前的 graph 上判斷。它排在 SDPA 改寫之後，所以用來建 attention mask 的 `arange` 仍會先在那裡被當成帶狀讀取。沒有這類 `arange` / 切片的 graph 原封不動。
+* 第 57-59 行：在量化（`convert_pt2e`）的 graph 裡，weight 是 dequantize 過的 int8 常數的 transposed conv，會被改寫成 sub-pixel 形式 — 一個 conv 加上交錯，整數運算相同但沒有 overlap-add（`streamization/rewrite.py`、`docs/pt2e.md`）。float 的 graph 不受影響。
+* 第 60 行：接下來三個階段會把模型跑好幾次（第 8 章的 shape probe）；`_buffers_preserved` 事後把每個 buffer 放回去，所以 graph 裡的量化 observer 不會被 probe 的輸入校正。
+* 第 61 行，階段 1：找出每個 node 的時間軸，並分類成 `TemporalSpec`，產生 `infos`（第 8、9 章）。
+* 第 62 行，階段 2：算出 `S, a, b`、`N(T)`、state（第 10、11 章），結果是一個 `Analysis` 物件。`int_state` 讓由 `dequantize` 餵入的 state 存整數幀（第 11 章）。
+* 第 63 行，階段 3：建出 forward 與 flush 兩個 `GraphModule`（第 12、13 章）。
 
 接著找出 graph 每個「輸出」的時間維。`out_node.args[0]` 可能是一個 tensor、一個 tuple 或更深的巢狀結構，所以用 `tree_map` 走訪它，把每個 `Node` 換成它的 `out_time_dim`，不是 node 的換成 `None`：
 
 ```python
-# streamization/__init__.py:62-65
+# streamization/__init__.py:64-67
 x = example_input[0] if isinstance(example_input, (tuple, list)) else example_input
 t = time_dim + x.dim() if time_dim < 0 else time_dim
 out_node = next(n for n in gm.graph.nodes if n.op == "output")
@@ -108,7 +110,7 @@ CRNN 得到的是整數 `1`；若模型回傳 GRU 的 `(y, h)`，則是 `(1, Non
 最後組裝結果。它分兩步：報表 `Report.from_analysis(an, res)` 會實際跑串流 graph 來量 working buffer（第 6、14 章），所以需要一個已經建好的結果物件 — 因此先用 `analysis=None` 建出 `res`，最後再補上報表：
 
 ```python
-# streamization/__init__.py:66-73
+# streamization/__init__.py:68-75
 res = StreamizeResult(forward_gm=fwd, flush_gm=fls, state_specs=an.state_specs, hop=an.hop, min_hop=an.min_hop,
                       analysis=None, example_batch=an.example_batch, time_dim=t)
 res.input_shape = tuple(x.shape)
@@ -156,7 +158,7 @@ extra: dict = field(default_factory=dict)
 | 鍵 | 設定處 | 讀取處 | 意義 |
 |---|---|---|---|
 | `placeholder` | `registry/core.py:137` | `axis.py:236`、`analysis.py:113, 194, 381` | 這是 graph 的輸入；`S = 1, a = b = 0` |
-| `output` | `registry/handlers/pointwise.py:276` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
+| `output` | `registry/handlers/pointwise.py:338` | `axis.py:230`、`analysis.py:111, 192` | 這是 `output` node；每個分析 pass 都跳過它 |
 | `outputs` | `registry/handlers/recurrent.py:38`（RNN） | `registry/handlers/context.py:46`, `registry/handlers/shape.py:25`、`axis.py:235, 341`、`analysis.py:119` | 回傳 tuple 的 node：每個元素的時間維，如 GRU 的 `[1, None]` |
 | `final_state_outputs`、`final_state` | `registry/handlers/recurrent.py:38`, `registry/handlers/shape.py:32, 36` | `axis.py:342` | RNN 的最終 hidden state：只能被當成 graph 的輸出回傳，不能再被別的 op 使用（第 8 章） |
 | `dyn_time` | `registry/handlers/shape.py:42, 44, 132, 140, 156` | `axis.py:332`、`registry/handlers/shape.py:44, 140` | 一個等於（每次呼叫都會變的）時間長度的 Python int，例如 `x.size(-1)`（第 8 章） |
@@ -266,7 +268,7 @@ live_bytes_here: int = 0
 * `S, a, b` 是 `Fraction`（第 5 章）；經過 RNN 之後 `a` 是 `-inf`（float）。報表的衍生欄位就是 `NodeInfo` 上的屬性：`rate = 1/S`、`rf = b − a + 1`（或 `inf`）、`lookahead = max(b, 0)`（`:135-149`）。
 * `counts` 是第 6 章的 `N(T)` 陣列；`in_frames_per_call` / `out_frames_per_call` 是 steady state 每次呼叫的輸入 / 輸出幀數（`hop / S`，第 5 章）。
 * `needs_sync` 與 `sync_surplus` 是第 4 章合流點的資訊；`states` 是這個 node 擁有的 `StateSpec` 子清單（`analysis.py:289`）。
-* `live_bytes_here` 是唯一在分析「之後」才寫入的欄位：報表量 working buffer 時，把每個原始 node 的峰值寫回來（`report.py:107`）。
+* `live_bytes_here` 是唯一在分析「之後」才寫入的欄位：報表量 working buffer 時，把每個原始 node 的峰值寫回來（`report.py:109`）。
 
 ### 2.5 `StreamizeResult`（`temporal.py:162-191`）
 
@@ -379,7 +381,7 @@ s3_pool_fifo       (3, 8, 0) torch.float32
 s4_gru_h           (1, 3, 16) torch.float32
 ```
 
-第 1 章報表的每個數字都是這裡的某個欄位：`state_frames` 欄是該 node 帶時間軸 state 的 `steady_frames` 總和（RNN state 則顯示 `fixed`），`keeping_bytes` 欄是 `bytes_steady` 的總和（`report.py:164-165`）；摘要的 `keeping buffer = 176 bytes (steady), 208 (max)` 就是 `16+64+32+0+64` 與 `16+64+32+32+64`。`init_state(3)` 把每個 `'B'` 換成 3、每個 `'T'` 換成 `init_frames`：`c1` 的 FIFO 以 2 幀 0 padding 開始，`c2` 的是 1 幀，delay line 與 pool 的 FIFO 從空的開始，GRU state 是 `(num_layers = 1, B, 16)` 的 0。
+第 1 章報表的每個數字都是這裡的某個欄位：`state_frames` 欄是該 node 帶時間軸 state 的 `steady_frames` 總和（RNN state 則顯示 `fixed`），`keeping_bytes` 欄是 `bytes_steady` 的總和（`report.py:166-167`）；摘要的 `keeping buffer = 176 bytes (steady), 208 (max)` 就是 `16+64+32+0+64` 與 `16+64+32+32+64`。`init_state(3)` 把每個 `'B'` 換成 3、每個 `'T'` 換成 `init_frames`：`c1` 的 FIFO 以 2 幀 0 padding 開始，`c2` 的是 1 幀，delay line 與 pool 的 FIFO 從空的開始，GRU state 是 `(num_layers = 1, B, 16)` 的 0。
 
 結果物件上的其他屬性：
 
@@ -435,7 +437,7 @@ AlignmentError | node = add | reason = inputs have different frame rates (c: S=2
 
 <details><summary>參考解答</summary>
 
-`(1, None)`：`__init__.py:65` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:139-144`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
+`(1, None)`：`__init__.py:67` 的 `tree_map` 把 `y` 的 `getitem` node 換成它的 `out_time_dim` 1，把 `h` 的 `getitem_1` node（一個帶 `extra["final_state"]` 的 `CONST`）換成 `None`。`concat_outputs`（`runner.py:139-144`）沿第 1 維串接各次呼叫的 `y`，而 `h` 只保留最後一次呼叫的值（`items[-1]`）— 正好就是 offline 的最終 state。
 </details>
 
 **E3.** 給一個帶常數初始 state 的模型：`self.g(x, self.h0)`，`h0 = nn.Parameter(torch.randn(1, 2, 4))`，然後呼叫 `result.init_state(5)`。state 的 shape 是什麼？哪個 `StateSpec` 欄位解釋了它？

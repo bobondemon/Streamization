@@ -63,7 +63,7 @@ slim graph 有三個細節會影響數字，也很容易弄錯：
 | 範例 | `examples/rf_backbones.py:44-68` | 逐一 streamize、比較、印 `resnet_v1_50` 的表 |
 | 存檔報表 | `examples/output/rf_backbones/report.txt:11-22` | 8/8 表格 |
 | 測試 | `tests/test_receptive_field_reference.py:29`、`:36`、`:45`、`:54` | 表格、偏移量、`Report` 屬性、autograd row |
-| report 屬性 | `streamization/report.py:120-134` | `receptive_field`、`effective_stride`、`effective_padding` |
+| report 屬性 | `streamization/report.py:122-136` | `receptive_field`、`effective_stride`、`effective_padding` |
 
 兩種慣例並排：
 
@@ -218,7 +218,7 @@ resnet_v1_200     (1, 3, 128, 8)    1763 / 32 / 879         1763 / 32 / 879     
 | `pad_3` / `_7_conv` | (1, 1) / conv k=3 | 16 | −64 | 66 / 98 | 131 / 163 |
 | `_8` | pool k=3, s=2 | 32 | −64 | 98 + 2·16 = 130 | 195 |
 
-`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 驗證：印出報表 `rows()`（第 14 章 §1.4）中和本章有關的欄位，數字用報表的 `_fmt`（`report.py:78-89`）轉成字串（以下程式碼依序在同一個 Python session 裡執行，從 repo 根目錄）：
+`rf = 130 − (−64) + 1 = 195`、`S = 32`、`−a = 64` —— 正是參考表那一列。用 `streamize` 驗證：印出報表 `rows()`（第 14 章 §1.4）中和本章有關的欄位，數字用報表的 `_fmt`（`report.py:80-91`）轉成字串（以下程式碼依序在同一個 Python session 裡執行，從 repo 根目錄）：
 
 ```python
 import torch, torch.nn as nn, torch.fx as fx

@@ -36,7 +36,7 @@
 
 三張表放在同一個 `Registry` 物件上（`registry/tables.py:42-128`），整個 process 共用的實例是 `registry.REGISTRY`。它在 import 時由 `install_builtins`（`registry/core.py:40-45`）填好一次：先呼叫每個 op 模組的 `install(reg)`，再裝上禁止清單。import 之後有 188 個 function、143 個 method、51 個 module 項目（涵蓋 77 個型別），外加 11 個 recipe（§2.11）。在這 188 個 Python API function 之外，還有數百個給 `torch.export` graph 用的 ATen `OpOverload` 項目（`registry/handlers/aten.py`、`quant.py`）— 每個 overload 一項，所以數量隨安裝的 torch 而定；見 `docs/pt2e.md`。
 
-function 是 188 而不是把清單加總得到的 189：`torch.contiguous_format` 原本在 layout 清單裡，但它是 `memory_format` 列舉值、不可呼叫，永遠不可能是 call target。
+function 是 192 而不是把清單加總得到的 193：`torch.contiguous_format` 原本在 layout 清單裡，但它是 `memory_format` 列舉值、不可呼叫，永遠不可能是 call target。
 
 ### 1.3 一個 handler 的骨架
 
@@ -80,7 +80,8 @@ registry/
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`、`h0` |
 | 索引 / shape 整數 | `registry/handlers/shape.py:18-102` `_getitem`、`registry/handlers/shape.py:105-115` `_getattr`、`registry/handlers/shape.py:124-133` `_size`、`registry/handlers/shape.py:136-141` `_int_arith` | `_int_arith` 負責 `_INT_ARITH_FNS`（`registry/handlers/names.py:20-21`）裡的 `operator.*` 算術，並保留 `dyn_time`，見 §2.8 |
-| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:105-112` `_linear`、`registry/handlers/pointwise.py:115-136` `_matmul`、`registry/handlers/pointwise.py:118-165` norm / softmax / GLU | |
+| 帶 `dim` 的 op | `registry/handlers/pointwise.py:25-52` `_dim_op`、`registry/handlers/pointwise.py:105-112` `_linear`、`registry/handlers/pointwise.py:115-136` `_matmul`、`registry/handlers/pointwise.py:251-329` norm / softmax / GLU | |
+| 查表 | `registry/handlers/pointwise.py:139-156` `lookup_spec`、`registry/handlers/pointwise.py:159-184` `_embedding*` / `_index_select`、`registry/handlers/pointwise.py:187-198` `_outer` | 以帶時間的 index 查不帶時間的表；見 ch18 §1.3 |
 | 表 | `registry/handlers/names.py` 清單；各 op 模組的 `install(reg)` | |
 | registry 物件 | `registry/tables.py:42-128` `Registry`、priority band `:23-26` | |
 | 擴充 API | `registry/core.py:76-118` `register_pointwise`、`register_handler`、`handler_for`、`scoped` | |
@@ -394,9 +395,9 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
 
 * `_linear`（`registry/handlers/pointwise.py:105-112`）：`Linear` 作用在最後一維，所以時間在最後一維時拒絕 — 那等於把所有幀混成一個向量。
 * `_matmul`（`registry/handlers/pointwise.py:115-136`）：兩個運算元都帶時間時，時間必須是兩者的 batch 維（不能是矩陣的兩維之一）而且對齊；只有一個帶時間時，時間不能是被加總的那一維（`x` 的最後一維、`y` 的倒數第二維）。
-* `_batchnorm`（`registry/handlers/pointwise.py:189-192`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
-* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:207-227`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
-* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:249-267`）：`dim` 是時間就拒絕。
+* `_batchnorm`（`registry/handlers/pointwise.py:251-254`）：training 模式用當下 batch（包含所有幀）的統計量，拒絕；eval 模式是逐元素的仿射變換。
+* `_layernorm_module` / `_layernorm_fn`（`registry/handlers/pointwise.py:269-289`）：正規化的是最後 `len(normalized_shape)` 維，時間落在其中就拒絕。
+* `_softmax_module`、`_glu_module`（`registry/handlers/pointwise.py:311-329`）：`dim` 是時間就拒絕。
 
 ### 2.10 表、分派與擴充
 

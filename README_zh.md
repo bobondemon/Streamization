@@ -98,9 +98,10 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * 有界視窗的 attention：`streamization.WindowAttention(embed_dim, num_heads, past, future=0)`（batch-first，`time_dim=1`）與函式形式的 `window_attention(q, k, v, past, future)`（`(..., T, D)`）。第 `i` 幀看第 `i - past .. i + future` 幀；它由 `F.pad` 與 `Tensor.unfold`（一般的 window op）組成，softmax 在視窗維上，所以 state 是最近 `past + future` 幀的 key / value，`future` 幀的 lookahead 讓輸出延遲那麼多。`past` 必須是有限整數：純因果 attention 也是精確的，但 cache 會隨序列變長，所以拒絕
 * 沒有任何一幀去看別的幀時，融合的 `F.scaled_dot_product_attention`（以及 export 圖裡的 ATen 形式）：時間在 q、k、v 的 batch 維（幀內的 attention，例如跨頻率 bin），或只在 q 的 query 軸、key / value 不帶時間（每一幀去查一個固定的 memory）。時間在 key 軸、沿時間的 `is_causal=True`、`dropout_p > 0` 仍然拒絕
 * 沿時間的融合 self-attention，若 `attn_mask` 是只由長度算出的有界帶狀（用 `arange` 手刻的滑動視窗、經 `torch.export` 的 `self.band[:T, :T]`、每個 head 不同的 ALiBi bias）：`streamize` 會在幾個長度下檢查 mask，並把這個 op 精確地改寫成 `window_attention(q, k, v, past, future, bias=..., scale=...)`。不是這種帶狀的 mask 會在 SDPA node 上連同原因一起被拒絕。帶這種 mask 的 `nn.MultiheadAttention` 經 `export_for_streaming` 可以串流（fx 無法 trace 這個 module）
+* 沿時間的絕對位置：`T` 是時間長度時的 `torch.arange(T)`（正弦位置編碼、rotary / RoPE 的角度、`Embedding(arange(T))`），以及切到長度的表（`self.pe[:, :T]`，學出來的表或經 `torch.export` 的正弦表）。`streamize` 會把兩者改寫成 int64 的幀計數器（已送入幀數的累加，`Kind.SCAN`，串流多長都精確）以及用它做的 `index_select`，所以有界 attention 前先對 q / k 做 RoPE 也能精確串流。切片的表會限制串流的長度，就像它限制 offline 模型一樣。（以長度切片的 *buffer* 會讓 `fx.symbolic_trace` 本身失敗；請用 `export_for_streaming` 匯出模型，或把表留成 parameter。）以帶時間的 index 做的 `nn.Embedding` / `index_select`，以及只有一個向量帶時間的 `torch.outer`，沿時間都是 pointwise
 * 時間是 batch 維（幀被摺進 batch）時的 `GroupNorm` / `InstanceNorm`；`max / min / median(dim)` 的 `(values, indices)`；`zeros_like / ones_like / full_like`；`weight_norm`（`export_for_streaming` 時烘進權重）
 
-以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
+以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、`arange(0, T)` / `table[:T]` 以外的位置寫法，例如 `arange(1, T + 1)` 或 attention mask 之外的兩兩偏移）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
 ## 教它你自己的 op
 
@@ -191,7 +192,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 
 ## Model zoo
 
-`model_zoo/` 有 147 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
+`model_zoo/` 有 156 個模型（conv、pool、residual、layout、RNN、transposed conv / upsample、語音風格的組合模型、位置編碼與 RoPE、pre-trained Demucs 與 GTCRN adapter、下面 receptive-field 驗證用的影像 backbone，以及必須被拒絕的模型）。`tests/test_model_zoo.py` 用多種 hop（1、最小、倍數、非倍數、隨機切塊）串流每一個模型，並檢查與 offline 模型 `allclose` 且長度完全一致；端到端的逐步示範見 `examples/crnn.py`。
 
 ```bash
 .venv/bin/python -m pytest -p no:logging -p no:warnings                  # 全套測試（數分鐘）

@@ -6,7 +6,7 @@ Every term of the course, alphabetically (symbols are sorted by their letter: `a
 
 ## B.1 Reading the report: column index
 
-Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/report.py:185-209`; rows built by `rows()`, `:149-168`) and the glossary term it corresponds to:
+Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/report.py:187-211`; rows built by `rows()`, `:149-168`) and the glossary term it corresponds to:
 
 | column | content | term |
 |---|---|---|
@@ -66,8 +66,8 @@ Each column of `print(result.analysis)` (`Report.to_table()`, `streamization/rep
 
 | term | definition | see |
 |---|---|---|
-| effective padding | Distill's `P_0`: how far before the anchor the receptive field starts. In this repo `−a` of the output (`Report.effective_padding`, `None` after an RNN). `report.py:128-134`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
-| effective stride | Distill's `S_0 = Π s_i`; identical to this repo's `S` (`Report.effective_stride`). `report.py:123-126`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
+| effective padding | Distill's `P_0`: how far before the anchor the receptive field starts. In this repo `−a` of the output (`Report.effective_padding`, `None` after an RNN). `report.py:130-136`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
+| effective stride | Distill's `S_0 = Π s_i`; identical to this repo's `S` (`Report.effective_stride`). `report.py:125-128`. | [ch03 §1.4](ch03_receptive_field_single_path.md), [ch17 §1.2](ch17_case_study_rf_backbones.md) |
 
 ### F
 

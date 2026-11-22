@@ -6,7 +6,7 @@
 
 ## B.1 讀報表：欄位索引
 
-`print(result.analysis)`（`Report.to_table()`，`streamization/report.py:185-209`；每列由 `rows()` 產生，`:149-168`）的每一欄對應到下面的哪個名詞：
+`print(result.analysis)`（`Report.to_table()`，`streamization/report.py:187-211`；每列由 `rows()` 產生，`:149-168`）的每一欄對應到下面的哪個名詞：
 
 | 欄位 | 內容 | 名詞 |
 |---|---|---|
@@ -66,8 +66,8 @@
 
 | 名詞 | 定義 | 參見 |
 |---|---|---|
-| effective padding（有效填補） | Distill 的 `P_0`：receptive field 從錨點往前多遠開始。本 repo 中是輸出的 `−a`（`Report.effective_padding`；RNN 之後為 `None`）。`report.py:128-134`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
-| effective stride（有效步幅） | Distill 的 `S_0 = Π s_i`；與本 repo 的 `S` 完全相同（`Report.effective_stride`）。`report.py:123-126`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
+| effective padding（有效填補） | Distill 的 `P_0`：receptive field 從錨點往前多遠開始。本 repo 中是輸出的 `−a`（`Report.effective_padding`；RNN 之後為 `None`）。`report.py:130-136`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
+| effective stride（有效步幅） | Distill 的 `S_0 = Π s_i`；與本 repo 的 `S` 完全相同（`Report.effective_stride`）。`report.py:125-128`。 | [ch03 §1.4](ch03_receptive_field_single_path_zh.md)、[ch17 §1.2](ch17_case_study_rf_backbones_zh.md) |
 
 ### F
 
