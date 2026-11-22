@@ -166,7 +166,7 @@
   "torch._ops.aten.aten::einsum": "forbidden(reason='einsum is not supported in v1')",
   "torch._ops.aten.aten::einsum.sublist": "forbidden(reason='einsum is not supported in v1')",
   "torch._ops.aten.aten::elu": "elementwisespec",
-  "torch._ops.aten.aten::embedding": "forbidden(reason='Embedding not supported')",
+  "torch._ops.aten.aten::embedding": "embedding",
   "torch._ops.aten.aten::empty.memory_format": "constspec",
   "torch._ops.aten.aten::empty_like": "elementwisespec",
   "torch._ops.aten.aten::eq": "elementwisespec",
@@ -233,6 +233,7 @@
   "torch._ops.aten.aten::ge.int_float": "elementwisespec",
   "torch._ops.aten.aten::ge.str": "elementwisespec",
   "torch._ops.aten.aten::gelu": "elementwisespec",
+  "torch._ops.aten.aten::ger": "outer",
   "torch._ops.aten.aten::glu": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::group_norm": "persamplenorm(minrank=2, what='GroupNorm')",
   "torch._ops.aten.aten::gru.input": "rnnfn(lstm=False)",
@@ -260,7 +261,7 @@
   "torch._ops.aten.aten::index.list_int": "forbidden(reason='tensor-valued indexing is not supported')",
   "torch._ops.aten.aten::index.list_str": "forbidden(reason='tensor-valued indexing is not supported')",
   "torch._ops.aten.aten::index.str": "forbidden(reason='tensor-valued indexing is not supported')",
-  "torch._ops.aten.aten::index_select": "forbidden(reason='index_select is not supported')",
+  "torch._ops.aten.aten::index_select": "indexselect",
   "torch._ops.aten.aten::instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch._ops.aten.aten::isnan": "elementwisespec",
   "torch._ops.aten.aten::isnan.complex": "elementwisespec",
@@ -406,6 +407,7 @@
   "torch._ops.aten.aten::numpy_T.a": "layoutspec",
   "torch._ops.aten.aten::ones": "constspec",
   "torch._ops.aten.aten::ones_like": "elementwisespec",
+  "torch._ops.aten.aten::outer": "outer",
   "torch._ops.aten.aten::pad": "padfn",
   "torch._ops.aten.aten::permute": "layoutspec",
   "torch._ops.aten.aten::pixel_shuffle": "forbidden(reason='PixelShuffle not supported')",
@@ -665,7 +667,7 @@
   "torch._ops.aten.packet.aten::dropout": "elementwisespec",
   "torch._ops.aten.packet.aten::einsum": "forbidden(reason='einsum is not supported in v1')",
   "torch._ops.aten.packet.aten::elu": "elementwisespec",
-  "torch._ops.aten.packet.aten::embedding": "forbidden(reason='Embedding not supported')",
+  "torch._ops.aten.packet.aten::embedding": "embedding",
   "torch._ops.aten.packet.aten::empty": "constspec",
   "torch._ops.aten.packet.aten::empty_like": "elementwisespec",
   "torch._ops.aten.packet.aten::eq": "elementwisespec",
@@ -688,6 +690,7 @@
   "torch._ops.aten.packet.aten::gather": "forbidden(reason='gather/scatter are not supported')",
   "torch._ops.aten.packet.aten::ge": "elementwisespec",
   "torch._ops.aten.packet.aten::gelu": "elementwisespec",
+  "torch._ops.aten.packet.aten::ger": "outer",
   "torch._ops.aten.packet.aten::glu": "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::group_norm": "persamplenorm(minrank=2, what='GroupNorm')",
   "torch._ops.aten.packet.aten::gru_cell": "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')",
@@ -700,7 +703,7 @@
   "torch._ops.aten.packet.aten::im2col": "forbidden(reason='fold/unfold are not supported')",
   "torch._ops.aten.packet.aten::imag": "layoutspec",
   "torch._ops.aten.packet.aten::index": "forbidden(reason='tensor-valued indexing is not supported')",
-  "torch._ops.aten.packet.aten::index_select": "forbidden(reason='index_select is not supported')",
+  "torch._ops.aten.packet.aten::index_select": "indexselect",
   "torch._ops.aten.packet.aten::instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch._ops.aten.packet.aten::isnan": "elementwisespec",
   "torch._ops.aten.packet.aten::istft": "forbidden(reason='istft is not streamable')",
@@ -751,6 +754,7 @@
   "torch._ops.aten.packet.aten::numpy_T": "layoutspec",
   "torch._ops.aten.packet.aten::ones": "constspec",
   "torch._ops.aten.packet.aten::ones_like": "elementwisespec",
+  "torch._ops.aten.packet.aten::outer": "outer",
   "torch._ops.aten.packet.aten::pad": "padfn",
   "torch._ops.aten.packet.aten::permute": "layoutspec",
   "torch._ops.aten.packet.aten::pixel_shuffle": "forbidden(reason='PixelShuffle not supported')",
@@ -893,6 +897,7 @@
   "torch.div": "elementwisespec",
   "torch.dropout": "elementwisespec",
   "torch.einsum": "forbidden(reason='einsum is not supported in v1')",
+  "torch.embedding": "embedding",
   "torch.eq": "elementwisespec",
   "torch.erf": "elementwisespec",
   "torch.exp": "elementwisespec",
@@ -904,10 +909,11 @@
   "torch.full_like": "elementwisespec",
   "torch.gather": "forbidden(reason='gather/scatter are not supported')",
   "torch.ge": "elementwisespec",
+  "torch.ger": "outer",
   "torch.gt": "elementwisespec",
   "torch.hypot": "elementwisespec",
   "torch.imag": "layoutspec",
-  "torch.index_select": "forbidden(reason='index_select is not supported')",
+  "torch.index_select": "indexselect",
   "torch.isnan": "elementwisespec",
   "torch.istft": "forbidden(reason='istft is not streamable')",
   "torch.le": "elementwisespec",
@@ -942,6 +948,7 @@
   "torch.nn.functional.celu": "elementwisespec",
   "torch.nn.functional.dropout": "elementwisespec",
   "torch.nn.functional.elu": "elementwisespec",
+  "torch.nn.functional.embedding": "embeddingfn",
   "torch.nn.functional.fold": "forbidden(reason='fold/unfold are not supported')",
   "torch.nn.functional.gelu": "elementwisespec",
   "torch.nn.functional.glu": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
@@ -979,6 +986,7 @@
   "torch.nn.functional.upsample": "interpolatefn",
   "torch.norm": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch.ones_like": "elementwisespec",
+  "torch.outer": "outer",
   "torch.permute": "layoutspec",
   "torch.polar": "elementwisespec",
   "torch.pow": "elementwisespec",
@@ -1496,6 +1504,34 @@
     "time_inputs"
    ]
   ],
+  "embedding": [
+   "embedding",
+   [],
+   [
+    "indices",
+    "torch.embedding(weight, indices, ...) and aten.embedding: the table comes first. (An exported max_norm is a\n    separate in-place `embedding_renorm_` node, which stays unknown.)",
+    "weight"
+   ]
+  ],
+  "embeddingfn": [
+   "embeddingfn",
+   [],
+   [
+    "F.embedding(input, weight, padding_idx, max_norm, ...), which fx keeps as one call.",
+    "embedding with max_norm renormalises the table in place on every call",
+    "input",
+    "max_norm",
+    "weight"
+   ]
+  ],
+  "embeddingmodule": [
+   "embeddingmodule",
+   [],
+   [
+    "Embedding with max_norm renormalises the table in place on every call",
+    "input"
+   ]
+  ],
   "fakequant": [
    "fakequant",
    [],
@@ -1573,16 +1609,6 @@
     [
      "reason",
      "ChannelShuffle not supported"
-    ]
-   ],
-   []
-  ],
-  "forbidden(reason='Embedding not supported')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "Embedding not supported"
     ]
    ],
    []
@@ -1713,16 +1739,6 @@
     [
      "reason",
      "gather/scatter are not supported"
-    ]
-   ],
-   []
-  ],
-  "forbidden(reason='index_select is not supported')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "index_select is not supported"
     ]
    ],
    []
@@ -1937,6 +1953,17 @@
     "group-wise quantization is only supported on weights"
    ]
   ],
+  "indexselect": [
+   "indexselect",
+   [],
+   [
+    "dim",
+    "dynamic dim argument",
+    "index",
+    "index_select(input, dim, index), also as a method and as aten.index_select.",
+    "input"
+   ]
+  ],
   "inplace": [
    "inplace",
    [],
@@ -2034,6 +2061,16 @@
     "ch_axis",
     "observer ",
     "per-channel observer along the time axis"
+   ]
+  ],
+  "outer": [
+   "outer",
+   [],
+   [
+    "outer product of two time-bearing vectors",
+    "outer(a, b) = a[:, None] * b[None, :]: pointwise along the time axis of the one vector that has it.",
+    "time axis lost in outer",
+    "time_inputs"
    ]
   ],
   "padfn": [
@@ -2594,7 +2631,7 @@
   "gt": "elementwisespec",
   "half": "elementwisespec",
   "imag": "layoutspec",
-  "index_select": "forbidden(reason='index_select is not supported')",
+  "index_select": "indexselect",
   "int": "elementwisespec",
   "item": "forbidden(reason='item() is not supported')",
   "le": "elementwisespec",
@@ -2627,6 +2664,7 @@
   "norm": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "numel": "numelmethod",
   "numpy": "forbidden(reason='numpy() is not supported')",
+  "outer": "outer",
   "permute": "layoutspec",
   "pow": "elementwisespec",
   "prod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
@@ -2993,7 +3031,7 @@
    [
     "torch.nn.modules.sparse.Embedding"
    ],
-   "forbidden(reason='Embedding not supported')"
+   "embeddingmodule"
   ],
   [
    [

@@ -29,7 +29,8 @@ from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
-from .pointwise import _batchnorm_fn, _dim_op, _cumsum, _layernorm_fn, _linear, _matmul, _sdpa, _per_sample_norm, _stack
+from .pointwise import (_batchnorm_fn, _dim_op, _cumsum, _embedding, _index_select, _layernorm_fn, _linear, _matmul, _outer, _sdpa,
+                        _per_sample_norm, _stack)
 from .resample import _convt_fn, upsample_spec
 from .shape import _flatten, _size, _view
 from .window import _conv_fn, _pad_fn, _pad_spec, _pool_fn, _unfold
@@ -99,7 +100,7 @@ _FORBIDDEN = {
     "fft_fft": "fft over time is not streamable", "fft_rfft": "fft over time is not streamable",
     "stft": "stft over time is not streamable", "istft": "istft is not streamable",
     "gather": "gather/scatter are not supported", "scatter": "gather/scatter are not supported",
-    "index_select": "index_select is not supported", "index": "tensor-valued indexing is not supported",
+    "index": "tensor-valued indexing is not supported",
     "sort": "sort is not supported", "topk": "topk is not supported",
     "repeat": "repeat is not supported", "repeat_interleave": "repeat_interleave is not supported",
     "tile": "tile is not supported", "_local_scalar_dense": "item() is not supported",
@@ -110,7 +111,6 @@ _FORBIDDEN = {
     "replication_pad1d": "replication pad", "replication_pad2d": "replication pad",
     "_pad_circular": "circular pad",
     "pixel_shuffle": "PixelShuffle not supported", "channel_shuffle": "ChannelShuffle not supported",
-    "embedding": "Embedding not supported",
     "lstm_cell": "*Cell modules: use nn.LSTM/GRU/RNN", "gru_cell": "*Cell modules: use nn.LSTM/GRU/RNN",
     "rnn_tanh_cell": "*Cell modules: use nn.LSTM/GRU/RNN", "rnn_relu_cell": "*Cell modules: use nn.LSTM/GRU/RNN",
 }
@@ -253,6 +253,9 @@ def install(reg) -> None:
     each(["scaled_dot_product_attention"], _sdpa)
     each(["layer_norm"], _layernorm_fn)
     each(["cumsum"], _cumsum)
+    each(["embedding"], _embedding)
+    each(["index_select"], _index_select)
+    each(["outer", "ger"], _outer)
     each(["group_norm"], _per_sample_norm("GroupNorm", 2))
     each(["instance_norm"], _per_sample_norm("InstanceNorm", 3))
     each(["batch_norm"], _batchnorm_fn(5))

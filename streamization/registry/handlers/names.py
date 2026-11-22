@@ -69,12 +69,12 @@ _FORBIDDEN_FNS = {
     F.fold: "fold/unfold are not supported", F.unfold: "fold/unfold are not supported",
     torch.fft.fft: "fft over time is not streamable", torch.stft: "stft over time is not streamable",
     torch.istft: "istft is not streamable", torch.gather: "gather/scatter are not supported",
-    torch.index_select: "index_select is not supported", torch.sort: "sort is not supported", torch.topk: "topk is not supported",
+    torch.sort: "sort is not supported", torch.topk: "topk is not supported",
 }
 _FORBIDDEN_METHODS = {"split": "split/chunk/unbind are not supported in v1", "chunk": "split/chunk/unbind are not supported in v1",
                       "unbind": "split/chunk/unbind are not supported in v1",
                       "sort": "sort is not supported", "topk": "topk is not supported", "gather": "gather is not supported",
-                      "index_select": "index_select is not supported", "repeat": "repeat is not supported",
+                      "repeat": "repeat is not supported",
                       "repeat_interleave": "repeat_interleave is not supported", "tile": "tile is not supported",
                       "item": "item() is not supported", "tolist": "tolist() is not supported", "numpy": "numpy() is not supported"}
 _FORBIDDEN_MODULES = {
@@ -89,6 +89,6 @@ _FORBIDDEN_MODULES = {
     nn.ReplicationPad1d: "replication pad", nn.ReplicationPad2d: "replication pad",
     nn.CircularPad1d: "circular pad", nn.CircularPad2d: "circular pad",
     nn.PixelShuffle: "PixelShuffle not supported", nn.ChannelShuffle: "ChannelShuffle not supported",
-    nn.Embedding: "Embedding not supported", nn.LSTMCell: "*Cell modules: use nn.LSTM/GRU/RNN",
+    nn.LSTMCell: "*Cell modules: use nn.LSTM/GRU/RNN",
     nn.GRUCell: "*Cell modules: use nn.LSTM/GRU/RNN", nn.RNNCell: "*Cell modules: use nn.LSTM/GRU/RNN",
 }
