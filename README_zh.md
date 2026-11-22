@@ -87,6 +87,7 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 ## 支援的 op（v1）
 
 * pointwise：activation、BatchNorm（eval）、非時間維上的 LayerNorm / Linear / softmax / reduction、與常數廣播的逐元素運算、dropout（eval）
+* in-place 寫入（獨立一行的 `a.add_(1)`、`torch.relu_`、`F.relu(a, inplace=True)`、`inplace=True` 的 module、`out=a`）：之後讀這個 tensor 的 op 會和 offline 一樣看到寫入後的值，也絕不會寫進呼叫端的 chunk
 * layout：`transpose / permute / view / reshape / flatten / unsqueeze / squeeze / contiguous / getitem`（時間軸的裁切 `x[..., c:]`、`x[..., :-c]` 變成 delay / hold state）
 * window：`Conv1d / Conv2d`、`MaxPool / AvgPool`（1d / 2d）、`F.pad`、`ConstantPad*` — 時間可以是任一空間軸
 * 多輸入 op（`add`、`mul`、`cat`、`stack`、`where`…），自動分支對齊
@@ -100,7 +101,7 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * 沿時間的融合 self-attention，若 `attn_mask` 是只由長度算出的有界帶狀（用 `arange` 手刻的滑動視窗、經 `torch.export` 的 `self.band[:T, :T]`、每個 head 不同的 ALiBi bias）：`streamize` 會在幾個長度下檢查 mask，並把這個 op 精確地改寫成 `window_attention(q, k, v, past, future, bias=..., scale=...)`。不是這種帶狀的 mask 會在 SDPA node 上連同原因一起被拒絕。帶這種 mask 的 `nn.MultiheadAttention` 經 `export_for_streaming` 可以串流（fx 無法 trace 這個 module）
 * 時間是 batch 維（幀被摺進 batch）時的 `GroupNorm` / `InstanceNorm`；`max / min / median(dim)` 的 `(values, indices)`；`zeros_like / ones_like / full_like`；`weight_norm`（`export_for_streaming` 時烘進權重）
 
-以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
+以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、位置 `arange`）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`、會透過另一個 tensor（view、`detach`、被寫 view 的 base）讀到或會改動模型所讀模組狀態的 in-place 寫入（`x * self.p.clamp_(0)`：請改用 `clamp`）、改成 out-of-place 就會改變 dtype 的 `+=`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
 ## 教它你自己的 op
 
@@ -239,6 +240,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 * 「精確」指的是 fp32 下的 `torch.allclose(rtol=1e-5, atol=1e-6)`（不同 chunk 長度可能走到不同的 kernel）。
 * warm-up 期間 shape 會變；warm-up 之後且 hop 是 `min_hop` 的倍數時 shape 固定。
 * 只支援一個帶時間軸的 tensor 輸入；`init_state` 的 batch 大小預設為範例輸入的。
+* 對 tensor 做 `+=` 是一次寫入，但 `fx.symbolic_trace` 會把它記成 `a = a + b`：把 `nn.Module` 交給 `streamize`，會看到這次寫入的別名就會被拒絕；你自己 trace 的圖裡，這次寫入已經消失。leaf module 內部繞過 version counter 的寫入（`x.data`、numpy）同樣看不到。
 * export / 量化後的 graph 另有限制：見 [docs/pt2e_zh.md](docs/pt2e_zh.md#限制)。
 * receptive-field 的區間界限在整數 stride 的路徑上是緊的，跨分數 rate 時是超集合。
 

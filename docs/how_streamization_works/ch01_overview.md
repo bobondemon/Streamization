@@ -65,7 +65,7 @@ y_tail = runner.flush()         # end of stream: emits the remaining frames
 
 ### 1.4 The six-stage pipeline
 
-Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:48-71`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
+Tracing and stages (1)–(4) happen inside `streamize()` (`streamization/__init__.py:54-85`), which then returns a `StreamizeResult`; stage (5) is created afterwards from that result with `result.runner()`. Next to each arrow is what the stage does; between the arrows is what it produces:
 
 ```
 nn.Module
@@ -112,8 +112,8 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 | concept | code | note |
 |---|---|---|
 | entry point | `streamization/__init__.py:20` `streamize(model, example_input, time_dim=-1, hop=None, batch_dim=0, length_step=None)` | traces if given an `nn.Module` |
-| stage calls | `__init__.py:59-61` | `classify_graph` → `analyze` → `build_graphs` |
-| result assembly | `__init__.py:66-73` | `StreamizeResult(...)`, then `Report.from_analysis` |
+| stage calls | `__init__.py:70-72` | `classify_graph` → `analyze` → `build_graphs` |
+| result assembly | `__init__.py:77-84` | `StreamizeResult(...)`, then `Report.from_analysis` |
 | result type | `streamization/temporal.py:162-191` `StreamizeResult` | `init_state()`, `runner()` |
 | runner | `streamization/runner.py:22-61` `StreamRunner` | `feed`, `flush`, `run`, `reset` |
 | equivalence check | `streamization/runner.py:148-177` `verify_equivalence` | used by every test |
@@ -121,9 +121,15 @@ The *concepts* the analysis stage relies on (receptive field, alignment, fractio
 The heart of `streamize()`:
 
 ```python
-# streamization/__init__.py:51-61
-gm = model if isinstance(model, fx.GraphModule) else fx.symbolic_trace(model)
-gm = normalize_exported(gm)
+# streamization/__init__.py:56-72
+given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model)
+stripped = normalize_exported(given, prune=False)
+# the probes run the model, which may write into its input
+example_input = tree_map(lambda v: v.detach().clone() if isinstance(v, torch.Tensor) else v, example_input)
+gm = out_of_place(stripped, example_input, time_dim, batch_dim, length_step)
+if stripped is not given:         # export's dead nodes; only now, as an unused in-place write looks dead before
+    gm.graph.eliminate_dead_code()
+    gm.recompile()
 with _buffers_preserved(gm):      # the mask sub-graphs run at probe lengths
     gm = banded_sdpa_as_window(gm, example_input, time_dim)
 if subpixel_convtranspose is not False:

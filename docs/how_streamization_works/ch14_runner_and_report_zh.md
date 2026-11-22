@@ -24,7 +24,7 @@
 
 ### 1.2 `concat_outputs`：輸出是 pytree
 
-模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:65, 71`）：同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:133-145`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
+模型可能回傳 tuple / 巢狀結構，例如 LSTM 的 `(y, (h, c))`。`streamize()` 記下 `result.output_time_dims`（`__init__.py:76, 82`）：同樣的樹，每個葉子是它的時間維或 `None`。`concat_outputs`（`runner.py:133-145`）攤平每個 chunk 的輸出，有時間維的葉子用 `torch.cat` 串起來，沒有的取**最後一個** chunk 的值（最終 hidden state 就是最後一個 chunk 之後的那個），再把樹組回去。
 
 ### 1.3 `verify_equivalence`
 
@@ -32,7 +32,7 @@
 
 ### 1.4 `Report`
 
-`Report`（`report.py:92-212`）包住第 10–11 章的 `Analysis`，加上實測的 `working_bytes` 與 `working_peak_node`。`Report.from_analysis(an, result)`（`:98-108`）在 `streamize()` 最後被呼叫（`__init__.py:73`）：把自己存到 result 上、量 working buffer，並把每個 node 的峰值複製到 `NodeInfo.live_bytes_here`。
+`Report`（`report.py:92-212`）包住第 10–11 章的 `Analysis`，加上實測的 `working_bytes` 與 `working_peak_node`。`Report.from_analysis(an, result)`（`:98-108`）在 `streamize()` 最後被呼叫（`__init__.py:84`）：把自己存到 result 上、量 working buffer，並把每個 node 的峰值複製到 `NodeInfo.live_bytes_here`。
 
 純量（`:111-146`），對照 README 的 google-research / Distill 詞彙（輸出 `j` 讀輸入 `[j·S − padding, j·S − padding + rf − 1]`）：
 
@@ -79,7 +79,7 @@
 | 等價性 | `runner.py:148-177` `verify_equivalence` | shape 斷言 `:154`、worst `:156`、allclose `:157` |
 | storage 記錄器 | `streamization/report.py:18-34` `_LiveTracker` | `untyped_storage()` 在 `:31` |
 | working buffer | `report.py:37-75` `measure_working_buffer` | `n_warmup :50`、`last_use :60`、峰值 `:69`、`per_orig :74` |
-| report 接線 | `report.py:98-108`、`streamization/__init__.py:73` | `Report.from_analysis(an, res)` |
+| report 接線 | `report.py:98-108`、`streamization/__init__.py:84` | `Report.from_analysis(an, res)` |
 | 純量 | `report.py:111-146` | `effective_stride`、`effective_padding`、`keeping_bytes` |
 | rows / dict / table | `report.py:149-168`、`:170-183`、`:185-209` | `state_frames` 在 `:164` |
 | 測試 | `tests/test_report.py:15-25`、`:28-40`、`:43-51` | keeping 對實測、峰值下界、dict |

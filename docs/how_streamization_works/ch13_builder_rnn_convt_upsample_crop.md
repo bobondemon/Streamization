@@ -19,7 +19,7 @@ Prerequisites: [ch05](ch05_fractional_rates_and_min_hop.md) §1.2 (why a transpo
 
 ### 1.2 `emit_rnn`: the empty-chunk gate
 
-`emit_rnn` (`builder.py:327-369`):
+`emit_rnn` (`builder.py:326-368`):
 
 ```
 nfr  = size(x, t)
@@ -39,13 +39,13 @@ and `env[n]` holds a tuple rather than a single node. A recipe's contract is "pr
 
 With an empty chunk the GRU runs on one zero frame and produces some `h1 ≠ h_in`; the gate is `False`, so `(h1 − h_in)·False = 0` and the state is returned unchanged. `tests/test_rnn.py:35-56` checks exactly this: four 1-frame calls into a `k = 5` valid conv deliver nothing to the GRU and the hidden state stays all-zero (`wrappers.py:43`). Writing the selection as arithmetic rather than `torch.where` keeps it a plain elementwise op with a Python bool, so it traces and runs on any device without a mask tensor.
 
-`env[n]` is a **tuple** `(y_out, h')`. The original graph reads the RNN through `getitem` nodes (`y, _ = self.gru(...)`); `_emit` resolves a `getitem` on a tuple-valued `env` entry at build time (`builder.py:164-166`) instead of emitting a node, so those original `getitem`s vanish from the streaming graph. For an LSTM `h_in` is the pair of state placeholders, `h1` is unpacked with two builder-emitted `getitem`s, and `select` is applied to each (`builder.py:360-365`).
+`env[n]` is a **tuple** `(y_out, h')`. The original graph reads the RNN through `getitem` nodes (`y, _ = self.gru(...)`); `_emit` resolves a `getitem` on a tuple-valued `env` entry at build time (`builder.py:168-170`) instead of emitting a node, so those original `getitem`s vanish from the streaming graph. For an LSTM `h_in` is the pair of state placeholders, `h1` is unpacked with two builder-emitted `getitem`s, and `select` is applied to each (`builder.py:359-364`).
 
 ### 1.3 `emit_convt`: overlap-add with tail, drop and hold
 
 This section builds the overlap-add form; ch05 §1.2 ("Two ways to compute it") explains the sub-pixel alternative, which quantized transposed convs are streamed in by default and which needs no emitter of its own — it is an ordinary conv, an interleave (an UPSAMPLE, §1.4) and two crops (§1.5).
 
-`emit_convt` (`builder.py:411-464`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
+`emit_convt` (`builder.py:410-463`) is the picture of ch11 §1.4 as a graph. With `n = nfr`, `tau, D, h` from `_convt_consts`:
 
 ```
 x1   = pad_to_≥1(x)
@@ -74,33 +74,33 @@ module's arguments. The next point is why they are separated.
 
 ### 1.4 `emit_upsample`
 
-`emit_upsample` (`builder.py:467-476`): `x1 = pad_to_≥1(x)`, hand it to the UPSAMPLE recipe — `upsample_module` reuses the original `nn.Upsample` module as it is, `interpolate_fn` substitutes `x1` into the original functional call (ch09 §2.11) —, then `narrow(y, t_out, 0, nfr·f)` along the output's time axis. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05. A third recipe, `interleave`, serves the reshape that merges time with the dims inside it (ch09 §2.4, the sub-pixel form of a transposed conv): it re-emits the reshape with the time entry set to `len(x1) · f`. Its output time axis can sit at another position than the input's, which is why the narrow uses `t_out`.
+`emit_upsample` (`builder.py:466-475`): `x1 = pad_to_≥1(x)`, hand it to the UPSAMPLE recipe — `upsample_module` reuses the original `nn.Upsample` module as it is, `interpolate_fn` substitutes `x1` into the original functional call (ch09 §2.11) —, then `narrow(y, t_out, 0, nfr·f)` along the output's time axis. Nearest upsampling by an integer factor is pointwise in "input frame" units, so there is no state — only the fractional `S = S_in / f` of ch05. A third recipe, `interleave`, serves the reshape that merges time with the dims inside it (ch09 §2.4, the sub-pixel form of a transposed conv): it re-emits the reshape with the time entry set to `len(x1) · f`. Its output time axis can sit at another position than the input's, which is why the narrow uses `t_out`.
 
 ### 1.5 `emit_crop_head` / `emit_crop_tail`
 
-* `emit_crop_head` (`builder.py:479-490`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
-* `emit_crop_tail` (`builder.py:498-509`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
-* `_rest_index` (`builder.py:492-496`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/handlers/shape.py:79`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
+* `emit_crop_head` (`builder.py:478-489`): a `drop` counter exactly as in convT — `d = min(len(drop), len(x))`, emit `x[d:]`, shrink the counter.
+* `emit_crop_tail` (`builder.py:497-508`): a `hold` buffer — `buf = cat(hold, x)`, emit `buf[: max(0, len − crop)]`, keep the last `crop` frames. Nothing is ever released in the forward graph; the flush graph is identical, so the last `crop` frames stay in the residual state — they are precisely the frames `x[..., :-c]` discards.
+* `_rest_index` (`builder.py:491-495`): the registry stores the non-time part of a `getitem` (e.g. `y[:, :1, 1:]`) in `spec.extra["rest_index"]` (`registry/handlers/shape.py:79`); after the time-axis narrow the builder re-applies it with one `operator.getitem` node.
 
 ## 2. Where it lives in the code
 
 | concept | code | note |
 |---|---|---|
-| RNN emitter | `streamization/builder.py:327-369` `emit_rnn` | `gate` at `builder.py:352`, `select` at `builder.py:354-357`, tuple `env` at `builder.py:365, 369` |
+| RNN emitter | `streamization/builder.py:326-368` `emit_rnn` | `gate` at `builder.py:351`, `select` at `builder.py:353-356`, tuple `env` at `builder.py:364, 368` |
 | tuple `getitem` resolution | `wrappers.py:31-32` | inside `_emit` |
-| convT emitter | `builder.py:411-464` `emit_convt` | `Lf` at `builder.py:422`, overlap-add `builder.py:427-430`, forward/flush `builder.py:431-436`, drop `builder.py:438-444`, hold `builder.py:448-462`, bias `builder.py:463-464` |
+| convT emitter | `builder.py:410-463` `emit_convt` | `Lf` at `builder.py:421`, overlap-add `builder.py:426-429`, forward/flush `builder.py:430-435`, drop `builder.py:437-443`, hold `builder.py:447-461`, bias `builder.py:462-463` |
 | bias-free wrappers | `wrappers.py:79-106` `StreamConvT`, `FnConvT` | `zero_time` on padding and output_padding |
 | bias module | `wrappers.py:108-120` `AddBias` | `b.view(shape)` with `-1` on the channel dim |
 | constants | `streamization/analysis.py:101-105` `_convt_consts` | `tau, D, h` |
-| upsample emitter | `builder.py:467-476` `emit_upsample` | `narrow(…, nfr·f)` |
-| crop emitters | `builder.py:479-509` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
+| upsample emitter | `builder.py:466-475` `emit_upsample` | `narrow(…, nfr·f)` |
+| crop emitters | `builder.py:478-508` | `emit_crop_head`, `_rest_index`, `emit_crop_tail` |
 | empty-chunk test | `tests/test_rnn.py:35-56` | hidden untouched |
 | convT state test | `tests/test_convtranspose.py:36-41` | `tau = 2, D = 3, h = 1` |
 
 `emit_rnn` in full:
 
 ```python
-# streamization/builder.py:327-369
+# streamization/builder.py:326-368
 def emit_rnn(self, n: Node, info: NodeInfo):
     spec = info.spec
     t = spec.time_dim
@@ -147,16 +147,16 @@ def emit_rnn(self, n: Node, info: NodeInfo):
 ```
 
 * Line 290: `fn` is set when the node is an ATen RNN op (`aten.lstm.input` and friends from `torch.export`, or the `streamization::` ops with the same schema that `export_for_streaming` writes; see `docs/pt2e.md`) rather than a `call_module`.
-* Lines 334-335: `nfr` and `pad_to_≥1` (§1.1).
-* Lines 337-346: the state is passed as the RNN's second argument — one placeholder for a GRU, a tuple of the two `(h, c)` placeholders for an LSTM. A module goes into the new `root` under its original target (line 342, like the ordinary modules of ch12 §1.5, so the parameters are shared) and is called with `call_module`; an ATen op is re-emitted with its remaining arguments (the weight list and the flags) looked up (lines 345-346), and takes the LSTM state as a list.
-* Lines 347-351: `getitem`s split the output. A module returns `(y, h1)` with `h1 = (h, c)` for an LSTM; the ATen LSTM returns the flat `(y, h, c)`, so `h1` is already a pair of nodes.
-* Lines 352-357: the gate and `select` (§1.2). `gt0` is ch12 §1.4's integer helper; it emits the `size > 0` node.
-* Lines 359-369: the output is narrowed to `nfr` frames; the new states go into `state_out`, and `env[n]` is stored as a tuple for the original graph's `getitem`s (§1.2) — `(y, (h, c))` for a module, the flat `(y, h, c)` for the ATen LSTM, matching what each graph's `getitem`s index.
+* Lines 333-334: `nfr` and `pad_to_≥1` (§1.1).
+* Lines 336-345: the state is passed as the RNN's second argument — one placeholder for a GRU, a tuple of the two `(h, c)` placeholders for an LSTM. A module goes into the new `root` under its original target (line 341, like the ordinary modules of ch12 §1.5, so the parameters are shared) and is called with `call_module`; an ATen op is re-emitted with its remaining arguments (the weight list and the flags) looked up (lines 344-345), and takes the LSTM state as a list.
+* Lines 346-350: `getitem`s split the output. A module returns `(y, h1)` with `h1 = (h, c)` for an LSTM; the ATen LSTM returns the flat `(y, h, c)`, so `h1` is already a pair of nodes.
+* Lines 351-356: the gate and `select` (§1.2). `gt0` is ch12 §1.4's integer helper; it emits the `size > 0` node.
+* Lines 358-368: the output is narrowed to `nfr` frames; the new states go into `state_out`, and `env[n]` is stored as a tuple for the original graph's `getitem`s (§1.2) — `(y, (h, c))` for a module, the flat `(y, h, c)` for the ATen LSTM, matching what each graph's `getitem`s index.
 
 The overlap-add core and the forward / flush split:
 
 ```python
-# streamization/builder.py:422-436
+# streamization/builder.py:421-435
 Lf = self.max_(0, self.add(self.mul(self.sub(nfr, 1), spec.s), spec.k_eff))
 full = self.narrow(full, t, 0, Lf)
 full = self.g.call_function(operator.mul, (full, self.gt0(nfr)))
@@ -177,7 +177,7 @@ else:
 The drop counter:
 
 ```python
-# streamization/builder.py:438-444
+# streamization/builder.py:437-443
 if "drop" in states:
     drop = self.state_in[states["drop"].name]
     Ld = self.size(drop, 0)
@@ -332,7 +332,7 @@ The generated GRU block (`r.forward_gm.code`, trimmed) shows the gate:
     return (narrow_2, narrow_1, add_1)
 ```
 
-For an LSTM that returns its state tuple (`model_zoo/rnn.py:42-52`, `y * 2, (h, c)`), the code additionally has `getitem_2 = getitem_1[0]`, `getitem_3 = getitem_1[1]` (builder-emitted, `builder.py:361`), one `select` per state, and the output line `return ((mul_2, (add, add_1)), add, add_1)` — the original `(h, c)` getitems were resolved through the `env` tuple and the gated states appear both inside the model's output and as the carried states.
+For an LSTM that returns its state tuple (`model_zoo/rnn.py:42-52`, `y * 2, (h, c)`), the code additionally has `getitem_2 = getitem_1[0]`, `getitem_3 = getitem_1[1]` (builder-emitted, `builder.py:360`), one `select` per state, and the output line `return ((mul_2, (add, add_1)), add, add_1)` — the original `(h, c)` getitems were resolved through the `env` tuple and the gated states appear both inside the model's output and as the carried states.
 
 ## 4. Exercises
 
