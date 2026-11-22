@@ -55,7 +55,7 @@ class Conv5Stride3(nn.Module):           # j reads 3j-2..3j+2
         return self.c(x)
 
 
-class Up2(nn.Module):                    # nearest x2 after a k=3 conv: a superset claim, see PLAN.md
+class Up2(nn.Module):                    # nearest x2 after a k=3 conv: fractional rate, so [a, b] is a superset
     def __init__(self):
         super().__init__()
         self.c = nn.Conv1d(C, C, 3, padding=1)

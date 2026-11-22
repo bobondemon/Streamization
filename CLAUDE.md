@@ -1,75 +1,108 @@
 # CLAUDE.md
 
-The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comments, docstrings and commit messages stay English (`*_zh.md` docs and `PLAN.md` are Chinese).
+The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comments, docstrings, commit messages and this file are English. The book (`docs/`) is Traditional Chinese only; the README has an English and a `_zh` twin.
 
 ## What this is
 
-`streamization` turns an offline `torch.fx.GraphModule` (also a `torch.export` / PT2E-quantized graph) into an exact chunk-by-chunk streaming model: `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, and an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to the offline output for **any** chunking. Entry point and signature: `streamization/__init__.py`.
+`streamization` turns an offline `torch.fx.GraphModule` (also a `torch.export` / PT2E-quantized graph) into a chunk-by-chunk streaming model: `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
 
 ## Commands
 
-uv project, Python 3.10, use `.venv/bin/python` (extras already installed).
+uv project, Python 3.10; use `.venv/bin/python` (extras already installed).
 
 ```bash
-.venv/bin/python -m pytest -p no:logging -p no:warnings [-k <name>]   # full suite takes several minutes: prefer -k
-.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow" # fast subset (~1 min), what CI runs on PRs
-.venv/bin/python examples/crnn.py                                     # examples run from the repo root
+.venv/bin/python -m pytest -p no:logging -p no:warnings [-k <name>]    # full suite takes several minutes: prefer -k
+.venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"  # fast subset (1-2 min), what CI runs on PRs
+.venv/bin/python examples/crnn.py                                      # examples run from the repo root
+uv run --group site quarto render docs                                 # build the book
 ```
 
-Any downloaded dataset or audio goes in `examples/data/` (gitignored, like `examples/output/`), never elsewhere in the repo.
+- Skill `test-a-feature` says which test layer to run after a change (also coverage, long property search, mutation caveats).
+- Sync with `--inexact`: `denoiser`, `mutmut` and `pytest-cov` are installed by hand.
+- Downloads go in `examples/data/` (gitignored, like `examples/output/`). Don't run `examples/gtcrn_*.py` unprompted (about an hour, large downloads).
 
-Setup, extras and dependency changes: README and `pyproject.toml`. Optional-dependency / network tests skip themselves. Coverage is manual too (`uv pip install pytest-cov`; add `--cov=streamization --cov-branch --cov-report=term-missing:skip-covered` to the fast-subset command, about 3 minutes). Mutation testing is manual (`uv pip install mutmut`; `.venv/bin/python -m mutmut run`, config in `pyproject.toml`, about 15 minutes with 7 workers; `mutmut results`, `mutmut show <name>`; mutmut's forked workers can segfault under torch, so check a suspicious survivor with `mutmut apply <name>` plus plain pytest, then `git checkout` the file). Property tests (`tests/test_property_*.py`, `test_differential.py`, `test_metamorphic.py`, `test_analysis_empirical.py`, `test_error_paths.py`; Hypothesis, strategies in `tests/strategies.py`, the generated-model strategy in `tests/test_property_fuzz.py`): `STREAMIZATION_EXAMPLES=1500` makes them a long search; a failure prints the shrunk case. Markers: `slow` (module `pytestmark`, or the heavy-zoo list `_SLOW_ZOO` in `tests/conftest.py`: re-measure with `--durations` when a new model is slow) and `network` (downloads weights / code; CI never runs these). CI: `.github/workflows/ci.yml`, fast job on PRs / pushes to `master`, `-m "not network"` on `workflow_dispatch` and weekly. Don't run `examples/gtcrn_*.py` unprompted (about 1 hour, large downloads).
+## Pipeline, in the order `streamize()` runs it
 
-## Architecture
+1. capture and normalize: `tracing.py` (marks `+=`, notes frozen buffer values), `export.normalize_exported`, `inplace.out_of_place`
+2. rewrite to streamable forms: `sdpa_rewrite.py` (banded-mask SDPA -> `window_attention`), `positions.py` (`arange(T)` / `table[:T]` -> int64 frame counter), `rewrite.subpixel_convtranspose` (by default only quantized transposed convs)
+3. classify: `axis.classify_graph` (probes at L, a longer length and B+1; a handler gives each node a `TemporalSpec`; consistency checks)
+4. analyze: `analysis.analyze` (S, a, b; min hop; frame-count simulation; `StateSpec`s; integer states)
+5. build: `builder.build_graphs` (`forward_gm` and `flush_gm` over one shared module dict)
+6. report: `report.Report.from_analysis` (measures the working buffer on a warmed runner)
 
-Pipeline, in the order `streamize()` runs it:
+Afterwards: `runner.py` drives a stream; `steady.py` freezes static graphs on demand. Before: `export.export_for_streaming` (with `rnn_ops.py`) makes an exported graph with a dynamic time axis.
 
-1. normalize: `export.py`, `rewrite.py`, `rnn_ops.py`, `sdpa_rewrite.py` (banded-mask SDPA -> `window_attention`), `positions.py` (`arange(T)` / `table[:T]` -> int64 frame counter)
-2. axis tracking: `axis.py` (infers time / batch axes from shape probes)
-3. analysis: `analysis.py` (receptive field, rates, `min_hop`, frame counts, `StateSpec`s)
-4. builder: `builder.py` (emits `forward_gm` and `flush_gm`; runs twice over shared state)
-5. runtime: `runner.py`, `report.py`, `steady.py`, `wrappers.py`
-
-Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`): `temporal.py`. Errors: `errors.py`. In-model streamable layers: `ops/`. Per-op knowledge: `registry/`, split into **handlers** (`NodeCtx -> TemporalSpec`, what the op does to time) and **recipes** (`EmitCtx -> Node`, how to compute it on a buffered chunk), stored in the tables in `registry/tables.py`. Full walkthrough: the course (see Doc map).
+Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`): `temporal.py`. Per-op knowledge: `registry/`, split into **handlers** (`NodeCtx -> TemporalSpec`, what the op does to time) and **recipes** (`EmitCtx -> Node`, how to compute it on a buffered chunk). Layers for use inside models: `ops/`.
 
 ## Rules
 
 - **Never guess an op.** Unknown ops raise `UnsupportedOpError` naming the node; don't default to pointwise.
-- **Adding an op** = a handler plus (unless pointwise) a recipe. Import from the `streamization.registry` facade. Built-ins go in a family module's `install(reg)`; priority: user < forbidden < builtin < fallback (lower number wins). Guide: `docs/tutorial/14_extending.md`, course ch18.
+- **State must be bounded.** Plain causal attention (growing KV cache) is refused. Don't add approximations that differ from offline, such as a `max_context` cap.
+- **Prefer composing existing Kinds to adding one.** Windowed attention is pad + unfold + softmax over the window dim (`ops/attention.py`), so there is no `Kind.ATTN`. Padded slots are masked by a `valid` channel, because a zero key still gets softmax weight.
+- **Adding an op** = a handler plus (unless pointwise) a recipe, imported from the `streamization.registry` facade. Built-ins go in a family module's `install(reg)`. Priority: user < forbidden < builtin < fallback (lower number wins). A custom `nn.Module` must be a tracer leaf, otherwise fx traces into it and its handler never runs.
 - Handlers return a **fresh** `TemporalSpec` per node. Recipes run twice (forward + flush): never mutate the original submodule, wrap it (`wrappers.py`, `EmitCtx.new_module`).
-- Tests that register ops must use `scoped()`; the autouse leak guard in `tests/conftest.py` fails otherwise.
-- The analysis runs the model several times: keep it inside `_buffers_preserved` so PT2E observers aren't calibrated on probes.
-- The steady graph (`steady.py`) must stay bit-exact with `forward_gm`. Known exception: a multi-channel 2D conv may differ by 1 ULP (the steady state feeds it a strided view, the eager graph a contiguous copy; `tests/test_differential.py` compares 2D models to 1e-12 and 1D models exactly).
-- Registry golden fingerprints depend on handler names and error strings: renaming a handler or rewording an error changes them.
-- Known unsupported patterns (roadmap): README "Roadmap / TODO" and course ch18.
+- Tests that register ops use `scoped()`; the autouse leak guard in `tests/conftest.py` fails otherwise.
+- Analysis probes run the model: keep them inside `_buffers_preserved`, and never put a copy in place of the model's tensor (the stream must follow `load_state_dict`). Values computed once go in `baked`, so `StaleResultError` can fire.
+- The steady graph stays bit-exact with `forward_gm`. Known exception: multi-channel 2D conv may differ by 1 ULP (strided view vs contiguous copy).
+
+## Semantics that are easy to get wrong
+
+- Lookahead `b` is a data dependency, **not** the emission delay: `k < s`, tail crops and transposed-conv holds also wait.
+- The receptive field is **not** the buffer size: each node keeps only its local frames, and an RNN has infinite RF with a fixed-size state.
+- `min_hop` is not a minimum chunk. Any chunking is exact; multiples of `min_hop` give constant shapes after warm-up.
+- Flush feeds each layer its own right padding; it is not zero-padding the network input. Initial, steady and maximum state sizes are three different numbers.
+- Aligned centres do not mean equal arrival (delay lines may still be needed); misaligned centres still stream exactly.
+- RF intervals are supersets across fractional rates.
+- Length probes check lengths only: a handler with `pl` and `pr` swapped passes them and streams wrongly.
+- A quantized stream is compared with the quantized offline model. The q/dq graph computes in float, so chunking can flip a rounding; bit-exactness needs the same backend for every call, warm-up included (`static_warmup=True`). Flush is always eager.
 
 ## Tests and zoo
 
-- `model_zoo/` is the regression corpus: add a model with `@register(...)` in a `model_zoo/*.py` (new file: add it to the import line at the bottom of `model_zoo/__init__.py`). `test_model_zoo.py`, `test_export.py`, `test_pt2e.py` pick entries up automatically. Field and tag semantics: `model_zoo/__init__.py`, course ch15.
-- The equivalence oracle is `assert_streams_equal` in `tests/conftest.py`; handler-test helpers in `tests/helpers.py`.
-- Counts (zoo size, test count) drift in docs: read them from `len(model_zoo.ZOO)` / `pytest --collect-only`, don't hard-code them here. `PLAN.md` is a historical design record, not current status.
+- The oracle is `assert_streams_equal` (`tests/conftest.py`, float64); handler-test helpers are in `tests/helpers.py`.
+- `model_zoo/` is the regression corpus: add a model with `@register(...)` (new file: also the import line at the bottom of `model_zoo/__init__.py`). `test_model_zoo.py`, `test_export.py` and `test_pt2e.py` pick it up. Field semantics: `ZooEntry`.
+- Two lists are **not** picked up automatically: `layer_specs` in `tests/test_property_fuzz.py` and `_HOSTILE` in `tests/test_error_paths.py`. Extend them by hand for a new op.
+- Stream vs offline misses errors common to both sides (defaults, argument order): pin spec fields or use an independent reference.
+- Measure an RF with gradients over many inputs; perturbing one input misses edge taps.
+- mutmut's fork-mode "killed" is unreliable (about one in five survived a re-run): confirm with a fresh pytest per mutant.
+- Counts (zoo, tests) drift: read `len(model_zoo.ZOO)` / `pytest --collect-only`, don't write them in prose.
 
 ## If you touch X, also do Y
 
 | You changed | Do |
 |---|---|
-| a builtin registry entry (add / remove / rename / reword error) | `.venv/bin/python tests/regen_registry_golden.py`, review the diff by eye, update pinned counts in `tests/test_registry_tables.py` |
-| code that shifts lines in `streamization/` or `model_zoo/` | `.venv/bin/python docs/how_streamization_works/tools/check_doc_refs.py -v`; repair with skill `sync-course-refs` (never by arithmetic offset) |
-| any bilingual doc (course chapter, TOC, READMEs, `docs/pt2e*`) | edit the English and `_zh` twin together; zh wording differs, check each file |
-| behavior, supported ops, zoo entries | update README (supported ops, zoo count, roadmap) and course ch15 |
+| a builtin registry entry (add / remove / rename / reword error) | `.venv/bin/python tests/regen_registry_golden.py`, review the diff by eye, update pinned counts in `tests/test_registry_tables.py` (fingerprints depend on handler names and error strings) |
+| a new op | zoo model, the two hand-maintained lists above, the book page that covers it |
+| a concept or behaviour | the book page that teaches it, and its line in `docs/_outline.md` |
+| environment, folders, examples | `README.md` and `README_zh.md` together, same headings and commands |
+| something listed below | update or delete its line |
 
-`docs/tutorial/` is zh-only with no line anchors. `check_doc_refs.py` does not scan `docs/pt2e*`. `README_zh.md` links `#限制` / `#roadmap`: keep those headings free of full-width punctuation.
+## Known defects (reproduced 2026-11-22)
+
+- `analysis.T_max` ignores crop / hold delays. Beyond 64 frames state sizes are wrong, `export_steady` fails, and `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` streams **silently wrong** at hop 1.
+- `keeping_bytes_max` leaves out the initial state (`F.pad(x, (4, 0))` reports 0 and starts with 16 bytes).
+- A constant RNN `h0` fixes the batch: `init_state` takes another batch size, then `feed` fails.
+- The length probe needs an output length to change: `Conv1d(k=1, stride=64)` with 20 example frames reports "time axis lost".
+- `measure_working_buffer` warms up for at most 64 calls; the report's summary describes only the first output.
+
+## Limits and open items
+
+- Ops: linear / bilinear interpolation, `ceil_mode` pooling, `count_include_pad=False` with time padding, reflect / replicate / circular padding, conv / pool over time folded into the batch, graphs after `run_decompositions()`.
+- Attention: unbounded causal (refused by design), block-wise (not shift-invariant, would need a hop of whole blocks). `WindowAttention` is batch-first only and its unfold costs window-times temporary key / value memory.
+- API: one time-bearing input; exact (non-interval) RF sets across fractional rates; tensor replacement and `.train()` after `streamize` are not detected; writes that bypass the version counter (`x.data`, numpy) are not seen.
+- PT2E: static flush graph; pushing `dequantize` through commuting ops for integer state; windowed / running observers; eager torchao `quantize_()` modules.
+- fx path: a folded `nn.LSTM` whose `h` / `c` is used is refused (the ATen form works). torchao: its ops register only if it is imported before the registry installs; its `quantize_affine` fails on the empty flush chunk.
+- Not ported: the four Inception variants of the receptive-field reference table.
+- Tests: possible gaps left by the last mutation pass (argument counts on error paths, `_fold_spec` conditions, the pure-int branches of `_Builder.max_` / `min_` / `add`, which may be dead code).
+- TLA+ / formal methods: not planned until there is concurrency to verify.
+
+## The book (`docs/`, Quarto)
+
+- `docs/_outline.md` is the plan and the writing guide: read it before writing or editing a page.
+- Concept and why first, code last. Define a term before using it, figures and overviews included. Snippets show only the lines that matter, `...` for the rest, named by file and symbol, never line numbers.
+- List only written pages in the sidebar.
+- `docs/backup/` is frozen history with known false claims: don't edit it, don't cite it as truth.
 
 ## Conventions
 
 - Comments explain *why*; module docstring first, then `from __future__ import annotations`; `Optional[...]` typing; private helpers with `_`; each op module exposes `install(reg)`. Match the surrounding file.
-- Git: branch `feat/<topic>` -> PR into `master`; one topic per commit, imperative subject with a topic prefix (`Docs:`, `Registry:`, `PT2E:`, ...), body explains why; docs commits change en + zh together.
-
-## Doc map
-
-- `README.md` / `README_zh.md`: usage, supported ops, extension API, roadmap.
-- `docs/how_streamization_works/`: the course, en + zh; start at `table_of_content.md`.
-- `docs/tutorial/`: Chinese tutorial; to add an op read 2, 4, 5, 10, 11, 14.
-- `docs/pt2e.md` / `docs/pt2e_zh.md`: export, PT2E, quantization, lowering.
-- `docs/testing_guide.md` / `docs/testing_guide_zh.md`: which test layer to run after a change; skill `test-a-feature` applies it.
-- `PLAN.md`: Chinese design record; `[變更]` / `[新增]` mark changes from the original plan.
+- Git: branch `feat/<topic>` -> PR into `master`; one topic per commit, imperative subject with a topic prefix (`Docs:`, `Registry:`, `PT2E:`, ...), body explains why.

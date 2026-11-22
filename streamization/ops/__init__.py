@@ -12,7 +12,7 @@ running and sliding statistics over time that have no plain-torch form the tool 
 
 Where things live: what an op *does to the time axis* is a handler (`registry/handlers/`), how it is *recomputed on a chunk* is a
 recipe (`registry/recipes/builtin.py`), and an op or layer a model *calls* is here. An op of your own goes in your own project and
-is registered with `streamization.registry` (README, "Teaching it an op of your own"); it needs nothing from this package.
+is registered with `streamization.registry` (see that package's docstring); it needs nothing from this package.
 
 Everything here is re-exported from `streamization`.
 """
