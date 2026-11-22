@@ -61,8 +61,8 @@ def test_table_census_matches_golden():
 
 
 def test_table_sizes():
-    """Pinned. ch09 section 1.2 quotes 186 functions; that included torch.contiguous_format,
-    a memory_format enum that is not callable and so could never be a call target.
+    """Pinned. torch.contiguous_format is not counted: it is a memory_format enum,
+    not callable, so it could never be a call target.
 
     The ATen entries (torch.export graphs) are counted apart: one per overload and packet, so their
     number follows the installed torch rather than this library."""
