@@ -1,0 +1,145 @@
+---
+title: "2-2 | 留哪幾幀, 結尾怎麼辦"
+---
+
+[2-1](01_window.qmd) 知道了每一幀輸出要看誰. 現在資料改成一段一段地來:
+看過的幀什麼時候能丟? 而序列結束時, 還沒湊齊的視窗又怎麼辦?
+
+## 直覺: 視窗不會回頭
+
+視窗只往右移. 所以**在下一個視窗起點左邊的幀, 永遠不會再被讀到**, 可以放心丟掉; 從起點開始的則先全部留著.
+
+注意這句話裡沒有「留最後幾幀」. 該留多少, 是看下一個視窗從哪裡開始, 而不是反過來.
+
+## 定義
+
+[FIFO]{.term #def-fifo}
+: first in, first out, 先進先出的暫存區: 新的幀從右邊接上, 舊的幀從左邊離開. 視窗類 op 的 state 就是一條 FIFO.
+
+[初始內容]{.term #def-initial-content}
+: 串流開始前就放在 FIFO 裡的東西, 也就是序列開頭該補的 $p_l$ 幀.
+
+[消耗]{.term #def-consume}
+: 把幀從 FIFO 的左邊丟掉. 每吐一幀輸出就消耗 $s$ 幀, 而不是 $w$ 幀, 因為相鄰的視窗可能重疊.
+
+串流時的規則仍是三條:
+
+1. 開始時, FIFO 只放初始內容.
+2. 每次接上新的 chunk, 能吐幾幀就吐幾幀, 再消耗「吐出幀數 $\times s$」幀.
+3. flush 時才在右邊補上 $p_r$ 幀, 吐出剩下的.
+
+## 走一次三次呼叫
+
+沿用 2-1 那層 $k=4, s=2, p_l=p_r=1$ 的 conv, 把 8 幀切成 5+3:
+
+```{dot}
+//| label: fig-fifo-calls
+//| fig-cap: "黃色是 FIFO, 藍字是這次接上去的值, 灰字是算完後被消耗掉的幀, 綠色是吐出的輸出."
+//| fig-width: 7.5
+//| fig-height: 3.8
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.45;
+  node [shape=box, style="rounded,filled", color="#8c959f", fontname="Helvetica", margin="0.15,0.07"];
+  edge [color="#57606a", fontname="Helvetica"];
+
+  s0 [label="FIFO\n0", fillcolor="#fff8c5", width=1.2];
+  s1 [label="FIFO\n4  5", fillcolor="#fff8c5", width=1.2];
+  s2 [label="FIFO\n6  7  8", fillcolor="#fff8c5", width=1.2];
+
+  b1 [label=<第 1 次 feed<br/>0  <font color="#0969da">1  2  3  4  5</font><br/><font color="#8c959f">消耗 0  1  2  3</font>>, fillcolor="#f6f8fa", width=2.3];
+  b2 [label=<第 2 次 feed<br/>4  5  <font color="#0969da">6  7  8</font><br/><font color="#8c959f">消耗 4  5</font>>, fillcolor="#f6f8fa", width=2.3];
+  b3 [label=<flush<br/>6  7  8  <font color="#0969da">0</font>>, fillcolor="#f6f8fa", width=2.3];
+
+  y1 [label="吐出\n6  14", fillcolor="#dafbe1", width=1.5];
+  y2 [label="吐出\n22", fillcolor="#dafbe1", width=1.5];
+  y3 [label="吐出\n21", fillcolor="#dafbe1", width=1.5];
+
+  s0 -> b1 -> y1;
+  s1 -> b2 -> y2;
+  s2 -> b3 -> y3;
+  b1 -> s1 [style=dashed, constraint=false];
+  b2 -> s2 [style=dashed, constraint=false];
+  {rank=same; s0; s1; s2}
+  {rank=same; b1; b2; b3}
+  {rank=same; y1; y2; y3}
+}
+```
+
+接起來是 `6 14 22 21`, 和 offline 一樣. 但 FIFO 的長度是 1、2、3, **並不固定**.
+
+## 手算: 為什麼怎麼切都對
+
+先假設 $w \ge s$. 收到 $T$ 幀時, 手上等於有「開頭補的 $p_l$ 幀 + 前 $T$ 幀」, 裡面放得下幾個視窗, 就已經吐出幾幀:
+
+$$
+m = \max\left(0, \left\lfloor \frac{p_l + T - w}{s} \right\rfloor + 1\right)
+$$
+
+每次呼叫結束時, FIFO 就是這一串丟掉最左邊 $ms$ 幀之後剩下的 $p_l + T - ms$ 幀.
+$m$ 和 FIFO 都只由前 $T$ 幀決定, 式子裡沒有 chunk 的大小: 這正是 [1-2](../01_problem/02_contract.qmd) 要求的「只看收到什麼, 不看怎麼收到」.
+
+| 累計吐出 $m$ | 收到 $T$ 幀 | FIFO 內容 |
+|--:|---|---|
+| 0 | 1、2 | `0 1`、`0 1 2` |
+| 1 | 3、4 | `2 3`、`2 3 4` |
+| 2 | 5、6 | `4 5`、`4 5 6` |
+| 3 | 7、8 | `6 7`、`6 7 8` |
+
+開始吐之後, FIFO 的長度一定在 $w-s$ 到 $w-1$ 之間: 剛吐完的視窗和下一個重疊 $w-s$ 幀, 所以不會更少; 湊滿 $w$ 幀就會再吐一幀, 所以不會更多.
+而 FIFO 的最左邊永遠是下一個視窗的起點, 所以每次算的都是 offline 的下一個視窗. flush 補上 $p_r$ 幀之後, 總幀數也就是 2-1 那條公式.
+
+### 跳得比看得遠: $w < s$
+
+$k=2, s=3$、不補 padding 時, 視窗是 `1 2`、`4 5`、`7 8`. 收到 5 幀時兩個視窗都湊齊了,
+但吐兩幀就要消耗 6 幀, **第 6 幀根本還沒到, 要怎麼丟?**
+
+一種做法是多記一個「還欠丟幾幀」的數字. streamization 選了較簡單的做法: **feed 時把式子裡的 $w$ 換成 $\max(w, s)$**, 等要跳過的幀也到了才吐.
+所以收到 5 幀時只吐 1 幀, FIFO 留下 `4 5`. 代價是晚一點吐, 而每次呼叫結束時 FIFO 最多留 $\max(w, s)-1$ 幀.
+flush 時不會再有下一幀, 沒有「欠」的問題, 就改回用 $w$.
+
+## 結尾: 每層補自己的
+
+flush 補的是**這個 op 自己**在 offline 時會補的東西: 幾幀看它的 $p_r$, 補什麼值也看它.
+
+| op | 補的值 | 補錯會怎樣 |
+|---|---|---|
+| conv、average pool | 0 | |
+| max pool | $-\infty$ | 若補 0, $k=3, s=1$、`padding=1` 時 `-5 -3 -4` 會得到 `0 -3 0`, 正確是 `-3 -3 -3` |
+| `F.pad(x, ..., value=v)` | $v$ | |
+
+初始內容也是同一個值. 這也是為什麼 **flush 不等於在整個模型的輸入後面補 0**.
+把第 1 章那層 conv 疊兩層, 最後一幀 offline 是 $21 + 15 + 0 = 36$: 第二層右邊補的是它自己的 0.
+若改成在最前面的輸入後面補兩個 0, 第二層看到的會是第一層多算出來的 $8 + 0 + 0 = 8$, 最後一幀就變成 $21 + 15 + 8 = 44$.
+
+## 在 streamization 裡長這樣
+
+`streamization/builder.py` 的 `emit_window` 在 [1-1](../01_problem/01_boundary.qmd) 看過, 這次看當時略過的幾行: 吐幾幀、消耗幾幀.
+
+```python
+def emit_window(self, ...):
+    ...
+    buf = self.cat([self.state_in[st.name], x], t)
+    if self.final and spec.pr > 0:
+        buf = self.pad_time(buf, t, rank, 0, spec.pr, v)      # v: 這個 op 補的值
+    L = self.size(buf, t)
+    k_cnt = spec.k_eff if self.final else spec.k_fwd          # k_fwd = max(k_eff, s)
+    n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
+    ...
+    consumed = self.mul(n_out, spec.s)
+    ...
+    self.state_out[...] = self.narrow(buf, t, consumed, self.sub(L, consumed))
+```
+
+`self.final` 表示正在寫 flush 用的那一份. `n_out` 就是這次吐幾幀, 最後一行則是把沒被消耗的留成新的 FIFO.
+
+## 常見誤解: 永遠留最後 $k-1$ 幀不就好了?
+
+第 1 章剛好如此, 因為 $s=1, d=1$. 這一頁的 conv 若每次都留最後 3 幀, 切成 4+4 時仍然答對;
+切成 5+3 卻會留下 `3 4 5`, 下個視窗從 3 而不是 4 開始, 得到 `6 14 18 26 21`: 值錯了, 還多一幀.
+**stride 大於 1 時, 該留幾幀取決於現在跳到哪裡.**
+
+## 一句話帶走
+
+> 開頭放自己的左 padding, 吐一幀丟 $s$ 幀, 結尾才補自己的右 padding.
+
+視窗有限, 所以 FIFO 有限. 那累加這種和整段過去都有關的 op 呢? 那是 2-3 的問題 (撰寫中).

@@ -8,6 +8,7 @@ project:
   render:                       # explicit, so that backup/ and _outline.md are never built
     - index.qmd
     - 01_problem/*.qmd
+    - 02_one_op/*.qmd
 
 engine: markdown
 
@@ -32,6 +33,14 @@ website:
             text: "1-1 切口旁為什麼算錯"
           - href: 01_problem/02_contract.qmd
             text: "1-2 怎樣才算做對"
+      - section: "2 一個 op 要記住什麼"
+        contents:
+          - href: 02_one_op/index.qmd
+            text: "第 2 章概覽"
+          - href: 02_one_op/01_window.qmd
+            text: "2-1 一幀輸出要看幾幀輸入"
+          - href: 02_one_op/02_fifo.qmd
+            text: "2-2 留哪幾幀, 結尾怎麼辦"
 
 format:
   html:
