@@ -1,0 +1,156 @@
+---
+title: "2-5 | 要回頭看一段歷史怎麼辦"
+---
+
+[2-3](03_recurrence.qmd) 說, 過去再長, 只要有一份能一幀一幀更新的摘要就能串流.
+attention 也看過去, 但它是**回頭翻一段歷史, 挑出跟現在有關的幾幀來用**. 這也能壓成摘要嗎?
+
+## 直覺: 記帳 vs. 翻筆記
+
+記帳時每一筆的份量是固定的, 所以一個總和就夠. 翻筆記不一樣: 哪幾頁重要, 要看**現在要找什麼**.
+問題還沒來之前, 不知道該留下哪一頁的什麼, 只好整本留著.
+
+所以 attention 的 state 沒辦法壓縮, 只能限制它: **約好最多往回翻幾頁**. 翻得到的頁數有上限, 桌子就有上限.
+
+## 定義
+
+[attention]{.term #def-attention}
+: 每一幀都從輸入算出三個向量: query $q$ (要找什麼)、key $k$ (我是什麼)、value $v$ (我提供什麼).
+  第 $j$ 幀輸出是一些幀的 value 的加權平均, 第 $i$ 幀的權重取決於分數 $q_j \cdot k_i / \sqrt{D}$ ($D$ 是向量長度).
+
+[softmax]{.term #def-softmax}
+: 把一組分數 $s_i$ 變成加總為 1 的權重 $e^{s_i} / \sum_m e^{s_m}$. 分數越高權重越大, 而且**每個分數都分得到正的權重**.
+
+[mask]{.term #def-mask}
+: 規定第 $j$ 幀能看哪幾幀. 不能看的分數設成 $-\infty$, softmax 之後權重就是 0.
+  只能看第 1 到 $j$ 幀的叫 causal mask.
+
+[視窗 attention]{.term #def-window-attention}
+: 第 $j$ 幀只看第 $j - P$ 到 $j + F$ 幀: 往回 $P$ 幀、往後 $F$ 幀. streamization 的 `window_attention` 用 `past`、`future` 兩個參數指定.
+
+## 看一個視窗
+
+$P = 2, F = 0$, 6 幀:
+
+```{dot}
+//| label: fig-window-attention
+//| fig-cap: "每一列是一幀的 query, 藍色是它看的 key. 開頭不夠往回看的位置是補出來的 (紅色 ×), 必須遮掉. causal mask 則要把對角線左邊全部塗滿, 越往下越長."
+//| fig-width: 6.5
+//| fig-height: 2.8
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#d8dee4">
+      <tr><td border="0">key →  </td><td border="0"><font color="#8c959f">補</font></td><td border="0"><font color="#8c959f">補</font></td><td border="0"><font color="#8c959f">1</font></td><td border="0"><font color="#8c959f">2</font></td><td border="0"><font color="#8c959f">3</font></td><td border="0"><font color="#8c959f">4</font></td><td border="0"><font color="#8c959f">5</font></td><td border="0"><font color="#8c959f">6</font></td></tr>
+      <tr><td border="0">第 1 幀  </td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td bgcolor="#ddf4ff">1</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">第 2 幀  </td><td color="#eaeef2"> </td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">第 3 幀  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">第 4 幀  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">第 5 幀  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">第 6 幀  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td></tr>
+    </table>
+  >];
+}
+```
+
+每一列的視窗都是 3 格 (開頭幾列含補出來的格子), 而且每往下一列就往右移 1 格. 這就是 [2-1](01_window.qmd) 的視窗: 寬度 $P + F + 1$、stride 1、左邊補 $P$ 幀、右邊補 $F$ 幀.
+所以串流時照 [2-2](02_fifo.qmd) 的 FIFO 做: key 和 value 各留最近 $P + F$ 幀. $F > 0$ 時, 和有右 padding 的 conv 一樣要等 $F$ 幀才能吐.
+
+## 手算: 補的位置為什麼一定要遮
+
+補出來的 key 是 0, 分數也就是 0. 但 softmax 會給分數 0 的位置正的權重, 它就從真的 key 那裡搶走了一部分.
+看第 1 幀, 向量長度 1、$q_1 = k_1 = 1$、$v_1 = 5$, 照算法除以 $\sqrt{D} = 1$. 視窗裡兩格補的、一格真的, 分數是 `0 0 1`:
+
+| 做法 | 權重 | 輸出 |
+|---|---|---|
+| 補的不遮 | `0.21 0.21 0.58` | 2.88 |
+| 補的遮成 $-\infty$ | `0 0 1` | 5 |
+
+offline 的第 1 幀只看得到自己, 答案是 5. 所以 `window_attention` 另外帶一個 valid channel: 真的幀是 1, 補的是 0, 和 key 一起補、一起取視窗.
+它和 key 一樣存成一條 FIFO, 初始內容就是補的 0, 所以串流時也知道哪些格子是補的, 再把那些分數遮成 $-\infty$.
+
+## 位置: 這是第幾幀?
+
+attention 本身不知道誰在前、誰在後, 位置得另外告訴它. 常見的做法有三種, 差在位置加在哪裡, 串流時要的東西也就不同.
+
+### 絕對位置編碼: 加在每一幀的輸入上
+
+[絕對位置編碼]{.term #def-absolute-pe} 在進 attention 之前, 把「這是第幾幀」的向量加到第 $j$ 幀的輸入上, 例如用 `torch.arange(T)` 算出 sin 值, 或查一張表 `pe[:, :T]`.
+第 $j$ 幀加的只看 $j$, 所以只要知道 $j$, 它就是 pointwise. 可是 chunk 只知道自己有幾幀: 直接在 chunk 上 `arange` 會每次都從 0 數起.
+
+第幾幀其實是 2-3 的 scan: 收到幾幀就加幾. 所以 streamization 把 `arange(T)` 改寫成
+[frame counter]{.term #def-frame-counter}: 一個整數 state, 從 0 開始, 每次加上這次收到的幀數. 收了 10 幀之後, 它就是 10.
+
+- 計數器用 **int64**. 換成 float32, 數到 $2^{24} = 16{,}777{,}216$ 之後 $+1$ 就不會變了 (若一幀 10 ms, 大約 46.6 小時).
+- 若位置是查一張表, 就改成用計數器去查. 表只有 16 列時, 串流在第 17 幀報錯, offline 餵 17 幀以上也一樣會錯.
+- 串流可以一直跑下去, 位置就會超過訓練時看過的長度. 這是模型本身的問題: offline 餵同樣長的序列, 看到的是同樣的位置.
+
+### RoPE: 做法是絕對的, 效果是相對的
+
+[RoPE]{.term #def-rope} (rotary position embedding) 把第 $j$ 幀的 query 旋轉 $j\theta$、第 $i$ 幀的 key 旋轉 $i\theta$, value 不轉.
+每一幀轉多少只看它自己的編號, 所以它和絕對位置編碼一樣是 pointwise, 只是做在算出 $q$、$k$ 之後. 相對的效果要到內積才出現. 記 $R_n$ 為旋轉 $n\theta$, 兩個旋轉合起來只剩角度差:
+
+$$
+(R_j\, q_j) \cdot (R_i\, k_i) = q_j^\top R_{i-j}\, k_i
+$$
+
+所以串流時要的東西和絕對位置編碼一樣, 一個 frame counter 就夠. 而且存進 FIFO 的 key 已經轉好了, 之後不管哪一幀的 query 來, 都不必重轉.
+角度是把計數器轉成浮點數再乘上頻率, 位置很大時角度就不精確, 不過 offline 跑同樣長度時也一樣.
+
+### 相對位置 bias: 只能放在分數裡
+
+[相對位置 bias]{.term #def-relative-bias} 直接在分數上加一個只看相差幾幀的值:
+
+$$
+s_{ji} = q_j \cdot k_i / \sqrt{D} + \text{bias}(i - j)
+$$
+
+ALiBi 就是一種, 距離越遠扣越多.
+它屬於「第 $j$ 幀和第 $i$ 幀這一對」, 拆不到單一幀上, 只能放在 attention 裡面.
+
+好在每一幀用的都是同一組 bias, 視窗移到哪裡都一樣. `window_attention` 的 `bias` 參數就是它: 每個相差 $-P$ 到 $F$ 各一個值.
+若 bias 寫在 `attn_mask` 裡, 只要每個值只看相差幾幀, 而且不是 $-\infty$ 的部分是有上限的帶狀, 工具也會把它讀成這個參數. 但沒有上限的 ALiBi 就和 causal attention 一樣, 會被拒絕.
+
+| 做法 | 位置加在哪 | 串流要什麼 |
+|---|---|---|
+| 絕對位置編碼 | 每一幀的輸入 | frame counter |
+| RoPE | 每一幀的 $q$、$k$ | frame counter |
+| 相對位置 bias | 每一對的分數 | 有上限的視窗 + `bias` |
+
+## 在 streamization 裡長這樣
+
+`streamization/ops/attention.py` 的 `window_attention` 只用工具本來就會串流的 op 組成, 沒有為 attention 新增任何東西:
+
+```python
+def window_attention(q, k, v, past, future=0, bias=None, scale=None):
+    ...
+    width = past + future + 1
+    ...
+    def windows(t):                                            # (..., T, D) -> (..., T, D, width)
+        return F.pad(t, (0, 0, past, future)).unfold(-2, width, 1)
+
+    valid = windows(torch.ones_like(k[..., :1]))               # 補的格子是 0
+    scores = (q.unsqueeze(-1) * windows(k)).sum(-2) * scale
+    ...
+    scores = scores.masked_fill(valid.squeeze(-2) == 0, float("-inf"))
+    weights = torch.softmax(scores, -1)                        # 沿著視窗那一維, 不是時間
+    return (weights.unsqueeze(-2) * windows(v)).sum(-1)
+```
+
+`F.pad` 加 `unfold` 就是 2-1 的視窗, softmax 沿著視窗那一維做, 對時間來說是 pointwise. 現成的 layer 是 `WindowAttention` (目前只支援 batch 在第一維).
+若模型用的是 `F.scaled_dot_product_attention` 加一個帶狀的 `attn_mask`, 工具會先認出這個帶狀, 再改寫成 `window_attention`.
+
+## 常見誤解: causal attention 只看過去, 所以能串流
+
+它確實不看未來, 原則上串流也算得出和 offline 一樣的值. 問題在 state: 第 $j$ 幀要看前 $j$ 幀的 key 和 value, 串流越久存得越多.
+streamization 拒絕它. 用 mask 寫的 causal attention, 錯誤訊息會直接說出原因: mask 在長度 2048 時往回伸到 2047 幀, 不是有上限的帶狀.
+
+那只留最近 $N$ 幀呢? 那就換成了視窗 attention, 一個**不同的模型**, 輸出和原本的 offline 不一樣.
+工具不會偷偷做這種近似. 想要有上限的 state, 就在訓練時就用視窗 attention, 讓 offline 和串流是同一個模型.
+
+## 一句話帶走
+
+> 回頭看可以, 但要約好最多看多遠; 補出來的位置要遮掉, 第幾幀要用計數器數.
+
+第 2 章每次只看一個 op. 很多 op 接起來之後, 總共要等多久、記多少, 是第 3 章的問題 (撰寫中).

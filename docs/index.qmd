@@ -134,6 +134,6 @@ flowchart TD
 | 要把模型放上裝置 | 第 1 → 2 → 3 → 5 章 |
 
 ::: {.callout-note}
-教材還在撰寫中, 目前完成了[第 1 章](01_problem/index.qmd), 第 2 到 5 章陸續補上.
+教材還在撰寫中, 目前寫好了[第 1 章](01_problem/index.qmd)與[第 2 章](02_one_op/index.qmd), 其餘陸續補上.
 環境怎麼安裝請看 repo 根目錄的 `README_zh.md`.
 :::
