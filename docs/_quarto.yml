@@ -43,6 +43,8 @@ website:
             text: "2-2 留哪幾幀, 結尾怎麼辦"
           - href: 02_one_op/03_recurrence.qmd
             text: "2-3 過去無限長, 怎麼只記一點"
+          - href: 02_one_op/04_output.qmd
+            text: "2-4 輸出變長或變短時記什麼"
 
 format:
   html:

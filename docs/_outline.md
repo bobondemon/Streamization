@@ -55,7 +55,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 | `01_window` | 一幀輸出要看幾幀輸入? | pointwise、window、pool、stride、dilation、視窗寬度、左右 padding | dot: 視窗 | `window_spec`、`_expected_out_len` | 看的是對時間軸做什麼, 不是 op 名稱; 長度分不出 pl / pr | ✅ |
 | `02_fifo` | 留哪幾幀, 結尾怎麼辦? | FIFO、初始內容、消耗 | dot: 三次呼叫 | `emit_window` | 每層自己的 padding (max pool 是 -inf); k<s 時用 max(k,s); 不是固定留 k-1 幀 | ✅ |
 | `03_recurrence` | 過去無限長, 怎麼只記一點? | 遞迴、hidden state、RNN、scan、EMA | dot: 攤開的遞迴鏈 | `emit_scan`、`_emit_decay_scan` | 空 chunk 不能推進 state (補的一幀 0 也是一幀); 過去可壓成摘要, 未來不行 (整段平均、雙向 RNN); `linear_scan` 為何不用 cumsum 湊 | ✅ |
-| `04_output` | 輸出變長或變短時記什麼? | crop、upsample、transposed conv、overlap-add | dot: 重疊相加 | `emit_convt` | drop、hold; bias 在相加之後才加; tail crop 例子遠小於 64 幀 | ⬜ |
+| `04_output` | 輸出變長或變短時記什麼? | upsample、crop、transposed conv、overlap-add、尾巴、暫扣、待丟 | dot: 重疊相加 | `emit_convt` | 吐之前問「值定了嗎、會留下嗎」; drop、hold (尾巴不夠長時才暫扣); bias 在相加之後才加 (一次餵完測不出來); tail crop 不看未來也要等; 例子遠小於 64 幀 | ✅ |
 | `05_history` | 要回頭看一段歷史怎麼辦? | attention、mask、視窗 attention、frame counter | dot: 視窗 | `window_attention` | 補零的 key 會搶 softmax 權重; 計數器用 int64; 長串流時位置超出訓練範圍是模型的問題 | ⬜ |
 
 ## 3 整個網路 `03_network/`
