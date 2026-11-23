@@ -45,6 +45,8 @@ website:
             text: "2-3 過去無限長, 怎麼只記一點"
           - href: 02_one_op/04_output.qmd
             text: "2-4 輸出變長或變短時記什麼"
+          - href: 02_one_op/05_history.qmd
+            text: "2-5 要回頭看一段歷史怎麼辦"
 
 format:
   html:
