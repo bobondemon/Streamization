@@ -9,6 +9,7 @@ project:
     - index.qmd
     - 01_problem/*.qmd
     - 02_one_op/*.qmd
+    - 03_network/*.qmd
 
 engine: markdown
 
@@ -47,6 +48,10 @@ website:
             text: "2-4 輸出變長或變短時記什麼"
           - href: 02_one_op/05_history.qmd
             text: "2-5 要回頭看一段歷史怎麼辦"
+      - section: "3 很多 op 接起來會怎樣"
+        contents:
+          - href: 03_network/index.qmd
+            text: "第 3 章概覽"
 
 format:
   html:
