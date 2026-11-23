@@ -41,6 +41,8 @@ website:
             text: "2-1 一幀輸出要看幾幀輸入"
           - href: 02_one_op/02_fifo.qmd
             text: "2-2 留哪幾幀, 結尾怎麼辦"
+          - href: 02_one_op/03_recurrence.qmd
+            text: "2-3 過去無限長, 怎麼只記一點"
 
 format:
   html:
