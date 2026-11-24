@@ -1,20 +1,20 @@
 ---
-title: "2-1 | 一幀輸出要看幾幀輸入"
+title: "2-1 | 一個 frame 輸出要看幾個 frame 輸入"
 ---
 
-[1-1](../01_problem/01_boundary.qmd) 的 conv 每一幀輸出看前、中、後三幀, 所以要記 2 幀、等 1 幀.
-那如果它看四幀、每次跳兩格呢? 如果根本不是 conv 呢? 這一頁先不串流, 只回答一件事: **誰需要誰.**
+[1-1](../01_problem/01_boundary.qmd) 的 conv 每一個 frame 輸出看前、中、後三個 frame, 所以要記 2 frame、等 1 frame.
+那如果它看四個 frame、每次跳兩格呢? 如果根本不是 conv 呢? 這一頁先不串流, 只回答一件事: **誰需要誰.**
 
 ## 直覺: 別看名字, 看時間軸
 
-下表的 `(B, C, T)` 是資料的 shape, 依序是 batch、channel、幀數. 同一個名字, 換一個軸就是完全不同的問題:
+下表的 `(B, C, T)` 是資料的 shape, 依序是 batch、channel、frame 數. 同一個名字, 換一個軸就是完全不同的問題:
 
-| op | 沿著時間軸 | 一幀輸出要看 |
+| op | 沿著時間軸 | 一個 frame 輸出要看 |
 |---|---|---|
-| 對 `(B, C, T)` 做 `x.mean(1)` | 每幀各自平均它的 channel | 同一幀 |
-| 對 `(B, C, T)` 做 `x.mean(-1)` | 把所有幀平均起來 | 整條序列, 連未來也要 |
-| `x.unfold(-1, 4, 2).mean(-1)` | 每隔 2 幀, 取連續 4 幀平均 | 4 幀 |
-| `AvgPool1d(4, 2)` | 同上, 只是寫成現成的 layer | 4 幀 |
+| 對 `(B, C, T)` 做 `x.mean(1)` | 每個 frame 各自平均它的 channel | 同一個 frame |
+| 對 `(B, C, T)` 做 `x.mean(-1)` | 把所有 frame 平均起來 | 整條序列, 連未來也要 |
+| `x.unfold(-1, 4, 2).mean(-1)` | 每隔 2 frame, 取連續 4 frame 平均 | 4 frame |
+| `AvgPool1d(4, 2)` | 同上, 只是寫成現成的 layer | 4 frame |
 
 前兩列都叫 mean, 一個不用任何 state, 另一個要等序列結束 (所以 streamization 會拒絕它).
 後兩列名字不同, 對時間軸做的事卻一模一樣, 串流時要記的東西也就一樣.
@@ -22,22 +22,22 @@ title: "2-1 | 一幀輸出要看幾幀輸入"
 ## 定義
 
 [pointwise]{.term #def-pointwise}
-: 第 $j$ 幀輸出只由第 $j$ 幀輸入決定, 而且每一幀的算法都相同. 例如 ReLU、只作用在 channel 上的 Linear. 它不用記、也不用等.
+: 第 $j$ frame 輸出只由第 $j$ frame 輸入決定, 而且每一個 frame 的算法都相同. 例如 ReLU、只作用在 channel 上的 Linear. 它不用記、也不用等.
 
 [window (視窗)]{.term #def-window}
-: 每一幀輸出只看一段長度固定的輸入, 算下一幀時整段往右平移. conv 是在視窗裡做加權和;
+: 每一個 frame 輸出只看一段長度固定的輸入, 算下一個 frame 時整段往右平移. conv 是在視窗裡做加權和;
   [pool]{.term #def-pool} 則是在視窗裡取平均 (average pool) 或最大值 (max pool).
 
 一個視窗長什麼樣子, 除了已經認識的 [kernel size](../01_problem/index.qmd#def-kernel) $k$, 只需要再講三件事:
 
 [stride]{.term #def-stride} $s$
-: 算下一幀輸出時, 視窗往右移幾幀.
+: 算下一個 frame 輸出時, 視窗往右移幾個 frame.
 
 [dilation]{.term #def-dilation} $d$
-: 視窗裡相鄰兩個被讀到的幀相距幾幀, $d=1$ 就是連續的. 所以視窗從頭到尾跨了 $w = d(k-1)+1$ 幀, 稱為[視窗寬度]{.term #def-window-width}.
+: 視窗裡相鄰兩個被讀到的 frame 相距幾個 frame, $d=1$ 就是連續的. 所以視窗從頭到尾跨了 $w = d(k-1)+1$ frame, 稱為[視窗寬度]{.term #def-window-width}.
 
 [左右 padding]{.term #def-side-padding} $p_l$、$p_r$
-: 序列開頭與結尾各補幾幀. 兩邊可以不同; `padding=1` 只是 $p_l = p_r = 1$ 的簡寫.
+: 序列開頭與結尾各補幾個 frame. 兩邊可以不同; `padding=1` 只是 $p_l = p_r = 1$ 的簡寫.
 
 ## 看一個會跳的視窗
 
@@ -45,7 +45,7 @@ title: "2-1 | 一幀輸出要看幾幀輸入"
 
 ```{dot}
 //| label: fig-window
-//| fig-cap: "每一列是同一條補好 padding 的序列. 藍色是該輸出的視窗, 淡色的幀與它無關, 虛線格是補的 0."
+//| fig-cap: "每一列是同一條補好 padding 的序列. 藍色是該輸出的視窗, 淡色的 frame 與它無關, 虛線格是補的 0."
 //| fig-width: 7.5
 //| fig-height: 2.8
 digraph {
@@ -53,29 +53,29 @@ digraph {
   node [shape=plaintext, fontname="Helvetica"];
   t [label=<
     <table border="0" cellborder="1" cellspacing="3" cellpadding="6" color="#d8dee4">
-      <tr><td border="0">第 1 幀輸出  </td><td style="dashed" bgcolor="#ddf4ff">0</td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 6</td></tr>
-      <tr><td border="0">第 2 幀輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 14</td></tr>
-      <tr><td border="0">第 3 幀輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 22</td></tr>
-      <tr><td border="0">第 4 幀輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td><td style="dashed" bgcolor="#ddf4ff">0</td><td border="0">= 21</td></tr>
+      <tr><td border="0">第 1 frame 輸出  </td><td style="dashed" bgcolor="#ddf4ff">0</td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 6</td></tr>
+      <tr><td border="0">第 2 frame 輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 14</td></tr>
+      <tr><td border="0">第 3 frame 輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td style="dashed"><font color="#8c959f">0</font></td><td border="0">= 22</td></tr>
+      <tr><td border="0">第 4 frame 輸出  </td><td style="dashed"><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td><td style="dashed" bgcolor="#ddf4ff">0</td><td border="0">= 21</td></tr>
     </table>
   >];
 }
 ```
 
-左邊補的 0 把第一個視窗往前推了一格, 右邊補的 0 讓最後一個視窗湊得齊. 而視窗每次跳 2 幀, 所以 8 幀進、4 幀出.
+左邊補的 0 把第一個視窗往前推了一格, 右邊補的 0 讓最後一個視窗湊得齊. 而視窗每次跳 2 frame, 所以 8 frame 進、4 frame 出.
 
-## 手算: 要看誰、一共幾幀
+## 手算: 要看誰、一共幾個 frame
 
-補完 padding 之後, 第 $j$ 個視窗就是從頭跳了 $j-1$ 次. 換回原本輸入的編號 (都從 1 算起), 第 $j$ 幀輸出讀的是
+補完 padding 之後, 第 $j$ 個視窗就是從頭跳了 $j-1$ 次. 換回原本輸入的編號 (都從 1 算起), 第 $j$ frame 輸出讀的是
 
 $$
 x_{(j-1)s + 1 - p_l + id}, \qquad i = 0, 1, \dots, k-1
 $$
 
-編號落在序列外面的就是補的值. 最右邊那一幀的編號是 $(j-1)s + w - p_l$, 它沒到, 這一幀輸出就**一定算不出來**.
-上圖的第 2 幀輸出: $2 + 4 - 1 = 5$, 果然要看到 $x_5$.
+編號落在序列外面的就是補的值. 最右邊那一個 frame 的編號是 $(j-1)s + w - p_l$, 它沒到, 這一個 frame 輸出就**一定算不出來**.
+上圖的第 2 frame 輸出: $2 + 4 - 1 = 5$, 果然要看到 $x_5$.
 
-一共有幾幀輸出, 就是視窗放得下幾次. 輸入 $L$ 幀、補完至少有 $w$ 幀時:
+一共有幾個 frame 輸出, 就是視窗放得下幾次. 輸入 $L$ frame、補完至少有 $w$ frame 時:
 
 $$
 \left\lfloor \frac{L + p_l + p_r - w}{s} \right\rfloor + 1
@@ -83,15 +83,15 @@ $$
 
 代進幾組參數看看, $L$ 都是 8:
 
-| $k, s, d$ | $p_l, p_r$ | $w$ | 第 1 幀輸出最右邊看到 | 輸出幾幀 |
+| $k, s, d$ | $p_l, p_r$ | $w$ | 第 1 frame 輸出最右邊看到 | 輸出幾個 frame |
 |---|---|--:|--:|--:|
 | 3, 1, 1 (第 1 章那層) | 1, 1 | 3 | $x_2$ | 8 |
 | 4, 2, 1 (上圖) | 1, 1 | 4 | $x_3$ | 4 |
 | 3, 1, 2 | 2, 2 | 5 | $x_3$ | 8 |
 | 3, 1, 1 | 2, 0 | 3 | $x_1$ | 8 |
 
-第三列只讀 3 幀, 卻橫跨 5 幀: **讀幾幀由 $k$ 決定, 跨多遠由 $w$ 決定.**
-最後一列把 padding 全放在左邊, 於是第一幀來了就能算, 完全不用等未來.
+第三列只讀 3 frame, 卻橫跨 5 frame: **讀幾個 frame 由 $k$ 決定, 跨多遠由 $w$ 決定.**
+最後一列把 padding 全放在左邊, 於是第一個 frame 來了就能算, 完全不用等未來.
 
 ## 在 streamization 裡長這樣
 
@@ -123,16 +123,16 @@ def _expected_out_len(spec: TemporalSpec, L: int) -> Optional[int]:
 
 公式裡只有 $p_l + p_r$, 所以長度**分不出 padding 補在哪一邊**. $k=3, s=1$、權重全 1 時:
 
-| $p_l, p_r$ | 輸出 | 要等未來幾幀 |
+| $p_l, p_r$ | 輸出 | 要等未來幾個 frame |
 |---|---|--:|
 | 2, 0 | `1 3 6 9 12 15 18 21` | 0 |
 | 1, 1 | `3 6 9 12 15 18 21 15` | 1 |
 | 0, 2 | `6 9 12 15 18 21 15 8` | 2 |
 
-三者都是 8 幀, 值卻錯開了. 把 $p_l$ 和 $p_r$ 寫反, 長度檢查照樣通過, 串流卻是錯的.
+三者都是 8 frame, 值卻錯開了. 把 $p_l$ 和 $p_r$ 寫反, 長度檢查照樣通過, 串流卻是錯的.
 
 ## 一句話帶走
 
 > 別問 op 叫什麼, 問它的視窗: 多寬 ($w$)、跳多遠 ($s$)、兩邊各補多少 ($p_l, p_r$).
 
-知道誰需要誰之後, 下一頁 [2-2](02_fifo.qmd) 就能決定: 哪些幀要留, 哪些可以丟.
+知道誰需要誰之後, 下一頁 [2-2](02_fifo.qmd) 就能決定: 哪些 frame 要留, 哪些可以丟.

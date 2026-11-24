@@ -24,14 +24,14 @@ Streamization 想做的就是把這件手工改寫的工作自動化, 並且要�
 : 一串運算. 每一個運算 (例如一次卷積、一次相加) 稱為一個 [op]{.term #def-op}.
 
 [時間軸]{.term #def-time}
-: 資料裡代表先後順序的那一維. 沿著這一維的一格稱為一[幀 (frame)]{.term #def-frame}, 很多幀排起來就是一條[序列]{.term #def-seq}.
-  音訊的一幀可以是一個取樣點, 也可以是一個頻譜切片, 端看模型的輸入是什麼.
+: 資料裡代表先後順序的那一維. 沿著這一維的一格稱為一個 [frame]{.term #def-frame}, 很多個 frame 排起來就是一條[序列]{.term #def-seq}.
+  音訊的一個 frame 可以是一個取樣點, 也可以是一個頻譜切片, 端看模型的輸入是什麼.
 
 [Offline]{.term #def-offline}
 : 整條序列一次餵給模型, 一次得到全部輸出.
 
 [Chunk]{.term #def-chunk}
-: 序列中連續的一小段, 例如 4 幀.
+: 序列中連續的一小段, 例如 4 frame.
 
 [串流 (streaming)]{.term #def-streaming}
 : 一次只餵一個 chunk, 算完就輸出, 再等下一個 chunk.

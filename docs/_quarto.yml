@@ -39,9 +39,9 @@ website:
           - href: 02_one_op/index.qmd
             text: "第 2 章概覽"
           - href: 02_one_op/01_window.qmd
-            text: "2-1 一幀輸出要看幾幀輸入"
+            text: "2-1 一個 frame 輸出要看幾個 frame 輸入"
           - href: 02_one_op/02_fifo.qmd
-            text: "2-2 留哪幾幀, 結尾怎麼辦"
+            text: "2-2 留哪幾個 frame, 結尾怎麼辦"
           - href: 02_one_op/03_recurrence.qmd
             text: "2-3 過去無限長, 怎麼只記一點"
           - href: 02_one_op/04_output.qmd
@@ -53,7 +53,7 @@ website:
           - href: 03_network/index.qmd
             text: "第 3 章概覽"
           - href: 03_network/01_coordinates.qmd
-            text: "3-1 一幀輸出對到原輸入的哪一段"
+            text: "3-1 一個 frame 輸出對到原輸入的哪一段"
 
 format:
   html:

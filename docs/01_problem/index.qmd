@@ -14,13 +14,13 @@ title: "第 1 章概覽 | 先會用, 再問為什麼"
 **關於資料和模型**
 
 [batch]{.term #def-batch} 與 [channel]{.term #def-channel}
-: batch 是一次同時處理幾條序列; channel 是每一幀有幾個數值. 所以例子裡 shape 為 `(1, 1, 12)` 的資料, 就是 1 條序列、每幀 1 個數值、共 12 幀.
+: batch 是一次同時處理幾條序列; channel 是每一個 frame 有幾個數值. 所以例子裡 shape 為 `(1, 1, 12)` 的資料, 就是 1 條序列、每個 frame 1 個數值、共 12 frame.
 
 [conv (卷積)]{.term #def-conv}
-: 每一幀輸出, 都是附近幾幀輸入的加權和, 預設還會再加一個常數 ([bias]{.term #def-bias}). 「附近幾幀」的幀數稱為 [kernel size]{.term #def-kernel}.
+: 每一個 frame 輸出, 都是附近幾個 frame 輸入的加權和, 預設還會再加一個常數 ([bias]{.term #def-bias}). 「附近幾個 frame」的 frame 數稱為 [kernel size]{.term #def-kernel}.
 
 [padding]{.term #def-padding}
-: 序列頭尾的鄰居不夠, 就在外面補值 (conv 預設補 0). `padding=1` 表示頭尾各補 1 幀.
+: 序列頭尾的鄰居不夠, 就在外面補值 (conv 預設補 0). `padding=1` 表示頭尾各補 1 frame.
 
 **關於這個工具**
 
@@ -47,10 +47,10 @@ model = torch.nn.Conv1d(1, 1, 3, padding=1).eval()   # 原本的 offline 模型
 x = torch.randn(1, 1, 12)                            # (batch, channel, 時間)
 
 runner = streamize(model, x, time_dim=-1).runner()   # 轉成串流模型
-ys = [runner.feed(chunk) for chunk in x.split(4, dim=-1)]   # 每次只餵 4 幀
+ys = [runner.feed(chunk) for chunk in x.split(4, dim=-1)]   # 每次只餵 4 frame
 ys.append(runner.flush())                            # 序列結束, 拿回剩下的
 
-print([y.shape[-1] for y in ys])                     # 每次吐出幾幀
+print([y.shape[-1] for y in ys])                     # 每次吐出幾個 frame
 print(torch.allclose(torch.cat(ys, -1), model(x)))   # 接起來和 offline 一樣嗎
 ```
 
@@ -70,24 +70,24 @@ True
 
 ```{mermaid}
 %%| label: fig-calls
-%%| fig-cap: "餵進去 12 幀, 吐出來也是 12 幀, 只是時間點不同."
+%%| fig-cap: "餵進去 12 frame, 吐出來也是 12 frame, 只是時間點不同."
 sequenceDiagram
     participant U as 你的程式
     participant R as runner
-    U->>R: feed 第 1 到 4 幀
-    R-->>U: 輸出第 1 到 3 幀
-    U->>R: feed 第 5 到 8 幀
-    R-->>U: 輸出第 4 到 7 幀
-    U->>R: feed 第 9 到 12 幀
-    R-->>U: 輸出第 8 到 11 幀
+    U->>R: feed 第 1 到 4 frame
+    R-->>U: 輸出第 1 到 3 frame
+    U->>R: feed 第 5 到 8 frame
+    R-->>U: 輸出第 4 到 7 frame
+    U->>R: feed 第 9 到 12 frame
+    R-->>U: 輸出第 8 到 11 frame
     U->>R: flush
-    R-->>U: 輸出第 12 幀
+    R-->>U: 輸出第 12 frame
 ```
 
 應該會冒出三個問題:
 
-1. **第一次明明餵了 4 幀, 為什麼只吐 3 幀?** 少的那一幀不是弄丟了, 是還不能算.
-2. **為什麼需要 flush?** 最後一幀一直在等, 總得有人告訴它「不會再有下一幀了」.
+1. **第一次明明餵了 4 frame, 為什麼只吐 3 frame?** 少的那一個 frame 不是弄丟了, 是還不能算.
+2. **為什麼需要 flush?** 最後一個 frame 一直在等, 總得有人告訴它「不會再有下一個 frame 了」.
 3. **憑什麼和 offline 一樣?** 關鍵就在 runner 保管的東西. 它記了什麼? 記多少才夠?
 
 前兩個問題在 [1-1](01_boundary.qmd) 用手算就能回答. 第三個問題, 要先講好「一樣」是什麼意思 ([1-2](02_contract.qmd)),
@@ -97,7 +97,7 @@ sequenceDiagram
 
 | 子章節 | 回答的問題 | 為什麼重要 |
 |---|---|---|
-| [1-1 切口旁為什麼算錯](01_boundary.qmd) | 直接切開來跑, 錯在哪幾幀? 怎麼修? | 看懂這幾幀為什麼錯, 才知道串流模型該補上什麼 |
+| [1-1 切口旁為什麼算錯](01_boundary.qmd) | 直接切開來跑, 錯在哪幾個 frame? 怎麼修? | 看懂這幾個 frame 為什麼錯, 才知道串流模型該補上什麼 |
 | [1-2 怎樣才算做對](02_contract.qmd) | 怎麼切都一樣, 是什麼意思? 差多少算一樣? | 沒有標準, 就分不出「近似」和「算錯」 |
 
 這一章只用這一層 conv. 其他種類的 op 留給第 2 章, 很多 op 接在一起留給第 3 章.
