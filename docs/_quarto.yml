@@ -52,6 +52,8 @@ website:
         contents:
           - href: 03_network/index.qmd
             text: "第 3 章概覽"
+          - href: 03_network/01_coordinates.qmd
+            text: "3-1 一幀輸出對到原輸入的哪一段"
 
 format:
   html:

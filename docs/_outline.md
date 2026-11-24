@@ -63,7 +63,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 | 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
 |---|---|---|---|---|---|---|
 | `index` | 很多 op 接起來會怎樣? | | mermaid: 本章的小模型 | | 產線比喻; 小模型的三個 op 都在前面見過; 每次 1 幀與 4 幀的吐幀數、兩個 + 的等待, 各對到一個子章 | ✅ |
-| `01_coordinates` | 一幀輸出對到原輸入的哪一段? | graph、node、累積 stride、錨點、[S,a,b]、RF、lookahead | dot: 金字塔 | `_pass_rf` | 理論 RF 而非 effective RF; 分數 rate 時是超集合; 與 Distill 的對照 | ⬜ |
+| `01_coordinates` | 一幀輸出對到原輸入的哪一段? | graph、node、累積 stride、錨點、[S,a,b]、RF、lookahead | dot: 金字塔 (格寬 = S) | `_pass_rf` | 錨點 (j-1)S+1 (程式從 0 數); 每種 op 一條換算規則; 理論 RF 而非 effective RF; 分數 rate 時是超集合 (y 奇偶幀各 8 幀, [a,b] 9 幀); 與 Distill 的對照 (8 個 backbone 測試, effective RF 是 Luo 2016 的另一回事, 程式裡沒有); 幀從 1 數, 程式從 0 數 | ✅ |
 | `02_counts` | 收到 T 幀時能吐幾幀? | N(T)、出幀延遲 | dot: 階梯 | `_pass_counts` | lookahead 不是出幀延遲; label shift 與 latency b-d (舊 ch19) | ⬜ |
 | `03_branches` | 先到的分支怎麼等? | 分支、合流、delay line、中心對齊 | dot: 合流 | `emit_sync` | 對齊與等待是兩件事; rate 不同無法合流 | ⬜ |
 | `04_steady` | 每次餵多少, 記憶體多大? | hop、min hop、warm-up、steady state、keeping / working buffer | dot: 週期 | `analyze` 的 lcm | steady state 的證明 (同斜率仿射函數相減是常數); RF 不是 buffer 大小; view 的 storage | ⬜ |
