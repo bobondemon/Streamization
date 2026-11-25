@@ -4,7 +4,10 @@ title: "3-2 | 收到 T 個 frame 時能吐幾個 frame"
 
 [3-1](01_coordinates.qmd) 算出本章小模型的 $[S, a, b] = [1, -4, 4]$, 即 y 的第 $j$ frame 最遠讀到原輸入第 $j + 4$ frame.
 照這個數字猜, 每次餵 1 個 frame 時, 要收到第 5 frame 才吐得出第 1 frame, 之後每次吐 1 個 frame.
-實際跑起來卻是 `0 0 0 1 0 2 0 2 ...`, 可以看到第 4 次就吐了, 之後也不是每次 1 個 frame, 而是 0 個、2 個 frame 交替. $[S, a, b]$ 漏掉了什麼?
+
+但實際跑起來卻是 `0 0 0 1 0 2 0 2 ...`, 可以看到第 4 次就吐了, 且之後也不是每次吐 1 個 frame, 而是 0 個、2 個 frame 交替.
+
+只看 $[S, a, b]$ 漏掉了什麼?
 
 ## 直覺: 每一站只數自己收到幾個 frame
 
@@ -16,10 +19,10 @@ $[S, a, b]$ 回答的是「看誰」, 沒有回答「什麼時候拿到」. 要�
 ## 定義
 
 [$N(T)$]{.term #def-nt}
-: 原輸入收到前 $T$ 個 frame 時, 某個 node 累計吐出的 frame 數. 原輸入自己是 $N(T) = T$.
-  一次呼叫讓累計收到的 frame 數從 $T_0$ 變成 $T_1$, 這個 node 這次就吐 $N(T_1) - N(T_0)$ 個 frame.
+: 原輸入(整個模型的輸入)收到前 $T$ 個 frame 時, 某個 node 累計吐出的 frame 數.
 
-$N(T)$ 只看 $T$, 不看前 $T$ 個 frame 怎麼切成 chunk. 所以每次吐幾個 frame, 只由前後兩個累計值決定, 這正是 [chunk invariance](../01_problem/02_contract.qmd#def-chunk-invariance) 在「個數」上的樣子.
+原輸入自己是 $N(T) = T$. 一次呼叫(收到一個新的 chunk)讓累計收到的原輸入 frame 數從 $T_0$ 變成 $T_1$, 這個 node 這次就吐 $N(T_1) - N(T_0)$ 個 frame.\
+  $N(T)$ 只看 $T$, 不看前 $T$ 個 frame 怎麼切成 chunk. 所以每次吐幾個 frame, 只由前後兩個累計值決定, 這正是 [chunk invariance](../01_problem/02_contract.qmd#def-chunk-invariance) 在「個數」上的樣子.
 
 [出 frame 延遲]{.term #def-emission-delay}
 : 第 $j$ frame 輸出在原輸入收到第 $T_j$ frame 時吐出, $T_j$ 是讓 $N(T) \ge j$ 的最小 $T$. 出 frame 延遲是 $T_j$ 減去它的[錨點](01_coordinates.qmd#def-anchor) $(j-1)S + 1$, 也就是原輸入到了錨點之後, 還要再收幾個 frame, 這個 frame 輸出才出來.
@@ -47,7 +50,7 @@ $N$ 是上一個 node 的 $N(T)$, 表格給出這個 node 自己的:
 - **conv** $k=3$ ($w = 3, s = 1, p_l = 1$): $\lfloor (1 + T - 3)/1 \rfloor + 1 = T - 1$.
 - **r**, 合流: $\min(T, T - 1) = T - 1$. 捷徑那條多出的 1 個 frame 得先存著, 那是 3-3 的事.
 - **conv** $k=4, s=2$ ($w = 4, p_l = 1$): $\max\left(0, \lfloor (1 + (T - 1) - 4)/2 \rfloor + 1\right) = \max\left(0, \lfloor (T-2)/2 \rfloor\right)$.
-- **transposed conv** $k=4, s=2, p=1$: 2-4 說過 $p \le w - s$ 時不用暫扣, $h = 0$, 所以是 $\max(0, 2N - 1)$.
+- **transposed conv** $k=4, s=2, p=1$: [2-4](../02_one_op/04_output.qmd) 說過 $p \le w - s$ 時不用暫扣, $h = 0$. 把上一個 conv 的 $N(T)$ 代進 $\max(0, 2N - 1)$, $T \le 3$ 時是 0, $T \ge 4$ 時是 $2\lfloor (T-2)/2 \rfloor - 1$, 也就是偶數 $T$ 為 $T - 3$、奇數 $T$ 為 $T - 4$.
 - **y**, 合流: r 和 transposed conv 取最小.
 
 每次餵 1 個 frame, 把 $T = 1$ 到 10 列出來 (@fig-counts):
