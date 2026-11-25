@@ -108,20 +108,90 @@ offline 的 y 有 16 個 frame, flush 再吐 $16 - 13 = 3$ 個 frame. 兩種餵�
 
 ## 延遲是對誰而言
 
-出 frame 延遲從錨點算起, 這預設了第 $j$ frame 輸出是「錨點那個時間」的答案. 可是它是哪個時間的答案, 不由架構決定, 而由訓練決定.
+出 frame 延遲從錨點算起. 但模型的輸出最後是拿去和正確答案比的, 延遲該從哪裡算, 要看每個 frame 輸出被訓練成回答哪一個時間的答案.
 
-[label]{.term #def-label}
-: 訓練時每一個 frame 輸出要對上的目標.
+[ground truth label]{.term #def-label}
+: 原輸入每個 frame 對應的正確答案, 第 $j$ frame 的記作 $\mathrm{gt}_j$. 例如語音增強裡, $\mathrm{gt}_j$ 是第 $j$ frame 的乾淨語音. 訓練時, 每個 frame 輸出都被指定去預測某一個 $\mathrm{gt}_j$.
 
 [causal 模型]{.term #def-causal}
-: 每一個 frame 輸出只依賴它所代表的那個時間以前 (含當下) 的輸入.
+: 預測 $\mathrm{gt}_j$ 的那個 frame 輸出, 只用到原輸入第 $j$ frame 以前 (含第 $j$ frame) 的資料.
 
-假設訓練時把第 $j$ frame 輸出的 label 放在錨點之後 $d$ 個 frame (label 往後平移 $d$), 那麼從 label 的時間點算起, 只要再等「出 frame 延遲 $- d$」個 frame.
-$S = 1$ 又沒有裁切、暫扣、跳格時, 出 frame 延遲就是 $b$, latency 是 $b - d$. $d = 0$ 是報表的讀法, $d = b$ 則得到一個 causal 模型.
+拿一層 $k=5$、`padding=2` 的 conv 來看. 它的 $[S, a, b] = [1, -2, 2]$, 所以輸出第 5 frame 讀原輸入第 3 到 7 frame. 同一層 conv、同一組權重, 可以訓練成預測不同的 label (@fig-causal).
 
-$d = b$ 和把每一層的 padding 全部移到左邊是同一個函數, 只差序列開頭幾個 frame (補 padding 的層不同).
-例如 $k=3$、`padding=1` 的 conv, 第 $j$ frame 讀 $x_{j-1}$ 到 $x_{j+1}$; 改成只在左邊補 2 個 frame, 第 $j+1$ frame 讀的正是同一段.
-這不是免費的, 換到的 latency 是用未來的 context 一個 frame 換一個 frame. streamization 不知道 $d$, 報表的 lookahead 是 $d = 0$ 的讀法.
+::: {#fig-causal layout-ncol=2}
+
+```{dot}
+//| label: fig-causal-anchor
+//| fig-cap: "預測 gt 第 5 frame"
+//| fig-width: 4.2
+//| fig-height: 1.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">輸出 </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">原輸入 x </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff"><b>5</b></td><td bgcolor="#fff8c5">6</td><td bgcolor="#fff8c5">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">label gt </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+    </table>
+  >];
+}
+```
+
+```{dot}
+//| label: fig-causal-shift
+//| fig-cap: "預測 gt 第 7 frame"
+//| fig-width: 4.2
+//| fig-height: 1.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">輸出 </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">原輸入 x </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff"><b>5</b></td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">label gt </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td bgcolor="#dafbe1">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+    </table>
+  >];
+}
+```
+
+輸出第 5 frame 用到的原輸入是藍色和黃色, 粗體是錨點, 綠色是它被訓練去預測的 label. 黃色是比 label 晚到的 frame.
+:::
+
+子圖 (a) 預測 $\mathrm{gt}_5$, 用到的第 6、7 frame 都比 label 晚, 所以不是 causal, 要等第 7 frame 到了才算得出 $\mathrm{gt}_5$ 的答案.
+子圖 (b) 預測 $\mathrm{gt}_7$, 用到的最後一個 frame 正好是第 7 frame, 所以是 causal. 架構沒變, 變的只是輸出對到哪一個 label.
+
+### 和 $[S, a, b]$ 的關係
+
+照 [3-1](01_coordinates.qmd#def-sab) 的定義, 第 $i$ frame 輸出最遠讀到原輸入第 $(i-1)S + 1 + b$ frame. 若它預測的是 $\mathrm{gt}_j$, causal 就是要每個 $i$ 都滿足
+
+$$
+(i-1)S + 1 + b \le j
+$$
+
+label 和錨點通常差一個固定的量, 也就是第 $i$ frame 輸出預測 $\mathrm{gt}_{(i-1)S + 1 + d}$, 稱為 label 往後平移 $d$ 個 frame. 把 $j = (i-1)S + 1 + d$ 代進去, 兩邊的錨點消掉, 剩下
+
+$$
+b \le d
+$$
+
+所以是不是 causal 只看 $b$ 和 $d$, 和 $S$、$a$ 都無關. $a$ 決定往回看多遠, 但往回看的 frame 早就到了, 不影響 causal.
+
+- $d = 0$ 是把 label 放在錨點. [lookahead](01_coordinates.qmd#def-lookahead) 就是從錨點算起的, 所以這時要 $b \le 0$, 也就是 lookahead 為 0, 才是 causal. streamization 看不到訓練用的 label, 它算出的 lookahead 一律是這種讀法.
+- $d = b$ 時, 任何網路都是 causal. 子圖 (b) 就是 $d = b = 2$.
+
+$d = b$ 和把每一層的 padding 全部移到左邊是同一個函數. 以上面那層 conv 為例, 第 $i$ frame 讀 $x_{i-2}$ 到 $x_{i+2}$; 改成只在左邊補 4 個 frame, 第 $i + 2$ frame 讀的正是同一段.
+疊兩層以上時只差序列開頭幾個 frame, 因為原本的後一層在開頭讀到的是自己補的 0, 左補的版本讀到的卻是前一層算出來的值.\
+這不是免費的. 少等的 frame 是拿未來的 context 換來的, 一個 frame 換一個 frame, 子圖 (b) 的輸出就看不到第 7 frame 之後的任何東西.
+
+有兩件事要小心:
+
+- **$b$ 只是上界**: rate 是分數時 $[a, b]$ 是超集合, 所以 $b \le d$ 是充分條件, 不是必要條件. 本章小模型 $b = 4$, 但上一節量到奇數 frame 最遠只讀到錨點之後 3 個 frame. $d = 3$ 時奇數 frame 已經是 causal, 偶數 frame 還不是; 要每個 frame 都是 causal, 仍得 $d = 4$.
+- **causal 不等於不用等**: causal 說的是資料依賴誰, 什麼時候吐出來還是看 $N(T)$. 上一節的 `x[..., :-2]` 有 $b = 0$, label 放在錨點就是 causal, 但每個 frame 還是晚 2 個 frame 才出來.
+
+從 label 的時間點算起要等多久, 回到 @fig-causal 來看. 串流時, 輸出第 5 frame 在原輸入第 7 frame 到的時候吐出.
+子圖 (a) 的 label 是第 5 frame, 所以要多等 2 個 frame; 子圖 (b) 的 label 就是第 7 frame, 一個 frame 都不用等. 一般來說, 要等的就是出 frame 延遲減掉 $d$.
 
 部署時的延遲還要再加兩項. 一是每次餵 $H$ 個 frame 時, chunk 裡最早到的 frame 要等 $H - 1$ 個 frame 湊滿才送進去; 二是計算本身的時間.
 
@@ -150,11 +220,6 @@ def _pass_counts(node, info, infos, T, T_steady, states, batch=None):
 ```
 
 串流時, 2-2 看過的 `emit_window` 用同一條式子, 從實際收到的長度算出這次吐幾個 frame. 分析先把每個 $T$ 都模擬一遍, 是因為接下來兩頁要用到每個 $T$ 的個數, 3-3 要看合流時兩條分支差幾個 frame, 3-4 要看 state 最多會多大.
-
-## 常見誤解: 跑久了, 每次餵 1 個 frame 就會吐 1 個 frame
-
-平均起來是每次 1 個 frame, 但永遠是 0 個、2 個交替, 不會變成每次 1 個 frame, 因為 stride 2 的 conv 每收 2 個 frame 才吐 1 個 frame.
-要讓每次吐出的 frame 數固定, 每次餵的 frame 數得是 2 的倍數. 這個 2 就是 3-4 的 min hop.
 
 ## 一句話帶走
 

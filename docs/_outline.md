@@ -66,7 +66,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 |---|---|---|---|---|---|---|
 | `index` | 很多 op 接起來會怎樣? | | mermaid: 本章的小模型 | | 產線比喻; 小模型的三個 op 都在前面見過; 每次 1 frame 與 4 frame 的吐 frame 數、兩個 + 的等待, 各對到一個子章 | ✅ |
 | `01_coordinates` | 一個 frame 輸出對到原輸入的哪一段? | graph、node、累積 stride、錨點、[S,a,b]、RF、lookahead | dot: 金字塔 (格寬 = S) | `_pass_rf` | 錨點 (j-1)S+1 (程式從 0 數); 每種 op 一條換算規則; 理論 RF 而非 effective RF; 分數 rate 時是超集合 (y 奇偶 frame 各 8 frame, [a,b] 9 frame); 與 Distill 的對照 (8 個 backbone 測試, effective RF 是 Luo 2016 的另一回事, 程式裡沒有); frame 從 1 數, 程式從 0 數 | ✅ |
-| `02_counts` | 收到 T 個 frame 時能吐幾個 frame? | N(T)、出 frame 延遲、label、causal 模型 | dot: 階梯 (每個 node 的 N(T)) | `_pass_counts` | 每站只數上一站給幾個 frame, 每種 op 一條計數規則, 合流取最小; 前三次 0 與 0/2 交替都來自 stride 2 的 conv; lookahead 不是出 frame 延遲, 兩個方向都會錯 (分數 rate 的超集合讓奇數 frame 早 1 frame; crop 與 k<s 讓 b=0 也要等); label shift 與 latency b-d, d=b 等於 padding 全移到左邊 (舊 ch19); 為什麼模擬每個 T: 3-3、3-4 要用 | ✅ |
+| `02_counts` | 收到 T 個 frame 時能吐幾個 frame? | N(T)、出 frame 延遲、ground truth label、causal 模型 | dot: 階梯 (每個 node 的 N(T)); dot: 同一層 conv 對到不同 label | `_pass_counts` | 每站只數上一站給幾個 frame, 每種 op 一條計數規則, 合流取最小; 前三次 0 與 0/2 交替都來自 stride 2 的 conv; lookahead 不是出 frame 延遲, 兩個方向都會錯 (分數 rate 的超集合讓奇數 frame 早 1 frame; crop 與 k<s 讓 b=0 也要等); causal 是每個輸出最遠讀到的 frame 不晚於它的 label, label 平移 d 時化成 b ≤ d (S、a 消掉), 分數 rate 時是充分條件, causal 仍可能要等 (crop); 從 label 算起要等 出 frame 延遲 − d, d=b 等於 padding 全移到左邊 (舊 ch19); 為什麼模擬每個 T: 3-3、3-4 要用 | ✅ |
 | `03_branches` | 先到的分支怎麼等? | 分支、合流、delay line、中心對齊 | dot: 合流 | `emit_sync` | 對齊與等待是兩件事; rate 不同無法合流 | ⬜ |
 | `04_steady` | 每次餵多少, 記憶體多大? | hop、min hop、warm-up、steady state、keeping / working buffer | dot: 週期 | `analyze` 的 lcm | steady state 的證明 (同斜率仿射函數相減是常數); RF 不是 buffer 大小; view 的 storage | ⬜ |
 
