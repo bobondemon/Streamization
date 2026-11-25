@@ -22,7 +22,7 @@ website:
   sidebar:
     style: docked
     search: true
-    collapse-level: 2
+    collapse-level: 1             # chapters start folded; Quarto still opens the one holding the current page
     contents:
       - href: index.qmd
         text: "總覽"
