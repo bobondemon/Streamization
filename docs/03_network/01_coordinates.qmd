@@ -2,25 +2,25 @@
 title: "3-1 | 一個 frame 輸出對到原輸入的哪一段"
 ---
 
-[2-1](../02_one_op/01_window.qmd) 回答過一個 op 的第 $j$ frame 輸出讀哪幾個 frame 輸入. 可是那是**它自己的輸入**: 接在 stride 2 的 conv 後面, 它的「第 3 frame」已經不是原輸入的第 3 frame 了.
+[2-1](../02_one_op/01_window.qmd) 回答過一個 op 的第 $j$ frame 輸出讀哪幾個 frame 輸入. 可是那是**它自己的輸入**. 接在 stride 2 的 conv 後面, 它的「第 3 frame」已經不是原輸入的第 3 frame 了.
 要知道整個模型的一個 frame 輸出得看原輸入的哪一段, 就得把每一層的答案, 一路換算回原輸入的編號.
 
 ## 直覺: 往下看是一座金字塔
 
-從輸出的一個 frame 往下看: 它讀上一層的幾個 frame, 那幾個 frame 又各自讀再上一層的幾個 frame, 範圍一層比一層寬.
-寬多少不只看 kernel. stride 2 之後, 上一層的「一個 frame」相當於原輸入的 2 frame, 同樣往旁邊多看 1 frame, 換算回原輸入就是多看 2 frame.
+從輸出的一個 frame 往下看, 它讀上一層的幾個 frame, 那幾個 frame 又各自讀再上一層的幾個 frame, 範圍一層比一層寬.
+寬多少不只看 kernel. stride 2 之後, 上一層的「一個 frame」相當於原輸入的 2 個 frame, 同樣往旁邊多看 1 個 frame, 換算回原輸入就是多看 2 個 frame.
 
-所以每一層都要記兩件事: 它的一個 frame 對到原輸入的幾個 frame, 以及它的第 $j$ frame 看原輸入的哪一段. 兩件都換算成原輸入的編號, 下一層才接得上.
+所以每一層都要記兩件事, 即它的一個 frame 對到原輸入的幾個 frame, 以及它的第 $j$ frame 看原輸入的哪一段. 兩件都換算成原輸入的編號, 下一層才接得上.
 
 ## 定義
 
-先說好編號: 這一章和前兩章一樣, frame 從 1 開始數, 最前面的是第 1 frame. repo 的程式則從 0 開始數, 差別只會出現在下面的錨點.
+先說好編號, 這一章和前兩章一樣, frame 從 1 開始數, 最前面的是第 1 frame. repo 的程式則從 0 開始數, 差別只會出現在下面的錨點.
 
 [graph]{.term #def-graph}
-: 把模型畫成圖: 每個 op 是一個 [node]{.term #def-node}, 輸入和輸出也各是一個 node, 箭頭是資料往哪裡流. [第 3 章概覽](index.qmd)那張小模型的圖就是一個 graph.
+: 把模型畫成圖, 每個 op 是一個 [node]{.term #def-node}, 輸入和輸出也各是一個 node, 箭頭是資料往哪裡流. [第 3 章概覽](index.qmd)那張小模型的圖就是一個 graph.
 
 [累積 stride]{.term #def-cumulative-stride} $S$
-: 這個 node 的**輸出**每走 1 frame, 原輸入走幾個 frame. 從原輸入走到這個 node, 一路經過的 op 的 stride 依序是 $s_1, \ldots, s_n$ 時,
+: 這個 node 的**輸出**每走 1 個 frame, 原輸入走幾個 frame. 從原輸入走到這個 node, 一路經過的 op 的 stride 依序是 $s_1, \ldots, s_n$ 時,
 
   $$
   S = s_1 s_2 \cdots s_n = \prod_{i=1}^{n} s_i
@@ -29,17 +29,17 @@ title: "3-1 | 一個 frame 輸出對到原輸入的哪一段"
   pointwise 的 $s_i$ 是 1; transposed conv 讓輸出變密, 它的 $s_i$ 要換成 $1/s_i$, 所以 $S$ 可能是分數. 原輸入自己是 $S = 1$.
 
 [錨點]{.term #def-anchor}
-: 這個 node 輸出的第 $j$ frame, 在原輸入上對到的位置. 輸出第 1 frame 對到原輸入第 1 frame; 輸出每走 1 frame, 原輸入走 $S$ frame, 所以輸出第 $j$ frame 的錨點是原輸入第 $(j-1)S + 1$ frame.
+: 這個 node 輸出的第 $j$ frame, 在原輸入上對到的位置. 輸出第 1 frame 對到原輸入第 1 frame; 輸出每走 1 個 frame, 原輸入走 $S$ 個 frame, 所以輸出第 $j$ frame 的錨點是原輸入第 $(j-1)S + 1$ frame.
   例如 $S = 2$ 時, 輸出第 1、2、3 frame 的錨點是原輸入第 1、3、5 frame.
 
 [$[S, a, b]$]{.term #def-sab}
-: 這個 node 輸出的第 $j$ frame, 讀原輸入的第 $(j-1)S + 1 + a$ 到 $(j-1)S + 1 + b$ frame: 從錨點往前 $-a$ frame、往後 $b$ frame. 原輸入本身是 $[1, 0, 0]$.
+: 這個 node 輸出的第 $j$ frame, 讀原輸入的第 $(j-1)S + 1 + a$ 到 $(j-1)S + 1 + b$ frame, 也就是從錨點往前 $-a$ 個 frame、往後 $b$ 個 frame. 原輸入本身是 $[1, 0, 0]$.
 
 [RF (receptive field, 感受野)]{.term #def-rf}
 : $b - a + 1$, 一個 frame 輸出總共讀幾個 frame 原輸入.
 
 [lookahead]{.term #def-lookahead}
-: $\max(b, 0)$: 要算出輸出的第 $j$ frame, 原輸入得到第 $(j-1)S + 1 + b$ frame, 比錨點多等 $b$ frame. $b$ 是負的就不用等.
+: $\max(b, 0)$. 要算出輸出的第 $j$ frame, 原輸入得到第 $(j-1)S + 1 + b$ frame, 比錨點多等 $b$ 個 frame. $b$ 是負的就不用等.
 
 ## 一層一層往下推
 
@@ -79,20 +79,20 @@ b' &= b + (w - 1 - p_l) S
 \end{aligned}
 $$
 
-三條式子做的是同一件事: 把這一層的量 (以上一個 node 的 frame 為單位) 乘上 $S$, 換算成原輸入的 frame.
+三條式子做的是同一件事, 即把這一層的量 (以上一個 node 的 frame 為單位) 乘上 $S$, 換算成原輸入的 frame.
 
-- $S' = sS$: 這一層每走一步跳 $s$ frame, 而上一個 node 的一個 frame 又是原輸入的 $S$ frame.
-- $a' = a - p_l S$: 左 padding 讓視窗往錨點左邊多伸 $p_l$ frame, 換算成原輸入是 $p_l S$ frame.
-- $b' = b + (w - 1 - p_l) S$: 視窗從左端往右寬 $w - 1$ frame, 扣掉 padding 往左推的 $p_l$ frame, 右端比錨點多出 $w - 1 - p_l$ frame.
+- $S' = sS$: 這一層每走一步跳 $s$ 個 frame, 而上一個 node 的一個 frame 又是原輸入的 $S$ 個 frame.
+- $a' = a - p_l S$: 左 padding 讓視窗往錨點左邊多伸 $p_l$ 個 frame, 換算成原輸入是 $p_l S$ 個 frame.
+- $b' = b + (w - 1 - p_l) S$: 視窗從左端往右寬 $w - 1$ 個 frame, 扣掉 padding 往左推的 $p_l$ 個 frame, 右端比錨點多出 $w - 1 - p_l$ 個 frame.
 
-兩式相減得到 $\text{RF}' = \text{RF} + (w - 1) S$: padding 消失了, 它改變的是讀哪幾個 frame, 不是讀幾個 frame.
-右 padding $p_r$ 則完全沒出現: 它只決定結尾多吐幾個 frame, 不改變一個 frame 輸出讀的是哪些輸入.
+兩式相減得到 $\text{RF}' = \text{RF} + (w - 1) S$, 可以看到 padding 消失了, 它改變的是讀哪幾個 frame, 不是讀幾個 frame.
+右 padding $p_r$ 則完全沒出現, 因為它只決定結尾多吐幾個 frame, 不改變一個 frame 輸出讀的是哪些輸入.
 
 ### 其他的 op
 
 - **pointwise**: 不變.
 - **transposed conv**: $S' = S/s$, $a' = a + \frac{p - w + 1}{s} S$, $b' = b + \frac{p}{s} S$. 推法和視窗一樣, 只是位移可能是分數, 下面「分數 rate」一節再看.
-- **分支合流** (例如 +): 兩條分支的 $S$ 必須相同, 否則兩邊的第 $j$ frame 根本不在同一個時間, 工具會報錯. 範圍取聯集: $a' = \min(a_1, a_2)$, $b' = \max(b_1, b_2)$.
+- **分支合流** (例如 +): 兩條分支的 $S$ 必須相同, 否則兩邊的第 $j$ frame 根本不在同一個時間, 工具會報錯. 範圍取聯集, 即 $a' = \min(a_1, a_2)$, $b' = \max(b_1, b_2)$.
 - **遞迴** (2-3 的 scan、RNN): 從第 1 frame 起都有關, $a' = -\infty$; $S$ 和 $b$ 不變.
 
 ## 代進本章的小模型
@@ -115,11 +115,11 @@ $$
 | transposed conv | 1 | $-4$ | 4 | 9 |
 | y | 1 | $-4$ | 4 | 9 |
 
-整個模型的 RF 是 9 frame, lookahead 是 4 frame.
+整個模型的 RF 是 9 個 frame, lookahead 是 4 個 frame.
 
-拿兩個 frame 輸出往下看 (@fig-pyramid). 子圖 (a) 是 stride 2 的 conv 的第 5 frame: 錨點是原輸入第 $(5 - 1) \cdot 2 + 1 = 9$ frame, 照 $[2, -2, 3]$ 讀第 7 到 12 frame.
-它讀 r 的第 8 到 11 frame; r 是 x 加上 conv $k=3$, 所以 conv $k=3$ 也要第 8 到 11 frame, 而它們各自往前後多看 1 frame, x 就要第 7 到 12 frame.
-子圖 (b) 是 y 的第 5 frame: 它要 transposed conv 的第 5 frame, 一路往下到 x 的第 1 到 8 frame. 錨點是原輸入第 5 frame, $[1, -4, 4]$ 給的範圍則是第 1 到 9 frame.
+拿兩個 frame 輸出往下看 (@fig-pyramid). 子圖 (a) 是 stride 2 的 conv 的第 5 frame, 錨點是原輸入第 $(5 - 1) \cdot 2 + 1 = 9$ frame, 照 $[2, -2, 3]$ 讀第 7 到 12 frame.
+它讀 r 的第 8 到 11 frame; r 是 x 加上 conv $k=3$, 所以 conv $k=3$ 也要第 8 到 11 frame, 而它們各自往前後多看 1 個 frame, x 就要第 7 到 12 frame.
+子圖 (b) 是 y 的第 5 frame, 它要 transposed conv 的第 5 frame, 一路往下到 x 的第 1 到 8 frame. 錨點是原輸入第 5 frame, $[1, -4, 4]$ 給的範圍則是第 1 到 9 frame.
 
 ::: {#fig-pyramid layout-ncol=2}
 
@@ -163,7 +163,7 @@ digraph {
 }
 ```
 
-往下看兩個 frame 輸出各用到哪些 frame. 每一列是 graph 裡的一個 node, 由上往下從輸出走回輸入; 格子寬度就是那個 node 的 $S$, stride 2 的 conv 一格佔原輸入 2 frame. 藍色是一路用到的 frame, 粗體是錨點. 兩個 + 的捷徑直接拿同一個 frame 來加, 用到的 frame 都已經在藍色範圍裡. (b) 黃色的 x 第 9 frame 被 $[a, b]$ 算進去, 但 y 第 5 frame 其實用不到.
+往下看兩個 frame 輸出各用到哪些 frame. 每一列是 graph 裡的一個 node, 由上往下從輸出走回輸入; 格子寬度就是那個 node 的 $S$, stride 2 的 conv 一格佔原輸入 2 個 frame. 藍色是一路用到的 frame, 粗體是錨點. 兩個 + 的捷徑直接拿同一個 frame 來加, 用到的 frame 都已經在藍色範圍裡. (b) 黃色的 x 第 9 frame 被 $[a, b]$ 算進去, 但 y 第 5 frame 其實用不到.
 :::
 
 ## 分數 rate: 範圍是超集合
@@ -175,7 +175,7 @@ $$
 \frac{j + p - w}{s} \;\le\; i - 1 \;\le\; \frac{j + p - 1}{s}
 $$
 
-把兩端代進 $[S, a, b]$ 的定義, 整理出來就是上面那三條規則. 問題在於兩端常常**不是整數**, 真正有貢獻的 $i$ 只有夾在中間的那幾個整數:
+把兩端代進 $[S, a, b]$ 的定義, 整理出來就是上面那三條規則. 問題在於兩端常常**不是整數**, 真正有貢獻的 $i$ 只有夾在中間的那幾個整數.
 y 的第 5 frame 是 $1 \le i - 1 \le 2.5$, 也就是 conv 的第 2、3 frame; 第 6 frame 是 $1.5 \le i - 1 \le 3$, 也就是第 3、4 frame.
 規則用的是不取整的端點, 所以給出的範圍一定蓋住, 但可能多一點. 用梯度實際量出用到的原輸入 frame:
 
@@ -184,17 +184,17 @@ y 的第 5 frame 是 $1 \le i - 1 \le 2.5$, 也就是 conv 的第 2、3 frame; �
 | 第 5 frame | 1 到 9 | 1 到 8 |
 | 第 6 frame | 2 到 10 | 3 到 10 |
 
-所以 $S$ 變成分數之後, $[a, b]$ 是**超集合**: 一定蓋住, 但可能多算一兩個 frame. 寧可多算, 也不能少算, 少一個 frame 就不精確了.
+所以 $S$ 變成分數之後, $[a, b]$ 是**超集合**, 也就是一定蓋住, 但可能多算一兩個 frame. 寧可多算, 也不能少算, 少一個 frame 就不精確了.
 
 ## 理論 RF, 不是 effective RF
 
-這一頁的 RF 是**理論**上的: 只要有某組權重能讓一個 frame 輸入影響這個 frame 輸出, 它就算在 $[a, b]$ 裡. 程式的 `Report.receptive_field` 就是這個 $b - a + 1$, 和權重、和輸入的值都無關.
+這一頁的 RF 是**理論**上的, 也就是只要有某組權重能讓一個 frame 輸入影響這個 frame 輸出, 它就算在 $[a, b]$ 裡. 程式的 `Report.receptive_field` 就是這個 $b - a + 1$, 和權重、和輸入的值都無關.
 
 另一個常見的詞是 effective RF, 出自 Luo 等人的 *Understanding the Effective Receptive Field in Deep Convolutional Neural Networks* (NIPS 2016).
-它問的是理論 RF 裡**每一個 frame 輸入實際有多重要**: 靠近中間的 frame 有比較多條路徑能影響輸出, 分量比較重, 他們量到的形狀大致是高斯, 峰值在 RF 的中心.
+它問的是理論 RF 裡**每一個 frame 輸入實際有多重要**. 靠近中間的 frame 有比較多條路徑能影響輸出, 分量比較重, 他們量到的形狀大致是高斯, 峰值在 RF 的中心.
 下一節的 Distill 文章也是這樣用這個詞, 並且引用了這篇.
 
-streamization 的程式裡沒有 effective RF. 串流要的是理論 RF: 一個 frame 的影響再小, 漏掉了, 輸出就不再和 offline 一樣.
+streamization 的程式裡沒有 effective RF. 串流要的是理論 RF, 因為一個 frame 的影響再小, 漏掉了, 輸出就不再和 offline 一樣.
 
 ## 和 Distill 那篇文章對照
 
@@ -206,7 +206,7 @@ Araujo 等人在 Distill 的 [*Computing Receptive Fields of Convolutional Neura
 | effective stride | $S$ | `effective_stride` |
 | effective padding | $-a$ | `effective_padding` |
 
-注意這裡的 effective 和上一節的 effective RF 無關: 它只是「從某一層一路換算到另一層」的意思.
+注意這裡的 effective 和上一節的 effective RF 無關, 它只是「從某一層一路換算到另一層」的意思.
 另外, Distill 的 effective stride $S_l$ 是從第 $l$ 層算到**輸出**, 這裡的 $S$ 是從**原輸入**算到這個 node. 兩者對整個網路 (原輸入到輸出) 是同一個數, 中間的層則不能直接對照.
 
 repo 把那篇文章的參考實作公布的 8 個 backbone (AlexNet、VGG、MobileNet、ResNet) 移植過來, 測試這三個數字和它的表完全一樣, 例如 ResNet-50 是 483、32、239.
@@ -239,6 +239,6 @@ def _pass_rf(node, info, infos):
 
 ## 一句話帶走
 
-> 每個 node 用三個數字描述: 輸出每走 1 frame、原輸入走幾個 frame ($S$), 以及從錨點往前、往後看多遠 ($a$, $b$); 一層一層換算下去, 就知道整個模型看誰.
+> 每個 node 用三個數字描述, 即輸出每走 1 個 frame、原輸入走幾個 frame ($S$), 以及從錨點往前、往後看多遠 ($a$, $b$); 一層一層換算下去, 就知道整個模型看誰.
 
-知道了「看誰」, 下一頁 [3-2](02_counts.qmd) 問「什麼時候吐」: 收到 $T$ frame 時, 輸出能吐幾個 frame?
+知道了「看誰」, 下一頁 [3-2](02_counts.qmd) 問「什麼時候吐」, 也就是收到 $T$ 個 frame 時, 輸出能吐幾個 frame?

@@ -4,7 +4,7 @@ title: "第 1 章概覽 | 先會用, 再問為什麼"
 
 [總覽](../index.qmd)說串流就是一次只餵一個 chunk. 聽起來很簡單, 那把序列切一切、丟進原本的模型不就好了?
 
-先別急著回答: 一刀切下去, 兩個 chunk 相接的地方 (以下稱為[切口]{.term #def-cut}) 會出事.
+先別急著回答. 一刀切下去, 兩個 chunk 相接的地方 (以下稱為[切口]{.term #def-cut}) 會出事.
 這一章先看工具怎麼用, 再回頭看它到底替我們擋掉了什麼問題.
 
 ## 例子裡會用到的詞
@@ -14,13 +14,13 @@ title: "第 1 章概覽 | 先會用, 再問為什麼"
 **關於資料和模型**
 
 [batch]{.term #def-batch} 與 [channel]{.term #def-channel}
-: batch 是一次同時處理幾條序列; channel 是每一個 frame 有幾個數值. 所以例子裡 shape 為 `(1, 1, 12)` 的資料, 就是 1 條序列、每個 frame 1 個數值、共 12 frame.
+: batch 是一次同時處理幾條序列; channel 是每一個 frame 有幾個數值. 所以例子裡 shape 為 `(1, 1, 12)` 的資料, 就是 1 條序列、每個 frame 1 個數值、共 12 個 frame.
 
 [conv (卷積)]{.term #def-conv}
 : 每一個 frame 輸出, 都是附近幾個 frame 輸入的加權和, 預設還會再加一個常數 ([bias]{.term #def-bias}). 「附近幾個 frame」的 frame 數稱為 [kernel size]{.term #def-kernel}.
 
 [padding]{.term #def-padding}
-: 序列頭尾的鄰居不夠, 就在外面補值 (conv 預設補 0). `padding=1` 表示頭尾各補 1 frame.
+: 序列頭尾的鄰居不夠, 就在外面補值 (conv 預設補 0). `padding=1` 表示頭尾各補 1 個 frame.
 
 **關於這個工具**
 
@@ -47,7 +47,7 @@ model = torch.nn.Conv1d(1, 1, 3, padding=1).eval()   # 原本的 offline 模型
 x = torch.randn(1, 1, 12)                            # (batch, channel, 時間)
 
 runner = streamize(model, x, time_dim=-1).runner()   # 轉成串流模型
-ys = [runner.feed(chunk) for chunk in x.split(4, dim=-1)]   # 每次只餵 4 frame
+ys = [runner.feed(chunk) for chunk in x.split(4, dim=-1)]   # 每次只餵 4 個 frame
 ys.append(runner.flush())                            # 序列結束, 拿回剩下的
 
 print([y.shape[-1] for y in ys])                     # 每次吐出幾個 frame
@@ -59,9 +59,9 @@ print(torch.allclose(torch.cat(ys, -1), model(x)))   # 接起來和 offline 一�
 True
 ```
 
-用法就這樣: **`streamize` 一次; 每條序列 `feed` 很多次, 最後 `flush` 一次.** flush 完 runner 會回到初始狀態, 可以接著跑下一條序列.
+用法就這樣. **`streamize` 一次; 每條序列 `feed` 很多次, 最後 `flush` 一次.** flush 完 runner 會回到初始狀態, 可以接著跑下一條序列.
 
-程式裡只有兩個地方要解釋: `Conv1d(1, 1, 3, padding=1)` 依序是輸入的 channel、輸出的 channel、kernel size 與 padding;
+程式裡只有兩個地方要解釋. `Conv1d(1, 1, 3, padding=1)` 依序是輸入的 channel、輸出的 channel、kernel size 與 padding;
 `time_dim=-1` 則是告訴工具最後一維是時間軸. 除此之外, 你不用告訴它模型裡有哪些 op, 也不用自己算要記多少.
 
 ## 看著輸出, 問三個問題
@@ -70,7 +70,7 @@ True
 
 ```{mermaid}
 %%| label: fig-calls
-%%| fig-cap: "餵進去 12 frame, 吐出來也是 12 frame, 只是時間點不同."
+%%| fig-cap: "餵進去 12 個 frame, 吐出來也是 12 個 frame, 只是時間點不同."
 sequenceDiagram
     participant U as 你的程式
     participant R as runner
@@ -86,7 +86,7 @@ sequenceDiagram
 
 應該會冒出三個問題:
 
-1. **第一次明明餵了 4 frame, 為什麼只吐 3 frame?** 少的那一個 frame 不是弄丟了, 是還不能算.
+1. **第一次明明餵了 4 個 frame, 為什麼只吐 3 個 frame?** 少的那一個 frame 不是弄丟了, 是還不能算.
 2. **為什麼需要 flush?** 最後一個 frame 一直在等, 總得有人告訴它「不會再有下一個 frame 了」.
 3. **憑什麼和 offline 一樣?** 關鍵就在 runner 保管的東西. 它記了什麼? 記多少才夠?
 
