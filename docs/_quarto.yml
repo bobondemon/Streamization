@@ -54,6 +54,8 @@ website:
             text: "第 3 章概覽"
           - href: 03_network/01_coordinates.qmd
             text: "3-1 一個 frame 輸出對到原輸入的哪一段"
+          - href: 03_network/02_counts.qmd
+            text: "3-2 收到 T frame 時能吐幾個 frame"
 
 format:
   html:
