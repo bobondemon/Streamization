@@ -2,13 +2,13 @@
 title: "2-4 | 輸出變長或變短時記什麼"
 ---
 
-前三頁的 op 有個共同點: 一幀輸出要看的輸入一到齊, 它的值就定了, 吐出去不會後悔.
-這一頁的 op 會改變長度: 有的把序列拉長, 有的從頭尾裁掉幾幀, 有的讓一幀輸出要等好幾幀輸入的貢獻加完.
+前三頁的 op 有個共同點, 就是一個 frame 輸出要看的輸入一到齊, 它的值就定了, 吐出去不會後悔.
+這一頁的 op 會改變長度, 有的把序列拉長, 有的從頭尾裁掉幾個 frame, 有的讓一個 frame 輸出要等好幾個 frame 輸入的貢獻加完.
 而輸出**吐出去就收不回來**.
 
 ## 直覺: 吐之前先問兩件事
 
-每一幀輸出吐出去之前, 都要能回答「是」:
+每一個 frame 輸出吐出去之前, 都要能回答「是」:
 
 1. **值定了嗎?** 之後還會不會有輸入加到它身上?
 2. **會留下嗎?** 序列結束時, 它會不會被裁掉?
@@ -18,42 +18,42 @@ title: "2-4 | 輸出變長或變短時記什麼"
 ## 定義
 
 [upsample]{.term #def-upsample}
-: 把每一幀複製成 $f$ 幀, 長度變成 $f$ 倍. streamization 只支援整數倍、最近鄰 (nearest) 的版本.
+: 把每一個 frame 複製成 $f$ 個 frame, 長度變成 $f$ 倍. streamization 只支援整數倍、最近鄰 (nearest) 的版本.
 
 [crop]{.term #def-crop}
-: 沿時間軸切掉頭或尾: `x[..., c:]` 丟掉前 $c$ 幀, `x[..., :-c]` 丟掉後 $c$ 幀.
+: 沿時間軸切掉頭或尾, `x[..., c:]` 丟掉前 $c$ 個 frame, `x[..., :-c]` 丟掉後 $c$ 個 frame.
 
 [transposed conv]{.term #def-transposed-conv}
-: `ConvTranspose1d`. 第 $j$ 幀輸入把「$x_j$ 乘上 kernel」這 $k$ 個值, 蓋到輸出的第 $(j-1)s+1$ 到 $(j-1)s+w$ 幀, 所以每幀輸入會帶出 $s$ 幀輸出.
-  這裡的 $w$ 和 2-1 一樣是[視窗寬度](01_window.qmd#def-window-width) $d(k-1)+1$: 沒有 dilation ($d=1$) 時 $w = k$, 就是連續蓋 $k$ 格; 有 dilation 時, $k$ 個值之間隔 $d$ 格.
-  最後再從兩端各裁掉 $p$ 幀: 這裡的 `padding=p` 是**裁**, 和 conv 的補剛好相反. 輸入 $L$ 幀時輸出 $(L-1)s + w - 2p$ 幀 (`output_padding` 為 0 時).
+: `ConvTranspose1d`. 第 $j$ frame 輸入把「$x_j$ 乘上 kernel」這 $k$ 個值, 蓋到輸出的第 $(j-1)s+1$ 到 $(j-1)s+w$ frame, 所以每個 frame 輸入會帶出 $s$ 個 frame 輸出.
+  這裡的 $w$ 和 2-1 一樣是[視窗寬度](01_window.qmd#def-window-width) $d(k-1)+1$. 沒有 dilation ($d=1$) 時 $w = k$, 就是連續蓋 $k$ 格; 有 dilation 時, $k$ 個值之間隔 $d$ 格.
+  最後再從兩端各裁掉 $p$ 個 frame. 這裡的 `padding=p` 是**裁**, 和 conv 的補剛好相反. 輸入 $L$ 個 frame 時輸出 $(L-1)s + w - 2p$ 個 frame (`output_padding` 為 0 時).
 
 [overlap-add (重疊相加)]{.term #def-overlap-add}
-: $w > s$ 時, 相鄰兩幀輸入蓋到的範圍會重疊, 重疊的位置把它們加起來.
+: $w > s$ 時, 相鄰兩個 frame 輸入蓋到的範圍會重疊, 重疊的位置把它們加起來.
 
 這一頁的 op 要記的 state 有三種:
 
 [尾巴 (tail)]{.term #def-tail}
-: 值還沒加完的輸出幀.
+: 值還沒加完的輸出 frame.
 
 [暫扣 (hold)]{.term #def-hold}
 : 值已經定了, 但結束時可能被裁掉, 所以先扣住不吐.
 
 [待丟 (drop)]{.term #def-drop}
-: 開頭還要丟掉幾幀. 只是一個計數, 丟完就歸零.
+: 開頭還要丟掉幾個 frame. 只是一個計數, 丟完就歸零.
 
 ## 四種 op 各記什麼
 
 | op | 還不能吐的是 | 要記 |
 |---|---|---|
-| upsample | 沒有: 複製完就定了, 也都會留下 | 不用記 |
-| `x[..., c:]` | 前 $c$ 幀, 會被裁掉 | 待丟 $c$ |
-| `x[..., :-c]` | 最後 $c$ 幀, 但不知道哪幾幀是最後 | 暫扣 $c$ 幀 |
-| transposed conv | 還沒加完的幀; 兩端各 $p$ 幀會被裁掉 | 尾巴、待丟 $p$, 有時要暫扣 |
+| upsample | 沒有, 複製完就定了, 也都會留下 | 不用記 |
+| `x[..., c:]` | 前 $c$ 個 frame, 會被裁掉 | 待丟 $c$ |
+| `x[..., :-c]` | 最後 $c$ 個 frame, 但不知道哪幾個 frame 是最後 | 暫扣 $c$ 個 frame |
+| transposed conv | 還沒加完的 frame; 兩端各 $p$ 個 frame 會被裁掉 | 尾巴、待丟 $p$, 有時要暫扣 |
 
-變長不一定要記東西: upsample 收到一幀就吐 $f$ 幀. 兩種 crop 則各差一個問題.
+變長不一定要記東西, upsample 收到一個 frame 就吐 $f$ 個 frame. 兩種 crop 則各差一個問題.
 拿 1 到 8 切成 5+3 來看, `x[..., 2:]` 第一次吐 `3 4 5`, 待丟從 2 變 0; 第二次吐 `6 7 8`.
-`x[..., :-2]` 第一次只吐 `1 2 3`, 扣住 `4 5`; 第二次吐 `4 5 6`, 扣住 `7 8`; flush 時才確定 `7 8` 是最後兩幀, 丟掉.
+`x[..., :-2]` 第一次只吐 `1 2 3`, 扣住 `4 5`; 第二次吐 `4 5 6`, 扣住 `7 8`; flush 時才確定 `7 8` 是最後兩個 frame, 丟掉.
 
 ## 走一次 transposed conv
 
@@ -61,7 +61,7 @@ title: "2-4 | 輸出變長或變短時記什麼"
 
 ```{dot}
 //| label: fig-overlap-add
-//| fig-cap: "每一列是一幀輸入蓋上去的值, 最後一列是相加的結果. 綠色在第 1 次 feed 吐出, 藍色在第 2 次, 黃色在 flush; 虛線格被兩端的裁切丟掉."
+//| fig-cap: "每一列是一個 frame 輸入蓋上去的值, 最後一列是相加的結果. 綠色在第 1 次 feed 吐出, 藍色在第 2 次, 黃色在 flush; 虛線格被兩端的裁切丟掉."
 //| fig-width: 7.5
 //| fig-height: 2.6
 digraph {
@@ -81,19 +81,19 @@ digraph {
 
 offline 的輸出是 `1 3 3 5 5 7 7 4`. 串流時:
 
-- **第 1 次 feed** 收到 `1 2`. 下一幀輸入會從第 5 格蓋起, 所以前 4 格定了: `1 1 3 3`. 丟掉開頭 1 格, 吐出 `1 3 3`.
+- **第 1 次 feed** 收到 `1 2`. 下一個 frame 輸入會從第 5 格蓋起, 所以前 4 格定了, 即 `1 1 3 3`. 丟掉開頭 1 格, 吐出 `1 3 3`.
   第 5、6 格目前只有 $x_2$ 的 `2 2`, 這就是尾巴.
 - **第 2 次 feed** 收到 `3 4`. 新的貢獻 `3 3 7 7 4 4` 的前兩格加上尾巴, 得到 `5 5 7 7 4 4`; 前 4 格定了, 吐出 `5 5 7 7`, 新的尾巴是 `4 4`.
-- **flush** 沒有下一幀了, 尾巴就是最後的值. 最後 1 格要裁掉, 吐出 `4`.
+- **flush** 沒有下一個 frame 了, 尾巴就是最後的值. 最後 1 格要裁掉, 吐出 `4`.
 
-接起來和 offline 一樣. 尾巴永遠是 $w - s = 4 - 2 = 2$ 幀: 每幀輸入蓋 $w$ 格, 前 $s$ 格之後不會再有輸入蓋到, 剩下的 $w - s$ 格要等下一幀.
+接起來和 offline 一樣. 尾巴永遠是 $w - s = 4 - 2 = 2$ 個 frame, 因為每個 frame 輸入蓋 $w$ 格, 前 $s$ 格之後不會再有輸入蓋到, 剩下的 $w - s$ 格要等下一個 frame.
 
 ### 尾巴不夠長時: 暫扣
 
-右邊要裁的 $p$ 幀, 若都還在尾巴裡 ($p \le w - s$), flush 時丟掉就好, 上例就是這樣.
-但 $k=2, s=2, p=1$ 時 $w - s = 0$, 沒有尾巴: 每幀輸入蓋的 2 格一來就定了, 相鄰兩幀蓋的格子也不重疊.
-麻煩在右邊要裁的那 1 格. 剛蓋上的最後一格, 可能就是整條序列的最後一格, 所以每次都得暫扣 1 幀.
-輸入 `1 2 3 4`, 每次餵 1 幀:
+右邊要裁的 $p$ 個 frame, 若都還在尾巴裡 ($p \le w - s$), flush 時丟掉就好, 上例就是這樣.
+但 $k=2, s=2, p=1$ 時 $w - s = 0$, 沒有尾巴, 也就是每個 frame 輸入蓋的 2 格一來就定了, 相鄰兩個 frame 蓋的格子也不重疊.
+麻煩在右邊要裁的那 1 格. 剛蓋上的最後一格, 可能就是整條序列的最後一格, 所以每次都得暫扣 1 個 frame.
+輸入 `1 2 3 4`, 每次餵 1 個 frame:
 
 ```{dot}
 //| label: fig-hold
@@ -116,12 +116,12 @@ digraph {
 }
 ```
 
-黃色那一格總是晚一次才吐: 它的值早就定了, 要等到下一幀輸入來了, 才確定它不是最後一格.
+黃色那一格總是晚一次才吐, 因為它的值早就定了, 要等到下一個 frame 輸入來了, 才確定它不是最後一格.
 第 1 次什麼都不吐 (丟掉 1 格, 扣住 1 格), flush 時扣住的 `4` 確定是最後一格, 被裁掉. 接起來是 `1 2 2 3 3 4`, 和 offline 一樣.
 
 ## bias 最後才加
 
-transposed conv 若有 bias $\beta$, offline 是在重疊相加**之後**, 每一幀輸出各加一次 $\beta$.
+transposed conv 若有 bias $\beta$, offline 是在重疊相加**之後**, 每一個 frame 輸出各加一次 $\beta$.
 如果每個 chunk 各自算一次帶 bias 的 transposed conv, 再把重疊的部分加起來, 重疊處就會加到兩次. 上例改成 $\beta = 10$:
 
 | 做法 | 輸出 |
@@ -129,24 +129,24 @@ transposed conv 若有 bias $\beta$, offline 是在重疊相加**之後**, 每�
 | offline | `11 13 13 15 15 17 17 14` |
 | 一次餵完 | `11 13 13 15 15 17 17 14` |
 | 2+2 | `11 13 13 25 25 17 17 14` |
-| 每次 1 幀 | `11 23 23 25 25 27 27 14` |
+| 每次 1 個 frame | `11 23 23 25 25 27 27 14` |
 
 一次餵完時剛好沒有 chunk 之間的重疊, 所以和 offline 一模一樣; 換一種切法就錯了.
 這正是 [chunk invariance](../01_problem/02_contract.qmd#def-chunk-invariance) 要抓的錯. 所以尾巴存的是**不含 bias** 的部分和, 吐出前才加上 bias.
 
 ## 在 streamization 裡長這樣
 
-`streamization/builder.py` 的 `emit_convt` 依序做: 重疊相加、留尾巴、待丟、暫扣, 最後才加 bias.
+`streamization/builder.py` 的 `emit_convt` 依序做重疊相加、留尾巴、待丟、暫扣, 最後才加 bias.
 
 ```python
 def emit_convt(self, n, info):
     ...
     full, bias_mod, bias_args = lookup_recipe(Kind.CONVT, spec, n)(...)   # 這次的貢獻, 不含 bias
     ...
-    ext = self.pad_time(tail, t, rank, 0, ns)                              # ns: 這次輸入幀數 × s
+    ext = self.pad_time(tail, t, rank, 0, ns)                              # ns: 這次輸入 frame 數 × s
     head = self.g.call_function(operator.add, (self.narrow(ext, t, 0, Lf), full))   # 重疊相加
     ...
-        e1 = self.narrow(acc, t, 0, ns)                                    # 定了的 ns 幀
+        e1 = self.narrow(acc, t, 0, ns)                                    # 定了的 ns 個 frame
         self.state_out[states["tail"].name] = self.narrow(acc, t, ns, tau)  # 其餘是新的尾巴
     # drop the first p frames (once)
     ...
@@ -155,16 +155,16 @@ def emit_convt(self, n, info):
     self.env[n] = self.g.call_module(bname, (y, *bias_args))               # 最後才加 bias
 ```
 
-`tau` 就是 $w - s$. 兩種 crop 用的是同樣的做法: 待丟在 `emit_crop_head`, 暫扣在 `emit_crop_tail`.
+`tau` 就是 $w - s$. 兩種 crop 用的是同樣的做法, 待丟在 `emit_crop_head`, 暫扣在 `emit_crop_tail`.
 
 ## 常見誤解: 不用看未來, 就能馬上吐
 
-`x[..., :-2]` 的每一幀輸出只看同一幀輸入, 一點未來都不用. 但每次餵 1 幀時, 它到第 3 幀才吐出第一個值:
-不知道序列會不會就此結束, 前一、二幀都可能是要被裁掉的最後兩幀.
+`x[..., :-2]` 的每一個 frame 輸出只看同一個 frame 輸入, 一點未來都不用. 但每次餵 1 個 frame 時, 它到第 3 frame 才吐出第一個值.
+因為不知道序列會不會就此結束, 前一、二個 frame 都可能是要被裁掉的最後兩個 frame.
 **要等的不只是資料, 也包括「確定它會留下」.** 第 3 章會把這兩種等待分開算.
 
 ## 一句話帶走
 
-> 吐之前先確定兩件事: 值不會再變, 也不會被裁掉; 還不確定的輸出, 就是 state.
+> 吐之前先確定兩件事, 也就是值不會再變, 也不會被裁掉; 還不確定的輸出, 就是 state.
 
-到這裡, 每個 op 要記的東西都有固定上限. 但如果一幀輸出要回頭翻一段歷史, 再決定看誰呢? 那是 [2-5](05_history.qmd) 的問題.
+到這裡, 每個 op 要記的東西都有固定上限. 但如果一個 frame 輸出要回頭翻一段歷史, 再決定看誰呢? 那是 [2-5](05_history.qmd) 的問題.

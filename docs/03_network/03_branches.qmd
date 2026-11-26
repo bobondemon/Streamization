@@ -1,0 +1,182 @@
+---
+title: "3-3 | 先到的分支怎麼等"
+---
+
+[3-2](02_counts.qmd) 說過, 合流點吐的 frame 數是各分支取最小. 看一個最簡單的例子, z = x + conv(x), 其中 conv 是 $k = 5$、`padding=2`, 它的第 $j$ frame 要讀到 x 的第 $j + 2$ frame.
+
+每次餵 1 個 frame. 收到 5 個 frame 時, x 這條已經有第 1 到 5 frame, conv 只算得出第 1 到 3 frame, 所以 z 只能吐 3 個 frame.
+x 的第 4、5 frame 怎麼辦? 丟掉, 之後就沒東西可加. 每次只拿這次新到的來加也不行, 收到第 5 frame 那次, x 新到的是第 5 frame, conv 新算出的是第 3 frame, 加起來就是把不同時間的 frame 加在一起.
+
+另外, x 讀第 $j$ frame, conv 讀第 $j - 2$ 到 $j + 2$ frame, 兩條分支讀的範圍都以第 $j$ frame 為中心. 都對齊了, 為什麼還要等?
+
+## 直覺: 合流點像拉鍊
+
+拉鍊兩邊的齒要一對一扣上. 一邊先拉出來的齒, 得等另一邊對應的齒到了才扣得起來, 在那之前只能先排在旁邊.
+
+合流點也一樣. z 的第 $j$ frame 要 x 的第 $j$ frame 和 conv 的第 $j$ frame 一起算, 先到的 x 就先排隊.
+排隊的地方是一條 FIFO, 只存 frame, 不做任何計算.
+
+## 定義
+
+[分支]{.term #def-branch}
+: graph 從某個 node 岔成兩條以上的路, 在後面某個 node 會合, 其中每一條路叫一個分支. 例如 z = x + conv(x) 裡, x 直接走到 + 是一條分支, 經過 conv 再到 + 是另一條. 本章小模型的兩個 + 也都是這樣.
+
+[合流]{.term #def-merge}
+: 各分支會合的那個 node, 例如 +、×、沿 channel 的 cat. 它的第 $j$ frame 要用每條分支的第 $j$ frame.
+
+[delay line]{.term #def-delay-line}
+: 合流點為先到的分支準備的 [FIFO](../02_one_op/02_fifo.qmd#def-fifo), 存這條分支已經吐出、但其他分支還沒跟上的 frame.
+
+[中心對齊]{.term #def-centre-aligned}
+: 一個 node 的 $[a, b]$ 的中點 $(a + b)/2$ 叫它的中心. 合流點的各分支中心都相同時, 稱為中心對齊. 最後一節才會用到.
+
+照定義, delay line 存的 frame 數就是
+
+$$
+\text{這條分支的 } N(T) - \text{合流點的 } N(T)
+$$
+
+最慢的那條分支這個數永遠是 0, 不需要 delay line.
+
+## 一次一次看第二個 +
+
+開頭的 z 很規律, x 永遠比 conv 多 2 個 frame, delay line 永遠存最新的 2 個 x frame.\
+因此改看本章小模型, 其中的第二個 + (y = r + transposed conv) 兩條分支吐 frame 的節奏不同, 比較看得出 delay line 怎麼運作 (@fig-second-merge).
+
+```{dot}
+//| label: fig-second-merge
+//| fig-cap: "本章小模型的第二個 +. 兩條分支都從 r 出發 (r 是第一個 + 的輸出), 藍色是直接走過來的捷徑, 橘色是經過兩個 conv 的遠路."
+//| fig-width: 6.5
+//| fig-height: 1.3
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.4;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=14, margin="0.14,0.07"];
+  edge [fontname="Helvetica", fontsize=13, arrowsize=0.8];
+
+  r  [label="r = x + conv(x)", fillcolor="#fff8c5", color="#bf8700"];
+  c2 [label="conv\nk=4, s=2, p=1", fillcolor="#fff1e5", color="#bc4c00"];
+  ct [label="transposed conv\nk=4, s=2, p=1", fillcolor="#fff1e5", color="#bc4c00"];
+  a2 [label="+", shape=circle, fillcolor="#dafbe1", color="#1a7f37"];
+  y  [label="y", fillcolor="#f6f8fa", color="#8c959f"];
+
+  r -> c2 -> ct -> a2 [color="#bc4c00", penwidth=1.8];
+  r -> a2 [color="#0969da", penwidth=1.8, label="捷徑", fontcolor="#0969da"];
+  a2 -> y [color="#8c959f"];
+}
+```
+
+每次餵 1 個 frame, 把 $T = 1$ 到 10 列出來 (@fig-sync). 前三列是 3-2 算過的 $N(T)$, 最後一列是每次呼叫結束時, delay line 裡存的是 r 的第幾 frame.
+
+```{dot}
+//| label: fig-sync
+//| fig-cap: "每次餵 1 個 frame 時, 第二個 + 的兩條分支與 delay line. 綠色表示這個 node 在這次呼叫吐了新的 frame; 黃色是 delay line 裡存的 r 的 frame 編號."
+//| fig-width: 7.5
+//| fig-height: 2.2
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">T </td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td><td border="0"><b>9</b></td><td border="0"><b>10</b></td></tr>
+      <tr><td border="0" align="right">r </td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#dafbe1">5</td><td bgcolor="#dafbe1">6</td><td bgcolor="#dafbe1">7</td><td bgcolor="#dafbe1">8</td><td bgcolor="#dafbe1">9</td></tr>
+      <tr><td border="0" align="right">transposed conv </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">y </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">delay line </td><td><font color="#8c959f">–</font></td><td bgcolor="#fff8c5">1</td><td bgcolor="#fff8c5">1、2</td><td bgcolor="#fff8c5">2、3</td><td bgcolor="#fff8c5">2、3、4</td><td bgcolor="#fff8c5">4、5</td><td bgcolor="#fff8c5">4、5、6</td><td bgcolor="#fff8c5">6、7</td><td bgcolor="#fff8c5">6、7、8</td><td bgcolor="#fff8c5">8、9</td></tr>
+    </table>
+  >];
+}
+```
+
+transposed conv 是慢的那條, 它沒有 delay line. r 的 delay line 存的是 r 已經吐出、y 還沒用到的那幾個 frame, 也就是 r 的第「y 的 $N(T)$ + 1」frame 到第「r 的 $N(T)$」frame.
+
+合流點每次呼叫做三件事:
+
+1. 每條分支把自己的 delay line 接在這次新到的 frame 前面. 沒有 delay line 的分支, 就只有新到的 frame.
+2. 取各分支長度的最小值 $m$, 每條都拿最前面的 $m$ 個 frame 去算原本的 op (這裡是 +).
+3. 剩下的 frame 留下來, 成為新的 delay line.
+
+拿 $T = 5$ 到 6 這次呼叫走一遍. r 的 delay line 有第 2、3、4 frame, 這次新到第 5 frame, 接起來是 `2 3 4 5`.
+transposed conv 這次從 1 個 frame 變成 3 個 frame, 新到的是第 2、3 frame. 所以 $m = 2$, y 吐出 r 第 2、3 frame 和 transposed conv 第 2、3 frame 的和, r 剩下的 `4 5` 留進 delay line, 和 @fig-sync 的 $T = 6$ 那一欄一樣.
+
+### 為什麼按位置取就對得上
+
+上面只按位置取「最前面 $m$ 個 frame」, 沒有看 frame 編號. 它對得上, 是因為每次呼叫開始時, 每條分支接起來之後的第一個 frame, 都是合流點下一個要吐的 frame.
+
+- 慢的那條多吐的 frame 數是 0, 所以它這次新到的第一個 frame, 正好接在合流點已經吐出的之後.
+- 先到的那條, delay line 存的正是合流點還沒用到的那幾個 frame, 新到的 frame 接在後面.
+
+取走前 $m$ 個 frame 之後, 剩下的第一個 frame 又是合流點下一個要吐的, 所以下一次呼叫開始時這件事仍然成立.
+而 delay line 的內容只由 $T$ 決定, 和前 $T$ 個 frame 怎麼切成 chunk 無關. 每次餵 4 個 frame 時, 只要看 $T = 4, 8$ 那兩欄, delay line 依序是 `2 3`、`6 7`, 之後是 `10 11`、`14 15`.
+
+## 手算: delay line 要多大
+
+delay line 的大小就是兩條分支的 $N(T)$ 相減, 3-2 都算過了.
+
+- **第一個 +** (r = x + conv $k=3$): x 是 $T$, conv 是 $T - 1$. x 的 delay line 永遠存 1 個 frame, 也就是最新到的那個 x frame.
+- **第二個 +** (y = r + transposed conv): r 是 $T - 1$, transposed conv 在 $T \ge 4$ 時偶數 $T$ 是 $T - 3$、奇數 $T$ 是 $T - 4$. 所以 r 的 delay line 在偶數 $T$ 存 2 個 frame, 奇數 $T$ 存 3 個 frame.
+
+每次餵的 frame 數是 2 的倍數時, 每次呼叫結束的 $T$ 都是偶數, delay line 都是 2 個 frame, 只有剛開始可能比較少 (每次餵 2 個 frame 時, 第一次是 1 個 frame). 每次餵 1 個 frame 時則是 2 個、3 個交替, 所以記憶體要照 3 個 frame 準備.
+
+能不能直接從 $[S, a, b]$ 估? 如果每條分支都在它最後一個要用的輸入到達時就吐, 先到的那條會領先 $(b_\text{慢} - b_\text{快})/S$ 個 frame.
+第一個 + 是 $(1 - 0)/1 = 1$, 對了. 第二個 + 是 $(4 - 1)/1 = 3$, 只在奇數 $T$ 對, 因為 3-2 說過, transposed conv 的奇數 frame 比 $b$ 早 1 個 frame 吐.
+lookahead 不是出 frame 延遲, 兩個方向都可能差, 所以 streamization 不用 $b$ 估, 而是把每個 $T$ 的 $N(T)$ 直接相減.
+
+### rate 不同就不能合流
+
+[3-1](01_coordinates.qmd) 說過, 合流的各分支 $S$ (累計 stride) 必須相同. 從個數也看得出來. 若把 x 和 stride 2 的 conv 加在一起, x 的 $N(T)$ 是 $T$, conv 大約是 $T/2$, 兩者的差隨 $T$ 一直變大, delay line 就會無限長.
+實際上 offline 模型自己就跑不動, 因為兩邊的長度不同 (16 個 frame 和 8 個 frame), streamization 試跑模型時就會指出是哪個 node.
+
+## 在 streamization 裡長這樣
+
+`streamization/analysis.py` 的 `_pass_counts` 在合流點把每條分支的 $N(T)$ 減掉合流點的 $N(T)$. 只要有任何一個 $T$ 多吐, 就替這條分支開一條 delay line, 它最多存幾個 frame 也從這個陣列讀出來:
+
+```python
+elif k is Kind.SYNC:
+    N = np.minimum.reduce([i.counts for i, _ in ins])
+    info.counts = N
+    for i, t in ins:
+        surplus = i.counts - N           # 每個 T 一個數
+        ...
+        if surplus.max() > 0:
+            ...
+            states.append(_mk_state(..., "sync", ..., surplus, ...))
+```
+
+串流時, `streamization/builder.py` 的 `emit_sync` 就是上面那三件事:
+
+```python
+def emit_sync(self, n: Node, info: NodeInfo):
+    ...
+    for a in n.all_input_nodes:            # 每條分支
+        ...
+        st = by_src.get(a.name)            # 它的 delay line, 沒有就是 None
+        x = self.lookup(dec.q if dec is not None else a)      # 這次新到的
+        buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
+        bufs.append((st, a, t, buf, self.size(buf, t), dec))
+    m = None
+    for *_, L, _ in bufs:
+        m = L if m is None else self.min_(m, L)
+    for st, a, t, buf, L, dec in bufs:
+        # 前 m 個 frame 拿去算, 剩下的留成新的 delay line
+        local[a] = self._decode(dec, self.narrow(buf, t, 0, m))
+        if st is not None:
+            self.state_out[st.name] = self.narrow(buf, t, m, self.sub(L, m))
+    self.env[n] = self._copy_with(n, local)   # 原本的 op, 例如 +
+```
+
+`dec` 和 `_decode` 處理量化過的模型 (第 5 章), 一般模型 `dec` 是 `None`, `_decode` 原樣傳回. $m$ 不是常數, 剛開始時甚至是 0, 所以用 `self.min_` 在每次呼叫時才算.
+
+## 常見誤解: 中心對齊了, 就不用等
+
+[Distill 那篇文章](https://distill.pub/2019/computing-receptive-fields/)要求合流的各分支中心對齊, 這樣各分支讀的範圍才會以同一個點為中心疊在一起. 但它說的是 offline 時讀的範圍擺在哪, 不是串流時什麼時候拿到.
+
+- **對齊了, 還是要等**: 開頭的 z = x + conv(x), x 是 $[0, 0]$, conv 是 $[-2, 2]$, 中心都是 0, 卻要存 2 個 frame. 本章小模型的兩個 + 也都對齊, 卻各要 1 個、2 到 3 個 frame 的 delay line.
+- **沒對齊, 也可以不用等**: `x + conv(F.pad(x, (2, 0)))`, conv 是 $k = 3$、不補 padding. x 是 $[0, 0]$, 中心 0; conv 分支是 $[-2, 0]$, 中心 $-1$. 沒對齊, 但兩條的 $N(T)$ 都是 $T$, 不需要 delay line, 每次餵 1 個 frame 就吐 1 個 frame, 而且和 offline 一樣.
+
+中心沒對齊的模型仍然是一個定義清楚的函數, 照樣能精確地串流, streamization 不會拒絕它. 要不要等、等幾個 frame, 只看各分支的 $N(T)$.
+
+## 一句話帶走
+
+> 合流點跟著最慢的分支吐, 先到的分支多吐的 frame 存在 delay line 裡; 要存幾個 frame 看 $N(T)$ 相減, 不看中心.
+
+第二個 + 的 delay line 在每次餵 1 個 frame 時是 2 個、3 個交替, 餵 4 個 frame 時固定是 2 個. 每次餵多少, 才會讓所有 state 的大小都固定下來? 那是 [3-4](04_steady.qmd) 的問題.

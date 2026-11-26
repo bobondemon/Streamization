@@ -2,20 +2,20 @@
 title: "2-3 | 過去無限長, 怎麼只記一點"
 ---
 
-[2-2](02_fifo.qmd) 的視窗寬度固定, 所以 FIFO 有上限. 累加 (`cumsum`) 就不同了: 第 $j$ 幀輸出是第 1 到第 $j$ 幀的總和,
-等於一個從序列開頭一路張到現在的視窗. 照 2-2 的作法, 串流越久, FIFO 就越長, 永遠丟不掉任何一幀.
+[2-2](02_fifo.qmd) 的視窗寬度固定, 所以 FIFO 有上限. 累加 (`cumsum`) 就不同了. 第 $j$ frame 輸出是第 1 到第 $j$ frame 的總和,
+等於一個從序列開頭一路張到現在的視窗. 照 2-2 的作法, 串流越久, FIFO 就越長, 永遠丟不掉任何一個 frame.
 
 ## 直覺: 記帳不用留每張發票
 
 想知道這個月花了多少, 不必把每張發票都留著, 記一個目前的總和就好. 新的一筆進來, 總和加上它, 發票就可以丟了.
 
-所以問題換成: **有沒有一份大小固定的摘要, 加上新的一幀就能算出新的摘要, 而且輸出只靠它就算得出來?**
+所以問題換成**有沒有一份大小固定的摘要, 加上新的一個 frame 就能算出新的摘要, 而且輸出只靠它就算得出來?**
 有, 過去再長也能串流; 沒有, 才真的要把過去全部留下.
 
 ## 定義
 
 [遞迴 (recurrence)]{.term #def-recurrence}
-: 從一個固定的 $s_0$ 開始, 每一步只用上一步的結果和這一幀的輸入算出新的結果: $s_j = f(s_{j-1}, x_j)$.
+: 從一個固定的 $s_0$ 開始, 每一步只用上一步的結果和這一個 frame 的輸入算出新的結果, 即 $s_j = f(s_{j-1}, x_j)$.
 
 [hidden state]{.term #def-hidden-state}
 : 遞迴裡一步一步傳下去的 $s$, 也就是上面說的摘要. 它的大小固定, 不隨序列變長.
@@ -23,14 +23,14 @@ title: "2-3 | 過去無限長, 怎麼只記一點"
 
 [scan]{.term #def-scan}
 : 輸出就是 hidden state 本身的遞迴. 例如 cumsum 的 $s_j = s_{j-1} + x_j$,
-  以及衰減累加 $s_j = \lambda s_{j-1} + x_j$ ($0 \le \lambda \le 1$, 舊的幀每過一幀權重就乘上 $\lambda$),
-  [指數移動平均 (EMA)]{.term #def-ema} 就是用它做的. RNN 則不一定: LSTM 輸出 `h`, 卻同時要記 `h` 和 `c`.
+  以及衰減累加 $s_j = \lambda s_{j-1} + x_j$ ($0 \le \lambda \le 1$, 舊的 frame 每過一個 frame 權重就乘上 $\lambda$),
+  [指數移動平均 (EMA)]{.term #def-ema} 就是用它做的. RNN 則不一定, 例如 LSTM 輸出 `h`, 卻同時要記 `h` 和 `c`.
 
 串流時的規則比 2-2 更短:
 
 1. 開始時, state 是 $s_0$ (cumsum 是 0).
-2. 每次接上新的 chunk, 從上次留下的 state 接著遞迴, 每一幀都吐出來, 再把最後一個 $s$ 留下.
-3. flush 什麼都不用補: 沒有右 padding, 也不等未來.
+2. 每次接上新的 chunk, 從上次留下的 state 接著遞迴, 每一個 frame 都吐出來, 再把最後一個 $s$ 留下.
+3. flush 什麼都不用補, 因為沒有右 padding, 也不等未來.
 
 ## 走一次三次呼叫
 
@@ -38,7 +38,7 @@ title: "2-3 | 過去無限長, 怎麼只記一點"
 
 ```{dot}
 //| label: fig-scan-calls
-//| fig-cap: "遞迴攤開成一條鏈, 箭頭上是這一幀的輸入. 虛線框是一次 feed, 跨框的那一條就是 state. flush 沒有新的幀, 什麼也不吐."
+//| fig-cap: "遞迴攤開成一條鏈, 箭頭上是這一個 frame 的輸入. 虛線框是一次 feed, 跨框的那一條就是 state. flush 沒有新的 frame, 什麼也不吐."
 //| fig-width: 7.5
 //| fig-height: 1.5
 digraph {
@@ -58,41 +58,41 @@ digraph {
 }
 ```
 
-接起來是 `1 3 6 10 15 21 28 36`, 和 offline 一樣. 和 2-2 不同的是, state 永遠只有 1 幀: 第一次呼叫後是 `15`, 第二次後是 `36`.
+接起來是 `1 3 6 10 15 21 28 36`, 和 offline 一樣. 和 2-2 不同的是, state 永遠只有 1 個 frame, 第一次呼叫後是 `15`, 第二次後是 `36`.
 
 ## 手算: 為什麼怎麼切都對
 
-收到 $T$ 幀時, state 就是 $s_T$. 它只由前 $T$ 幀決定, 式子裡同樣沒有 chunk 的大小, 這和 2-2 的論證是同一件事.
-下一次呼叫從 $s_T$ 接著算, 走的就是 offline 的下一步, 所以每一幀輸出都和 offline 一樣.
+收到 $T$ 個 frame 時, state 就是 $s_T$. 它只由前 $T$ 個 frame 決定, 式子裡同樣沒有 chunk 的大小, 這和 2-2 的論證是同一件事.
+下一次呼叫從 $s_T$ 接著算, 走的就是 offline 的下一步, 所以每一個 frame 輸出都和 offline 一樣.
 (串流版先加 chunk 內部、再加上 state, 加的順序和 offline 不同, 所以結果只差在[捨入](../01_problem/02_contract.qmd#def-tolerance).)
 
-### 空 chunk: 沒收到幀, state 就不能動
+### 空 chunk: 沒收到 frame, state 就不能動
 
-[空 chunk](../01_problem/02_contract.qmd#def-empty-chunk) 一幀都沒有, 照理什麼都不用做.
-但實作上, 長度 0 的輸入不是每個 op 都吃: PyTorch 的 RNN 會直接報 `Expected sequence length to be larger than 0`.
-所以 streamization 先把空 chunk 補成**一幀 0**, 算完再把這幀的輸出丟掉. 輸出沒問題, state 呢?
+[空 chunk](../01_problem/02_contract.qmd#def-empty-chunk) 一個 frame 都沒有, 照理什麼都不用做.
+但實作上, 長度 0 的輸入不是每個 op 都吃, 例如 PyTorch 的 RNN 會直接報 `Expected sequence length to be larger than 0`.
+所以 streamization 先把空 chunk 補成**一個 frame 0**, 算完再把這個 frame 的輸出丟掉. 輸出沒問題, state 呢?
 
-| op | 多算的那一幀 0 對 state 做了什麼 |
+| op | 多算的那一個 frame 0 對 state 做了什麼 |
 |---|---|
 | cumsum | $s + 0 = s$, 剛好沒變 |
 | 衰減累加, $\lambda = 0.5$ | $0.5 \times 2 + 0 = 1$, state 被砍半 |
-| GRU | `h` 變了: 學出來的 $f$ 吃到 0, 也不會原樣傳回 `h` |
+| GRU | `h` 變了, 因為學出來的 $f$ 吃到 0, 也不會原樣傳回 `h` |
 
-拿衰減累加試: 輸入 `4 0 0 8`, offline 是 `4 2 1 8.5`. 切成 2+0+2 時, 若讓那幀 0 推進 state, 第二段就從 1 而不是 2 接著算, 得到 `4 2 | | 0.5 8.25`.
-**一幀 0 也是一幀**, 所以只有 cumsum 可以直接沿用新的 state, 其他的都要先看這次到底有沒有收到幀.
+拿衰減累加試, 輸入 `4 0 0 8`, offline 是 `4 2 1 8.5`. 切成 2+0+2 時, 若讓那個 frame 0 推進 state, 第二段就從 1 而不是 2 接著算, 得到 `4 2 | | 0.5 8.25`.
+**一個 frame 0 也是一個 frame**, 所以只有 cumsum 可以直接沿用新的 state, 其他的都要先看這次到底有沒有收到 frame.
 
 ## 哪些有摘要, 哪些沒有
 
-| op | 第 $j$ 幀要看 | 摘要 |
+| op | 第 $j$ frame 要看 | 摘要 |
 |---|---|---|
-| `cumsum` | 第 1 到 $j$ 幀 | 總和, 1 幀 |
-| 到目前為止的平均 | 第 1 到 $j$ 幀 | 總和與幀數 |
-| EMA | 第 1 到 $j$ 幀 | 1 到 2 個衰減累加 |
-| 單向 RNN | 第 1 到 $j$ 幀 | `h` (和 `c`) |
+| `cumsum` | 第 1 到 $j$ frame | 總和, 1 個 frame |
+| 到目前為止的平均 | 第 1 到 $j$ frame | 總和與 frame 數 |
+| EMA | 第 1 到 $j$ frame | 1 到 2 個衰減累加 |
+| 單向 RNN | 第 1 到 $j$ frame | `h` (和 `c`) |
 | 整段平均 `x.mean(-1)` | **全部**, 含未來 | 沒有用, 工具拒絕 |
 | 雙向 RNN | **全部**, 含未來 | 沒有用, 工具拒絕 |
 
-前四列的過去都無限長, 卻都能串流; 後兩列麻煩的不是過去, 而是**未來**. 過去可以壓成摘要, 還沒來的幀沒辦法.
+前四列的過去都無限長, 卻都能串流; 後兩列麻煩的不是過去, 而是**未來**. 過去可以壓成摘要, 還沒來的 frame 沒辦法.
 第二、三列在 `streamization.ops` 裡有現成的 `CumulativeMean` 和 `ExponentialMovingAverage`, 由 cumsum 或衰減累加, 再加上幾個 [pointwise](01_window.qmd#def-pointwise) 運算組成.
 
 ## 在 streamization 裡長這樣
@@ -104,12 +104,12 @@ def emit_scan(self, n, info):
     ...
     acc = self.state_in[info.states[0].name]                         # 上次留下的 s
     nfr = self.size(x, t)
-    x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))  # 空 chunk 補成一幀 0
+    x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))  # 空 chunk 補成一個 frame 0
     ...
     run = self.g.call_function(torch.cumsum, (x1, t), ...)
     full = self.g.call_function(operator.add, (run, acc))
     self.state_out[...] = self.narrow(full, t, self.sub(self.max_(nfr, 1), 1), 1)
-    self.env[n] = self.narrow(full, t, 0, nfr)                       # 只吐真的收到的幀
+    self.env[n] = self.narrow(full, t, 0, nfr)                       # 只吐真的收到的 frame
 
 def _emit_decay_scan(self, n, info, x1, acc, nfr):
     ...
@@ -121,26 +121,26 @@ def _emit_decay_scan(self, n, info, x1, acc, nfr):
 為什麼不直接寫 `torch.cumsum(x1, t)`, 還要繞過 `self.g.call_function`?
 這裡先給有這個疑問的讀者一個簡短的答案, 完整的說明在第 4 章的 4-9.
 簡單說, 就像 [1-1](../01_problem/01_boundary.qmd) 提過的, 工具不是當場算數字, 而是在轉換時把動作**寫成模型**.
-`emit_scan` 只在轉換時跑 (feed、flush 兩份各一次), 那時還沒有任何資料: `x`、`acc`、`nfr` 都不是數字, 而是「之後才會來的 chunk」、「到時候的 state」、「到時候的幀數」的代號.
-現在呼叫 `torch.cumsum` 沒有東西可加. `self.g` 是正在寫的那份串流模型, `self.g.call_function(torch.cumsum, (x1, t))` 的意思是「在模型裡記下一步: 對 `x1` 沿時間軸做 cumsum」,
+`emit_scan` 只在轉換時跑 (feed、flush 兩份各一次), 那時還沒有任何資料. `x`、`acc`、`nfr` 都不是數字, 而是「之後才會來的 chunk」、「到時候的 state」、「到時候的 frame 數」的代號.
+現在呼叫 `torch.cumsum` 沒有東西可加. `self.g` 是正在寫的那份串流模型, `self.g.call_function(torch.cumsum, (x1, t))` 的意思是「在模型裡記下一步, 即對 `x1` 沿時間軸做 cumsum」,
 回傳的是這一步結果的代號, 交給下一行接著用. 等到 feed 或 flush 時, 模型照記下的步驟執行, 才真的在算數字.
 連 `run + acc` 這樣的加法也要記成一步, 所以才會寫成 `operator.add`.
 1-1 和 2-2 看過的 `self.cat`、`self.narrow`、`self.pad_time` 也是這樣, 只是多包一層, 看不到 `call_function` 而已.
 
-cumsum 的新 state 就是最後一幀輸出, 空 chunk 時那一幀正好是 `acc + 0`. 衰減累加則寫成 `acc + (新 - 舊) * (nfr > 0)`: 有收到幀才換成新的.
+cumsum 的新 state 就是最後一個 frame 輸出, 空 chunk 時那一個 frame 正好是 `acc + 0`. 衰減累加則寫成 `acc + (新 - 舊) * (nfr > 0)`, 也就是有收到 frame 才換成新的.
 `emit_rnn` 也用同一種寫法保護 `h`.
 
 ## 常見誤解: EMA 用 cumsum 湊出來就好
 
 衰減累加可以改寫成 $s_j = \lambda^{j} \sum_{i \le j} \lambda^{-i} x_i$, 看起來只要一個 cumsum 加幾個乘法, 不必另做一個 op.
-在幾百幀的訓練資料上它確實算得對, 但 $\lambda^{-i}$ 會指數成長.
-$\lambda = 0.9$、輸入全是 1 時, float32 在第 821 幀變成 `inf` (若一幀 10 ms, 不到 9 秒), 換成 float64 也只撐到第 6715 幀.
+在幾百個 frame 的訓練資料上它確實算得對, 但 $\lambda^{-i}$ 會指數成長.
+$\lambda = 0.9$、輸入全是 1 時, float32 在第 821 frame 變成 `inf` (若一個 frame 10 ms, 不到 9 秒), 換成 float64 也只撐到第 6715 frame.
 
 **串流沒有長度上限**, 所以 offline 「夠用」的寫法不一定夠. streamization 因此提供 `linear_scan` 這個 op 直接算遞迴,
-過程中用到的次方最高是 $\lambda^{64}$, 而且沒有負次方: 數字只會變小, 頂多變成 0, 不會變成 `inf`.
+過程中用到的次方最高是 $\lambda^{64}$, 而且沒有負次方, 所以數字只會變小, 頂多變成 0, 不會變成 `inf`.
 
 ## 一句話帶走
 
-> 過去再長, 只要有一份大小固定、能一幀一幀更新的摘要就能串流; 沒收到幀, 摘要就不能動.
+> 過去再長, 只要有一份大小固定、能一個 frame 一個 frame 更新的摘要就能串流; 沒收到 frame, 摘要就不能動.
 
 到這裡, 吐出去的值都不會再改. 如果一個 op 讓輸出變長, 已經算好的值之後還要再加東西呢? 那是 [2-4](04_output.qmd) 的問題.
