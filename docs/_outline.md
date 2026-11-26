@@ -33,7 +33,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 
 - 第 1 章只用第一個 conv (權重全 1, 無 bias): 輸入 1..8 的 offline 是 `3 6 9 12 15 18 21 15`; 4+4 直接跑是 `3 6 9 7 | 11 18 21 15`.
 - 完整模型 (T=16): [a,b]=[-4,4], min hop 2; 每次餵 1 frame 吐 `0 0 0 1 0 2 0 2 ...`, 每次餵 4 frame 吐 `1 4 4 4`; 兩者 flush 都再吐 3.
-- 兩個合流的中心都對齊, 卻各需要 1、2 frame delay line (warm-up 時最多 3): 對齊不代表不用等.
+- 兩個合流的中心都對齊, 卻各需要 1、2 frame delay line (T 是奇數時第二個是 3): 對齊不代表不用等.
 
 ## 總覽
 
@@ -67,7 +67,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 | `index` | 很多 op 接起來會怎樣? | | mermaid: 本章的小模型 | | 產線比喻; 小模型的三個 op 都在前面見過; 每次 1 frame 與 4 frame 的吐 frame 數、兩個 + 的等待, 各對到一個子章 | ✅ |
 | `01_coordinates` | 一個 frame 輸出對到原輸入的哪一段? | graph、node、累積 stride、錨點、[S,a,b]、RF、lookahead | dot: 金字塔 (格寬 = S) | `_pass_rf` | 錨點 (j-1)S+1 (程式從 0 數); 每種 op 一條換算規則; 理論 RF 而非 effective RF; 分數 rate 時是超集合 (y 奇偶 frame 各 8 frame, [a,b] 9 frame); 與 Distill 的對照 (8 個 backbone 測試, effective RF 是 Luo 2016 的另一回事, 程式裡沒有); frame 從 1 數, 程式從 0 數 | ✅ |
 | `02_counts` | 收到 T 個 frame 時能吐幾個 frame? | N(T)、出 frame 延遲、ground truth label、causal 模型 | dot: 階梯 (每個 node 的 N(T)); dot: 同一層 conv 對到不同 label | `_pass_counts` | 每站只數上一站給幾個 frame, 每種 op 一條計數規則, 合流取最小; 前三次 0 與 0/2 交替都來自 stride 2 的 conv; lookahead 不是出 frame 延遲, 兩個方向都會錯 (分數 rate 的超集合讓奇數 frame 早 1 frame; crop 與 k<s 讓 b=0 也要等); causal 是每個輸出最遠讀到的 frame 不晚於它的 label, label 平移 d 時化成 b ≤ d (S、a 消掉), 分數 rate 時是充分條件, causal 仍可能要等 (crop); 從 label 算起要等 出 frame 延遲 − d, d=b 等於 padding 全移到左邊 (舊 ch19); 為什麼模擬每個 T: 3-3、3-4 要用 | ✅ |
-| `03_branches` | 先到的分支怎麼等? | 分支、合流、delay line、中心對齊 | dot: 合流 | `emit_sync` | 對齊與等待是兩件事; rate 不同無法合流 | ⬜ |
+| `03_branches` | 先到的分支怎麼等? | 分支、合流、delay line、中心對齊 | dot: 第二個 + 的兩條分支; dot: 第二個 + 每次餵 1 frame 的 N(T) 與 delay line 內容 | `_pass_counts` 的 SYNC、`emit_sync` | 開頭用自足的 z = x + conv(k=5, p=2) (收到 5 個 frame 時 x 有 5 個、conv 有 3 個, 中心對齊仍要存 2 個 frame), 不要求讀者回頭看小模型的 graph; 拉鍊比喻; delay line 大小 = 分支 N(T) − 合流 N(T); 三步 (接上、取前 m、留下剩的) 與按位置就對齊的理由; 第一個 + 存 1, 第二個偶數 T 存 2、奇數 T 存 3; 用 b 差估只在奇數 T 對, 所以模擬 N(T); rate 不同時差距無限增長 (offline 自己就因長度報錯); 常見誤解: 對齊與等待是兩件事 (對齊仍要等、x + causal conv 沒對齊也不用等) | ✅ |
 | `04_steady` | 每次餵多少, 記憶體多大? | hop、min hop、warm-up、steady state、keeping / working buffer | dot: 週期 | `analyze` 的 lcm | steady state 的證明 (同斜率仿射函數相減是常數); RF 不是 buffer 大小; view 的 storage | ⬜ |
 
 ## 4 自動化 `04_automation/`

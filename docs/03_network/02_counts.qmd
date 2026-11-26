@@ -225,4 +225,4 @@ def _pass_counts(node, info, infos, T, T_steady, states, batch=None):
 
 > 從 $N(T) = T$ 出發, 每個 op 用第 2 章的規則把「收到幾個 frame」換成「吐了幾個 frame」; 什麼時候吐看 $N(T)$, 不看 lookahead.
 
-合流時取最小, 那多出來的 frame 存在哪、要存多久? 下一頁 3-3 (撰寫中) 處理分支的會合.
+合流時取最小, 那多出來的 frame 存在哪、要存多久? 下一頁 [3-3](03_branches.qmd) 處理分支的會合.
