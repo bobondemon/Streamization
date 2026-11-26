@@ -179,4 +179,4 @@ def emit_sync(self, n: Node, info: NodeInfo):
 
 > 合流點跟著最慢的分支吐, 先到的分支多吐的 frame 存在 delay line 裡; 要存幾個 frame 看 $N(T)$ 相減, 不看中心.
 
-第二個 + 的 delay line 在每次餵 1 個 frame 時是 2 個、3 個交替, 餵 4 個 frame 時固定是 2 個. 每次餵多少, 才會讓所有 state 的大小都固定下來? 那是 3-4 (撰寫中) 的問題.
+第二個 + 的 delay line 在每次餵 1 個 frame 時是 2 個、3 個交替, 餵 4 個 frame 時固定是 2 個. 每次餵多少, 才會讓所有 state 的大小都固定下來? 那是 [3-4](04_steady.qmd) 的問題.
