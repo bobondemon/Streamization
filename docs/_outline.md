@@ -73,9 +73,10 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 
 ## 4 自動化 `04_automation/`
 
-### 概覽: 六階段 pipeline
+### 概覽: 六階段 pipeline ✅
 
-先用一張表白話定義每個階段與產物, 再放圖, 最後用第 1 章那顆 conv 走一遍, 展示每個階段實際得到什麼.
+`index`: 承接 (前三章手算, 工具只拿到 module 與範例輸入) → 請同事手改的五個步驟 → 名詞 pipeline → 六階段表 (白話定義每個階段與產物) → 圖 → 用第 1 章那顆 conv 走一遍 (每個階段實際印出什麼) → 這一章比較長 (13 頁, 分組讀法) → 地圖.
+概覽只用白話與程式符號 (`TemporalSpec`、`StateSpec` ...) 描述產物; probe、handler、recipe、builder 等名詞留給各子章定義. 子章節寫好後, 把地圖裡的標題換成連結.
 
 ```{mermaid}
 flowchart TD
@@ -112,36 +113,36 @@ flowchart TD
 |---|---|---|---|---|---|---|
 | `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ⬜ |
 | `02_normalize` | 先把圖整理好 | 圖為什麼會「說謊」(in-place); 為什麼先改寫成已會串流的形式, 而不是多支援一種 op | 正規化、alias、等價改寫 | dot: 寫入前後 | `out_of_place`、`positions_as_frame_index` | ⬜ |
-| `03_probe` | Probe: 時間軸在哪 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ⬜ |
+| `03_probe` | 時間軸在哪一維 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ⬜ |
 
 **B 描述每個 op**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `04_spec` | TemporalSpec | 幾百種 op 為什麼只需要 11 種 Kind; spec 記什麼、刻意不記什麼 | Kind、TemporalSpec | dot: 多對少 | `Kind`、`TemporalSpec` | ⬜ |
-| `05_handler` | Handler 與 registry | 「對時間做什麼」為什麼和 pipeline 分開; 多條規則時誰贏 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ⬜ |
-| `06_refuse` | 拒絕也是一種設計 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
+| `04_spec` | 用什麼描述一個 op | 幾百種 op 為什麼只需要 11 種 Kind; spec 記什麼、刻意不記什麼 | Kind、TemporalSpec | dot: 多對少 | `Kind`、`TemporalSpec` | ⬜ |
+| `05_handler` | 規則寫在哪, 誰說了算 | 「對時間做什麼」為什麼和 pipeline 分開; 多條規則時誰贏 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ⬜ |
+| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
 
 **C 算出計畫**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `07_analysis` | Analysis 第一趟: 座標 | 為什麼正向走一次就夠; rate 不合時怎麼發現 | analysis、NodeInfo、AlignmentError | dot: 逐 node 傳遞 | `_pass_rf` | ⬜ |
-| `08_state_spec` | Analysis 第二趟: StateSpec | 為什麼有了 [S,a,b] 還要模擬 frame 數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | frame 數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
+| `07_analysis` | 第一趟分析: 座標 | 為什麼正向走一次就夠; rate 不合時怎麼發現 | analysis、NodeInfo、AlignmentError | dot: 逐 node 傳遞 | `_pass_rf` | ⬜ |
+| `08_state_spec` | 第二趟分析: state 要多大 | 為什麼有了 [S,a,b] 還要模擬 frame 數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | frame 數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
 
 **D 造出串流模型**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `09_builder` | Builder: 一個 node 變一小段圖 | 為什麼 state 走函式的輸入輸出; 為什麼同一份分析要建兩張圖 | builder、forward graph、flush graph | dot: 一變多 | `build_graphs` | ⬜ |
-| `10_recipe` | Recipe: 只管怎麼算 | 為什麼看不到 state; 為什麼要包一層而不能改原本的 module | recipe、EmitCtx、wrapper | dot: 分工 | `conv_module`、`StreamConv` | ⬜ |
-| `11_runtime` | 結果、runner 與報表 | 誰保管 state; 權重更新時哪些會跟著變; working buffer 為什麼用量的 | StreamizeResult、Report、StaleResultError | mermaid: 生命週期 | `StreamRunner.feed` | ⬜ |
+| `09_builder` | 一個 node 變成一小段圖 | 為什麼 state 走函式的輸入輸出; 為什麼同一份分析要建兩張圖 | builder、forward graph、flush graph | dot: 一變多 | `build_graphs` | ⬜ |
+| `10_recipe` | 只管怎麼算的那一半 | 為什麼看不到 state; 為什麼要包一層而不能改原本的 module | recipe、EmitCtx、wrapper | dot: 分工 | `conv_module`、`StreamConv` | ⬜ |
+| `11_runtime` | 轉好之後 | 誰保管 state; 權重更新時哪些會跟著變; working buffer 為什麼用量的 | StreamizeResult、Report、StaleResultError | mermaid: 生命週期 | `StreamRunner.feed` | ⬜ |
 
 **E 擴充與驗證**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `12_extend` | 教它一個新 op | 用一個 causal pool 串起 spec、handler、recipe; custom module 要當 leaf, 否則 handler 不會被呼叫 | 註冊、scoped、leaf module | mermaid: 三件事 | `handler_for`、`recipe_for` | ⬜ |
+| `12_extend` | 教它一個新的 op | 用一個 causal pool 串起 spec、handler、recipe; custom module 要當 leaf, 否則 handler 不會被呼叫 | 註冊、scoped、leaf module | mermaid: 三件事 | `handler_for`、`recipe_for` | ⬜ |
 | `13_trust` | 怎麼相信它是對的 | 每層測試各抓什麼; 為什麼「串流 = offline」仍然不夠; pl / pr 寫反照樣通過 probe | oracle、property test、differential test | mermaid: 防線 | `assert_streams_equal` | ⬜ |
 
 ## 5 上線 `05_deploy/`
