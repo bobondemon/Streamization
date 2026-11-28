@@ -1,0 +1,209 @@
+---
+title: "4-1 | 把模型變成圖"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ① 抓圖與整理.** 這一頁講抓圖, 整理留給 4-2.
+:::
+
+第 3 章的 graph 都是我們看著模型畫的. 例如下面這個 module, 就是第 3 章小模型的前半, r = x + conv(x):
+
+```python
+class Block(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(1, 1, 3, padding=1)
+
+    def forward(self, x):
+        return x + self.conv(x)
+```
+
+人一看就知道, 裡面有一個 conv 和一個 +, x 分成兩條路, 在 + 會合.
+可是 `streamize` 拿到的只是一個 Python 物件. 它的 `forward` 可以是任意的 Python 程式, 有迴圈、有 helper 函式, `self.conv` 這個名字背後也可以是任何東西. 工具要怎麼得到那張圖?
+
+## 直覺: 派一個替身去跑一次
+
+不去讀程式, 而是讓程式自己跑一次. 只是餵進去的不是真的 tensor, 而是一個替身.
+
+替身不做計算. 每當它被拿去做運算, 就在帳本上記一筆「誰拿了什麼、做了什麼」, 再交回一個新的替身代表結果.
+`forward` 跑完, 帳本就是那張 graph. 迴圈、函式呼叫這些 Python 的事, 都由 Python 自己照常執行, 帳本只記真正碰到替身的運算.
+
+為什麼一定要有一張圖? 因為後面每個階段都要對模型做三件事:
+
+- 一個一個列出 op, 問它對時間做什麼 (②).
+- 知道誰的輸出接到誰, 分支在哪裡會合 ([3-3](../03_network/03_branches.qmd) 的合流).
+- 生出一個新的模型 (④), 也就是在原本的位置插入、換掉運算, 再變回能執行的程式.
+
+圖是資料, 這三件事都只是讀寫資料. 對著 Python 程式, 一件都不好做.
+
+## 不這樣設計會怎樣
+
+- **請使用者手改 `forward`.** 這正是[總覽](../index.qmd)說要自動化的那件手工工作. 每個模型都得改一次, 改錯了不會報錯, 而且改完之後, 訓練用的模型和上線的模型就是兩份程式.
+  在圖上轉換, 原本的 `forward` 一行都不用動.
+- **讀原始碼.** 看到 `self.conv(x)` 只知道一個名字. 它是哪一種 conv、迴圈跑幾次、helper 函式裡又做了什麼, 都得自己模擬一遍 Python 才知道. 替身讓 Python 自己跑, 拿到的是真的執行結果.
+- **真的跑一次, 在每個 module 上掛 hook.** 只看得到 module 的呼叫, 看不到 `x + y`、`F.pad`、`x[..., :-1]` 這些不是 module 的運算, 也不知道誰的輸出流到誰. 更重要的是, 跑完手上沒有東西可以改.
+
+## 定義
+
+[tracing]{.term #def-tracing}
+: 用替身跑一次 `forward`, 把碰到替身的運算依序記成 graph. 替身在 PyTorch 裡叫 Proxy.
+
+[GraphModule]{.term #def-graphmodule}
+: PyTorch 用來裝 graph 的 module. 裡面有一張 graph 和原模型的參數, 可以像原模型一樣呼叫 (它的 `forward` 是從 graph 生成的), 也可以改了 graph 之後重新生成.
+
+[symbolic trace]{.term #def-symbolic-trace} 與 [export]{.term #def-export}
+: PyTorch 的兩種 tracing. symbolic trace (`torch.fx.symbolic_trace`) 記到 module 與 Python 函式這一層.
+  export (`torch.export.export`) 一路拆到 PyTorch 最底層的運算 (ATen op, 例如 `aten.conv1d`), 第 5 章的量化流程就建立在它上面. `streamize` 兩種都收.
+
+graph 裡每個 node 都屬於下面其中一種:
+
+| node 種類 | 代表 | Block 裡的例子 |
+|---|---|---|
+| `placeholder` | `forward` 的一個輸入 | `x` |
+| `get_attr` | 讀模型的一個參數或常數 | (Block 沒有, export 後的權重是) |
+| `call_module` | 呼叫一個整個記成一步的子 module | `self.conv(x)` |
+| `call_function` / `call_method` | 呼叫一個函式, 或 tensor 的一個方法 | `x + ...` (`operator.add`) |
+| `output` | `forward` 回傳的東西 | `return` |
+
+## 圖: 程式與圖
+
+```{dot}
+//| label: fig-code-graph
+//| fig-cap: "Block 的 forward 與 trace 出來的 graph. 同一種顏色是同一件事, 依序是輸入 x、conv 與 +. x 被用了兩次, 所以在圖上分成兩條分支."
+//| fig-width: 7
+//| fig-height: 2.4
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.55;
+  node [fontname="Helvetica", fontsize=14];
+  edge [arrowsize=0.8, color="#57606a"];
+
+  code [shape=plaintext, label=<
+    <table border="1" color="#d8dee4" cellborder="0" cellspacing="0" cellpadding="6">
+      <tr><td align="left" colspan="2"><font face="Courier">def forward(self, <font color="#0969da">x</font>):</font></td></tr>
+      <tr><td width="28"></td><td align="left"><font face="Courier">return x <font color="#1a7f37">+</font> <font color="#bc4c00">self.conv(x)</font></font></td></tr>
+    </table>
+  >];
+
+  x    [label="x\nplaceholder", shape=box, style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  conv [label="conv\ncall_module", shape=box, style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+  add  [label="add\ncall_function", shape=box, style="rounded,filled", fillcolor="#dafbe1", color="#1a7f37"];
+  out  [label="output", shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f"];
+
+  code -> x [style=invis];
+  x -> conv -> add -> out;
+  x -> add;
+}
+```
+
+## 手算: 跟著替身走一遍
+
+把 Block 交給 tracer, 每一步發生的事:
+
+| 步驟 | Python 在做什麼 | 帳本記下的 node |
+|---|---|---|
+| 1 | tracer 替 `forward` 的參數 `x` 做一個替身 | `placeholder` x |
+| 2 | 呼叫 `self.conv(x)`. conv 是 PyTorch 內建的 module, tracer 不進去, 整個記成一步, 交回替身 conv | `call_module` conv, 吃 x |
+| 3 | 算 `x + conv`, 替身的 `__add__` 被呼叫, 交回替身 add | `call_function` add, 吃 x 和 conv |
+| 4 | `return add` | `output`, 吃 add |
+
+注意第 2 步. Block 是我們自己寫的 module, tracer 走進它的 `forward`; `nn.Conv1d` 是內建的, tracer 不進去. 自己寫的 module 想整個記成一步, 要另外設定, 那是 4-12 的事.
+
+實際印出 `gm.graph`, 和上表一樣是 4 個 node. `num_users=2` 說 x 被用了兩次, 這就是兩條分支:
+
+```text
+%x : [num_users=2] = placeholder[target=x]
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%x, %conv), kwargs = {})
+return add
+```
+
+GraphModule 從這張圖生成的 `forward`, 長得就像我們手寫的:
+
+```python
+def forward(self, x):
+    conv = self.conv(x)
+    add = x + conv;  x = conv = None
+    return add
+```
+
+同一個 Block 換成 export, conv 被拆成 ATen 的 `aten.conv1d`, 權重和 bias 也變成圖上的 node (`ep.module().graph`, 省略了 export 自己加的檢查 node):
+
+```text
+%conv_weight : [num_users=1] = get_attr[target=conv.weight]
+%conv_bias : [num_users=1] = get_attr[target=conv.bias]
+%x : [num_users=3] = placeholder[target=x]
+...
+%conv1d : [num_users=1] = call_function[target=torch.ops.aten.conv1d.default](args = (%x, %conv_weight, %conv_bias, [1], [1]), kwargs = {})
+%add : [num_users=1] = call_function[target=torch.ops.aten.add.Tensor](args = (%x, %conv1d), kwargs = {})
+```
+
+兩張圖寫法不同, 意思一樣. 把 export 多出來的東西拿掉, 是 4-2 整理的一部分.
+
+## 替身看不到什麼
+
+替身只有 shape 沒有值, 所以有幾種寫法它處理不了, 或處理的方式要先知道:
+
+- **看資料的值決定走哪條路.** `if x.sum() > 0:` 需要知道 x 的值, 替身沒有, symbolic trace 直接報 `TraceError: symbolically traced variables cannot be used as inputs to control flow`.
+- **迴圈.** 次數不看資料的迴圈 (例如 `for c in self.convs`) 照常跑完, 3 個 conv 就展開成 3 個 `call_module` node. 圖上沒有迴圈.
+- **長度.** `x[..., : x.shape[-1] - 1]` 在 symbolic trace 裡, `x.shape[-1]` 也是替身, 圖上記的是「長度 − 1」這個算式, 換一個長度照樣對.
+  export 預設卻把長度當成常數, 記成 `aten.slice(x, 2, 0, 7)`. 換一個長度去跑就報 `Guard failed: x.size()[2] == 8`, `streamize` 也會拒絕它, 說這是固定長度的前綴, 不能串流.
+  串流一定會遇到各種長度的 chunk, 所以 export 時要讓時間軸可變, 做法在第 5 章.
+
+## 常見誤解: 圖就是 forward 的原文
+
+不是. 圖記的是「這一次執行」裡碰到替身的運算. 沒碰到替身的計算, 在 trace 的當下就算完了, 圖上只剩結果.
+
+最容易踩到的是 buffer. 在 symbolic trace 裡, 讀 buffer 不會得到替身, 所以只用到 buffer 的計算會被當場算掉:
+
+```python
+class Slope(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("slopes", torch.ones(1, 1, 1))
+
+    def forward(self, x):
+        return x * (-self.slopes)
+```
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%_tensor_constant0 : [num_users=1] = get_attr[target=_tensor_constant0]
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%x, %_tensor_constant0), kwargs = {})
+return mul
+```
+
+`-self.slopes` 變成一個叫 `_tensor_constant0` 的常數. 之後如果改了 `slopes`, 這個常數不會跟著變, 串流模型就默默和 offline 不同了.
+所以 streamization 在 trace 時會記下這種被算成常數的 buffer, 轉換之後它們的值若變了, 就拒絕繼續跑 (4-11).
+
+## 在 streamization 裡長這樣
+
+`streamization/__init__.py` 的 `streamize` 一開始就決定怎麼拿到圖:
+
+```python
+if isinstance(model, torch.export.ExportedProgram):
+    model = exported_module(model)       # export 的結果, 取出它的 GraphModule
+baked: list = []                         # trace 時被算成常數的 buffer
+given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, baked)
+```
+
+已經是 GraphModule 的 (自己 trace 的, 或 export 的 `ep.module()`) 直接用, `nn.Module` 才自己 trace.
+`symbolic_trace` 在 `streamization/tracing.py`, 它就是 PyTorch 的 symbolic trace, 只多了兩件事:
+
+```python
+def symbolic_trace(model, baked=None):
+    tracer = _Tracer()                        # 只換了替身的類別
+    ...
+        with _FrozenValues(model) as values:  # 記下被算成常數的 buffer
+            graph = tracer.trace(model)
+        baked += values.frozen.values()
+    return fx.GraphModule(tracer.root, graph, type(model).__name__)
+```
+
+第一件是 `_FrozenValues`, 就是上一節的 buffer. 第二件藏在換掉的替身類別 `_Proxy` 裡, 它多認得 `+=` 這類寫法. PyTorch 原本的替身不認得, `a += b` 會悄悄變成 `a + b`, 寫入就從圖上消失了.
+為什麼這很要緊, 是 4-2 的主題. 也因為這樣, 手上有 `nn.Module` 時, 直接交給 `streamize` 比自己先 trace 再交好.
+
+## 一句話帶走
+
+> 工具不讀程式, 而是派替身把 `forward` 跑一次, 記下的運算就是 graph; 之後每個階段都在這張圖上做, 原本的模型一行都不動.
+
+但替身記下的圖不一定說實話, `+=` 就是一例. 先把圖整理成可以相信的樣子, 是 4-2 的事.

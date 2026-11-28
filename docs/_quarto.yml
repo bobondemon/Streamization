@@ -65,6 +65,8 @@ website:
         contents:
           - href: 04_automation/index.qmd
             text: "第 4 章概覽"
+          - href: 04_automation/01_capture.qmd
+            text: "4-1 把模型變成圖"
 
 format:
   html:

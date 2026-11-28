@@ -111,7 +111,7 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ⬜ |
+| `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ✅ |
 | `02_normalize` | 先把圖整理好 | 圖為什麼會「說謊」(in-place); 為什麼先改寫成已會串流的形式, 而不是多支援一種 op | 正規化、alias、等價改寫 | dot: 寫入前後 | `out_of_place`、`positions_as_frame_index` | ⬜ |
 | `03_probe` | 時間軸在哪一維 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ⬜ |
 
