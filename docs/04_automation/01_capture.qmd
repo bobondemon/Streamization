@@ -201,13 +201,24 @@ given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, ba
 def symbolic_trace(model, baked=None):
     tracer = _Tracer()                        # 只換了替身的類別
     ...
-        with _FrozenValues(model) as values:  # 記下值被凍結成副本的 buffer
-            graph = tracer.trace(model)
-        baked += values.frozen.values()
+        values = _FrozenValues(model)         # 看著 trace 當下直接執行的運算
+        try:
+            with values:
+                graph = tracer.trace(model)
+        finally:
+            values.restore()                  # buffer 的值還原成 trace 之前
+        if baked is not None:
+            baked += values.frozen.values()
     return fx.GraphModule(tracer.root, graph, type(model).__name__)
 ```
 
-第一件是 `_FrozenValues`, 記下哪些 buffer 像上一節的寫法 B 那樣被凍結成副本, 之後才能比對它們有沒有變. 第二件藏在換掉的替身類別 `_Proxy` 裡, 它多認得 `+=` 這類寫法. PyTorch 原本的替身不認得, `a += b` 會悄悄變成 `a + b`, 寫入就從圖上消失了.
+第一件是 `_FrozenValues`, 它看著那些沒碰到替身、在 trace 當下就直接執行的運算, 做兩件事:
+
+- 記下哪些 buffer 像上一節的寫法 B 那樣被凍結成副本, 之後才能比對它們有沒有變.
+- 擋下對 buffer 的原地寫入. 例如 `forward` 裡的 `self.n += 1`, trace 時會真的在你的 buffer 上執行一次, 圖上卻沒有這個寫入, 而模型每次呼叫都會再寫.
+  所以它拒絕這種寫入 (`UnsupportedOpError: node 'n': writes in place into module state ...`), 並且不管成功或失敗, 都把 buffer 的值還原成 trace 之前.
+
+第二件藏在換掉的替身類別 `_Proxy` 裡, 它多認得 `+=` 這類寫法. PyTorch 原本的替身不認得, `a += b` 會悄悄變成 `a + b`, 寫入就從圖上消失了.
 為什麼這很要緊, 是 4-2 的主題. 也因為這樣, 手上有 `nn.Module` 時, 直接交給 `streamize` 比自己先 trace 再交好.
 
 ## 一句話帶走
