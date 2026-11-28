@@ -69,6 +69,8 @@ website:
             text: "4-1 把模型變成圖"
           - href: 04_automation/02_normalize.qmd
             text: "4-2 先把圖整理好"
+          - href: 04_automation/03_probe.qmd
+            text: "4-3 時間軸在哪一維"
 
 format:
   html:
