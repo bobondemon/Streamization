@@ -86,7 +86,7 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 
 ## Limits and open items
 
-- Ops: linear / bilinear interpolation, `ceil_mode` pooling, `count_include_pad=False` with time padding, reflect / replicate / circular padding, conv / pool over time folded into the batch, graphs after `run_decompositions()`.
+- Ops: linear / bilinear interpolation, `ceil_mode` pooling, `count_include_pad=False` with time padding, reflect / replicate padding, STFT / iSTFT over time, conv / pool over time folded into the batch, graphs after `run_decompositions()`.
 - Attention: unbounded causal (refused by design), block-wise (not shift-invariant, would need a hop of whole blocks). `WindowAttention` is batch-first only and its unfold costs window-times temporary key / value memory.
 - API: one time-bearing input; exact (non-interval) RF sets across fractional rates; tensor replacement and `.train()` after `streamize` are not detected; writes that bypass the version counter (`x.data`, numpy) are not seen.
 - PT2E: static flush graph; pushing `dequantize` through commuting ops for integer state; windowed / running observers; eager torchao `quantize_()` modules.
