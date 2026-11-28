@@ -248,7 +248,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 
 ## Roadmap / TODO
 
-* linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
+* linear / bilinear interpolation、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、reflect / replicate / circular padding、沿時間的 STFT / iSTFT。
 * 純因果 attention（KV cache 無上界）與 block-wise attention（目前拒絕；有界視窗 attention 已由 `WindowAttention` 與帶狀 mask 的融合 SDPA 支援）。
 * ~~經 `torch.export` 的帶狀 mask `nn.MultiheadAttention`~~（已完成：它的 out-projection 的 time-major 摺疊 `(T·B, E)` 和 batch-major 摺疊一樣被追蹤）。
 * 對摺進 batch 維的幀做 conv / pool（沿頻率的逐幀 CNN）：和摺疊的 RNN 一樣是逐幀的，但目前會被拒絕，因為 window handler 只在空間軸上找時間。
