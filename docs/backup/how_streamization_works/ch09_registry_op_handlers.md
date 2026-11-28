@@ -75,7 +75,7 @@ There is **no** `recurrent.py` under `recipes/`, and that gap is the point: the 
 | helpers | `registry/handlers/helpers.py:17-114` `ntuple`, `norm_dim`, `tensor_rank`, `single_time_input`, `const_spec`, `forbidden`, `spatial_index`, `bind_args` | |
 | elementwise | `registry/handlers/helpers.py:50-78` `elementwise_spec` | `POINTWISE` or `SYNC`; alignment checks |
 | layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`, `registry/handlers/shape.py:144-146` `_view` | `rewrite_time_size` |
-| window ops | `registry/handlers/window.py:15-20` `window_spec`, `registry/handlers/window.py:23-48` `_conv_module`, `registry/handlers/window.py:54-83` `_conv_fn`, `registry/handlers/window.py:86-139` pool, `registry/handlers/window.py:158-190` pad | |
+| window ops | `registry/handlers/window.py:15-20` `window_spec`, `registry/handlers/window.py:23-48` `_conv_module`, `registry/handlers/window.py:54-97` `_conv_fn`, `registry/handlers/window.py:100-155` pool, `registry/handlers/window.py:158-193` pad | |
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`, `_convt_module`, `_convt_fn` | rejects `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`, `_upsample_module`, `_interpolate_fn` | nearest, integer factor only |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`, `h0` |
@@ -247,7 +247,7 @@ def _conv_module(nd: int):
     return h
 ```
 
-* `_conv_module(nd)` is a factory; `nd = 1` and `2` each produce one handler (`registry/handlers/window.py:176-177`).
+* `_conv_module(nd)` is a factory; `nd = 1` and `2` each produce one handler (`registry/handlers/window.py:227-228`).
 * Lines 25-27: steps 1 and 2 of the shape.
 * Lines 29-30: `ki` is the position of time within the `kernel_size`, `stride`, … tuples (§2.2 `spatial_index`). Always 0 for `Conv1d`; for `Conv2d` it is 0 when time is `H` and 1 when it is `W`.
 * Lines 31-32: with `padding_mode` `reflect`, `replicate` or `circular` the padding is taken from other frames of the sequence rather than a fixed constant; ch06's FIFO can only start with the constant `pad_value`, so these are rejected.
@@ -258,9 +258,9 @@ def _conv_module(nd: int):
 The other window handlers differ only in where the numbers come from:
 
 * `_conv_fn(nd)` (`registry/handlers/window.py:54-83`): `F.conv1d` / `F.conv2d`. The arguments are read with `bind_args`; the kernel size must come from the weight's shape (`wshape[2 + ki]`, the weight being `(C_out, C_in, kH, kW)`), so the weight must be a node of the graph (`get_attr`), otherwise its shape is unknown.
-* `_pool_params` (`registry/handlers/window.py:86-95`): a pool's `stride=None` means "equal to the kernel". `ceil_mode=True` is rejected: whether the last, incomplete window produces an output depends on the total length, which streaming does not know yet. `AvgPool(count_include_pad=False)` with time padding is rejected too: the edge windows' divisor would vary with position.
+* `_pool_params` (`registry/handlers/window.py:100-111`): a pool's `stride=None` means "equal to the kernel". `ceil_mode=True` is not supported in v1: whether the last, incomplete window produces an output depends on the total length, which only the flush knows, and no recipe implements that rule yet. `AvgPool(count_include_pad=False)` with time padding is not supported either: the edge windows' divisor differs from the interior's (ch18 E2 rewrites it with supported ops).
 * `_pool_module` / `_pool_fn` (`registry/handlers/window.py:114-155`): max pooling gets `pad_value = -inf` (`registry/handlers/window.py:111`, `registry/handlers/window.py:111`). ch06's FIFO fills its first `pl` frames with `pad_value`; max must ignore them, so they must hold max's identity element `-inf`, not 0.
-* `_pad_spec` (`registry/handlers/window.py:158-172`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (`registry/handlers/window.py:160-163`; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
+* `_pad_spec` (`registry/handlers/window.py:158-175`): `F.pad`'s pad tuple lists dims from the *last* one backwards: `(last left, last right, second-to-last left, second-to-last right, …)`. The time axis is `e = rank − 1 − t` dims from the last, so its pair is `pad[2e], pad[2e+1]` (`registry/handlers/window.py:160-163`; a tuple that is too short means no time padding). Padding amounts that are nodes (dynamic), a non-`constant` mode along time, and negative padding (really a crop) are rejected. Of the modes, a circular left pad is reported as not streamable (it copies the last frames of the sequence), the others as not supported in v1. The result is a `WINDOW` with `k = s = 1` whose `pad_value` is the pad value.
 
 ### 2.6 Transposed conv and upsample
 
@@ -833,7 +833,7 @@ torch.softmax(x, -1)         -> UnsupportedOpError: node 'softmax': operates alo
 x.mean()                     -> UnsupportedOpError: node 'mean': reduction over all dims (including time) is not streamable
 x @ x.transpose(1, 2)        -> UnsupportedOpError: node 'matmul': matmul mixes the time axis of both operands
 torch.cummax(x, 1)[0]        -> UnsupportedOpError: node 'cummax': unknown function cummax; use register_pointwise() if it is pointwise along time
-F.pad(x, (1, 1), 'reflect')  -> UnsupportedOpError: node 'pad': pad mode 'reflect' along the time axis is not streamable
+F.pad(x, (1, 1), 'reflect')  -> UnsupportedOpError: node 'pad': pad mode 'reflect' along the time axis is not supported in v1 (only constant)
 ```
 
 `torch.cummax` is in no table, so it is rejected even though `dim=1` is not the time axis — that is "reject by default". `x @ x.transpose(1, 2)` sums the time axis away, and its `(1, 2, 2)` output has no time axis; the handler runs before ch08's `_check`, so the message states the cause instead of a generic "time axis lost".

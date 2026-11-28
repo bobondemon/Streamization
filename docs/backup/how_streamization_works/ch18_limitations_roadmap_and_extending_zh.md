@@ -25,7 +25,8 @@
 * adapter 裡的 *全訊號統計量*（`x / x.std()`）與 *training mode 的 BatchNorm*：整條時間軸的統計量 —— README「Streamizing your own backbone」要你把它們移到 module 外 / 呼叫 `.eval()`。
 * 沿時間的 *bidirectional RNN*：反向那一路從最後一幀開始。（沿別的軸就沒問題：dual-path 模型的 intra-frame RNN 沿頻率跑、時間摺進它的 batch 維，可以逐幀串流。）
 * *不是幀索引的位置*：`arange(L)` 本身是幀 `j` 的絕對位置 `j`，chunk 並不知道它，但它是因果的 — 就是已送入幀數的累加 — 所以 `streamization/positions.py` 能串流它（§1.3）。長度的其他函數不會被改寫，會更早就被攔下（動態長度只能餵 `view/reshape/expand`）：`arange(1, L + 1)`、`arange(L - 1, -L, -1)`，以及所有兩兩偏移 `j − i` — 一個時間在兩維上的 `(L, L)` 矩陣，除非它是帶狀的 attention mask。
-* *沿時間的 flip / roll / sort / topk / diff、`fft` / `stft` / `istft`*：都是一次重排或轉換整條時間軸。
+* *沿時間的 flip / roll / sort / topk / diff、沿時間的 `fft`*：都是一次重排或轉換整條時間軸。
+* *沿時間的 circular 左 pad*：它複製序列最後幾幀，所以第一個輸出要等到序列結束。
 
 **(b) op 破壞被追蹤的時間軸。** Library 需要每個 tensor 都有一個「是時間」的維度（第 8 章）。這些 op 打破這個不變量，`S / a / b` 根本無法定義：
 
@@ -41,7 +42,8 @@
 **(c) v1 尚未實作。** 可串流，但缺 handler / builder recipe：
 
 * `ceil_mode=True` pooling —— 輸出數用 `ceil` 而非 `floor`，最後一個視窗可能不完整，需要特別的 flush 規則。`count_include_pad=False` *且* 有時間 padding 的 `AvgPool` —— 首尾視窗的除數與中間不同（可精確改寫的練習，E2）。
-* `linear` / `bilinear` interpolation —— 分數 rate 的 window op（roadmap）。`reflect` / `replicate` / `circular` padding 與 `padding_mode != 'zeros'` —— pad 的值是 *幀的複本*，所以是帶 lookahead 的 window op（roadmap）。
+* `linear` / `bilinear` interpolation —— 分數 rate 的 window op（roadmap）。`reflect` / `replicate` padding（`F.pad`、pad module、conv 的 `padding_mode`）—— pad 的值是 *幀的複本*，所以是帶 lookahead 的 window op（roadmap）；circular 的左 pad 屬於 (a) 組。
+* 沿時間的 `stft` / `istft` —— 分幀加逐幀 FFT，以及 overlap-add 回去：狀態有界的 window op（`center=True` 會多一個 reflect pad）。
 * 帶 `output_size` 的 `ConvTranspose`、`*Cell` module（改用 `nn.LSTM/GRU/RNN`）、`split/chunk/unbind`、`einsum`、`bmm`、`gather/scatter`、`repeat/tile`、`PixelShuffle`，以及任何 *未知* op：未知的 leaf module 即使形狀相符也 **不** 假設為 pointwise（`registry/core.py:146-147`），錯誤訊息會提示你若它是 pointwise 就呼叫 `register_pointwise`。
 
 *In-place 寫入*在這一切之前處理（`streamization/inplace.py`，第 7 章），只有無法表達成資料流時才拒絕：透過另一個 tensor 讀到它（view、detach、被寫 view 的 base），寫進模型會讀的模組狀態（每個 chunk 都會再寫一次；`x * self.p.clamp_(0)` 這種冪等寫入也一樣，請改寫成 `self.p.clamp(0)`），或是 trace 成 out-of-place 之後 dtype 會改變的 `+=`。還剩兩個盲點，都是 graph 本身看不到的：呼叫端自己用 `fx.symbolic_trace` trace 的圖裡的 `+=`（圖裡只剩普通的 `add`；請改傳 `nn.Module`），以及 leaf module 內部繞過 version counter 的寫入（`x.data`、numpy）。
@@ -59,7 +61,7 @@
 
 * **靜態 shape 的 steady-state graph** — 已實作。`specialize`（`steady.py:166-254`）用 `fx.Interpreter` 在 steady state 跑一次 forward graph，把每個 python 整數節點換成它的值，移除變成 no-op 的 `narrow` / `pad` / `cat` 成員與為空的 state；`warm_up`（`steady.py:107-135`）找出到達這個狀態前的呼叫次數。`SteadyRunner`（`runner.py:64`）先用動態 graph 跑暖機再切換。暖機本身也已實作（`static_warmup=True`）：`specialize` 把每個暖機呼叫凍結在它之前的 state（`WarmupGraph`，`steady.py:38`），並保留所有 state 作為輸出，因為暖機呼叫會把一開始為空的 state 填滿；lower 後的部署除了 flush 以外不再需要 eager graph。尚未處理的是靜態的 flush graph。
 * **Linear / bilinear interpolation。** Nearest upsample 是 `Kind.UPSAMPLE`（`S/f`、`a −= (f−1)/f·S`、`b` 不變）。Linear interpolation 每個輸出相位還要多讀 *下一個* 輸入幀，所以是分數 rate 的 window op：`S' = S/f`、`b' = b + S`（一幀 lookahead），builder 需要類 CONVT 的規則（跨呼叫保留一幀輸入的固定 tail、flush 時複製最後一幀）。要放寬的是 `upsample_spec`（`registry/handlers/resample.py:58-59`）的 mode 檢查。
-* **Reflect / replicate / circular padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的 WINDOW；今天由 `_pad_spec`（`registry/handlers/window.py:166-167`）拒絕。`circular` 需要 *整條* 序列，留在 (a) 組。
+* **Reflect / replicate padding。** `reflect` 的左 pad 複製幀 `1..pl` —— 所以最前面的輸出依賴 anchor *之後* 的幀（lookahead `pl`），右 pad 複製最後幾幀，只有 flush 知道。因此它是帶 `pl` lookahead 與特殊 flush 的 WINDOW；今天由 `_pad_spec`（`registry/handlers/window.py:166-170`）拒絕。`circular` 需要 *整條* 序列（它的左 pad 是最後幾幀），留在 (a) 組；它的錯誤訊息寫 "not streamable"。
 * **純因果 / block-wise attention（帶 KV cache）。** *有界視窗* attention 已經完成，而且不需要新的 `Kind`：`WindowAttention`（`ops/attention.py`）就是 `F.pad` 加 `Tensor.unfold`（一個 `past + future + 1` 幀的 WINDOW），softmax 作用在視窗維，所以第 `i` 幀看第 `i − past .. i + future` 幀，state 是最近 `past + future` 幀的 key / value，lookahead 是 `future`。補出來的格子用一個跟 key 一樣開視窗的 `valid` channel 遮掉，因為零 key 會搶走 softmax 的權重。仍然拒絕的：`past = None`（純因果：精確，但 cache 隨序列變長，沒有有界的 state 可給）、沒有 mask、或 mask 不是有界帶狀的沿時間融合 `scaled_dot_product_attention`（見下文）、block-wise mask（不是平移不變，只在 chunk 為 block 的倍數時成立，也就是 `length_step`）。需要「幀計數器」state 的絕對 / 旋轉位置編碼已經完成（下一項）。只有無界 cache 才需要新的 `Kind`（例如 `ATTN`）。
 
   帶狀 mask 的融合 op 會在分析之前改寫成這個視窗（`streamization/sdpa_rewrite.py`，由 `streamize()` 在 `normalize_exported` 之後執行）。手刻的滑動視窗（`arange`、比較運算）、最大長度 buffer 的切片（`self.band[:T, :T]`，經 `torch.export`）、或 ALiBi 這類相對位置 bias（float mask，每個 head 不同），都只是長度的函數。若 mask 的子圖從不讀取輸入的*值*，就單獨在幾個長度下求值，它必須是同一條 Toeplitz 帶 `bias[j − i]`：每個長度都一樣，而且 offset 0 沒有被遮掉。這樣它就精確等於 `window_attention(q, k, v, past, future, bias=..., scale=...)`。帶的位置是在至少四倍於其範圍的長度下找出來的，所以純因果（`tril`）會被認出是無界的，而不是一個很寬的視窗。是 `(T, T)` 但不是這種帶的 mask，會在 SDPA node 上連同原因一起被拒絕（「not a band」、「not a bounded band」、「does not let a frame attend to itself」）；被自身計算以外的 op 原地寫入的 mask 也一樣，因為單獨求值看不到那次寫入。帶狀 mask 的 `nn.MultiheadAttention` 經 `torch.export` 可以串流（fx 會把這個 module 當成 leaf，因而拒絕）：改寫之後，它的 out-projection 仍以 *time-major* 把時間摺進 batch，`(T, B, E) -> (T·B, E)`，再用 `view` 摺回來。第 `t·B + b` 個 row 是第 `b` 筆的第 `t` 幀，所以摺疊與反摺疊之間的 row 就跟 dual-path RNN 的 batch-major 摺疊一樣是逐幀的，而 `c` 幀的 chunk 就是 `c·B` 個 row。`_fold_spec`（`registry/handlers/shape.py`）接受 batch 維在時間的任一側，並把順序記在 `extra["fold_major"]`；`_propagate_fold`（`axis.py`）把它沿著整個區域傳下去、拒絕混用兩種順序的 op，而反摺疊必須還原摺疊時的順序（zoo 條目 `mha_time_major_banded`、`bad_fold_order_swapped`、`bad_mixed_fold_orders`）。
@@ -82,8 +84,8 @@
 | 禁止表 | `registry/handlers/names.py:61-73` `_FORBIDDEN_FNS`、`registry/handlers/names.py:74-79` `_FORBIDDEN_METHODS`、`registry/handlers/names.py:80-94` `_FORBIDDEN_MODULES` | attention、adaptive pool、fft/stft、sort/topk、split/chunk、`*Cell`、reflect/replicate/circular pad … |
 | 帶 `dim` 的 op | `registry/handlers/names.py:48-59` 表 → `_dim_op` `registry/handlers/pointwise.py:26-50` | 沿時間的 reduction / softmax / flip / roll / cumprod / cat / stack；`dim=None` 的 reduction |
 | conv | `registry/handlers/window.py:31-32`、`:239-240`、`:260`、`:265`、`:274-275` | `padding_mode != 'zeros'`、帶 stride 的 `'same'`、時間軸在 weight 上 |
-| pooling | `registry/handlers/window.py:86-95` `_pool_params`、`:307-308`、`:329-330` | `ceil_mode`、`count_include_pad=False` + padding、`return_indices` |
-| pad | `registry/handlers/window.py:164-169` `_pad_spec` | 動態數量、沿時間的非 constant mode、負 pad |
+| pooling | `registry/handlers/window.py:100-111` `_pool_params`、`:124-125`、`:146-147` | `ceil_mode`、`count_include_pad=False` + padding、`return_indices` |
+| pad | `registry/handlers/window.py:164-172` `_pad_spec` | 動態數量、沿時間的非 constant mode、負 pad |
 | convT / upsample | `registry/handlers/resample.py:27-28`、`registry/handlers/resample.py:55-65` `upsample_spec` | 明確 `output_size`、明確 `size`、非 nearest mode、非整數倍率 |
 | RNN | `registry/handlers/recurrent.py:19-31` `_rnn_module` | bidirectional、時間軸不在 module 預期的位置、非常數 `h0` |
 | getitem | `registry/handlers/shape.py:27-28`、`:531-534`、`:558-580` | tensor/bool 索引、整數索引、動態邊界、stride、`[..., -c:]`、`[..., :c]`、start+stop |
@@ -139,16 +141,18 @@ def forbidden(reason: str) -> Callable:
 Pooling 的兩個 (c) 拒絕放在 module 與 functional 形式共用的 helper 裡：
 
 ```python
-# streamization/registry/handlers/window.py:86-95
+# streamization/registry/handlers/window.py:100-111
 def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    if isinstance(stride, (tuple, list)) and len(stride) == 0:
+        stride = None                   # ATen's "same as kernel_size"
     k = ntuple(kernel, nd)[ki]
     s = ntuple(kernel if stride is None else stride, nd)[ki]
     p = ntuple(padding, nd)[ki]
     d = ntuple(dilation, nd)[ki]
     if ceil_mode:
-        raise ctx.err("ceil_mode=True pooling is not streamable")
+        raise ctx.err("ceil_mode=True pooling is not supported in v1")
     if kind == "avg" and not count_include_pad and p > 0:
-        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not supported in v1")
     return k, s, p, d
 ```
 
@@ -480,7 +484,7 @@ print("stream max abs err (hops 1, 4, 7) =", verify_equivalence(m, r, x, hops=(1
 ```
 
 ```
-original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not streamable
+original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not supported in v1
 offline equal   : True
 min_hop = 1  rf = 3.0  lookahead = 1.0
 kinds  : [('mul', 'pointwise'), ('add', 'pointwise'), ('pad', 'window'), ('avg_pool1d', 'window'), ('mul_1', 'pointwise'), ('pad_1', 'window'), ('avg_pool1d_1', 'window'), ('mul_2', 'pointwise'), ('truediv', 'sync')]
