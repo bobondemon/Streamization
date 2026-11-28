@@ -25,7 +25,7 @@
   "torch._ops.aten.aten::_local_scalar_dense": "forbidden(reason='item() is not supported')",
   "torch._ops.aten.aten::_log_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::_native_multi_head_attention": "forbidden(reason='attention over the time axis is not streamable')",
-  "torch._ops.aten.aten::_pad_circular": "forbidden(reason='circular pad')",
+  "torch._ops.aten.aten::_pad_circular": "forbidden(reason='circular pad is not supported in v1')",
   "torch._ops.aten.aten::_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::_to_copy": "elementwisespec",
   "torch._ops.aten.aten::_unsafe_view": "view",
@@ -266,7 +266,7 @@
   "torch._ops.aten.aten::isnan": "elementwisespec",
   "torch._ops.aten.aten::isnan.complex": "elementwisespec",
   "torch._ops.aten.aten::isnan.float": "elementwisespec",
-  "torch._ops.aten.aten::istft": "forbidden(reason='istft is not streamable')",
+  "torch._ops.aten.aten::istft": "forbidden(reason='istft is not supported in v1')",
   "torch._ops.aten.aten::layer_norm": "layernormfn",
   "torch._ops.aten.aten::le": "elementwisespec",
   "torch._ops.aten.aten::le.Scalar": "elementwisespec",
@@ -428,8 +428,8 @@
   "torch._ops.aten.aten::prod.dim_int": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::real": "layoutspec",
   "torch._ops.aten.aten::reciprocal": "elementwisespec",
-  "torch._ops.aten.aten::reflection_pad1d": "forbidden(reason='reflection pad')",
-  "torch._ops.aten.aten::reflection_pad2d": "forbidden(reason='reflection pad')",
+  "torch._ops.aten.aten::reflection_pad1d": "forbidden(reason='reflection pad is not supported in v1')",
+  "torch._ops.aten.aten::reflection_pad2d": "forbidden(reason='reflection pad is not supported in v1')",
   "torch._ops.aten.aten::relu": "elementwisespec",
   "torch._ops.aten.aten::relu6": "elementwisespec",
   "torch._ops.aten.aten::relu_": "inplace",
@@ -445,8 +445,8 @@
   "torch._ops.aten.aten::repeat_interleave.Tensor": "forbidden(reason='repeat_interleave is not supported')",
   "torch._ops.aten.aten::repeat_interleave.self_Tensor": "forbidden(reason='repeat_interleave is not supported')",
   "torch._ops.aten.aten::repeat_interleave.self_int": "forbidden(reason='repeat_interleave is not supported')",
-  "torch._ops.aten.aten::replication_pad1d": "forbidden(reason='replication pad')",
-  "torch._ops.aten.aten::replication_pad2d": "forbidden(reason='replication pad')",
+  "torch._ops.aten.aten::replication_pad1d": "forbidden(reason='replication pad is not supported in v1')",
+  "torch._ops.aten.aten::replication_pad2d": "forbidden(reason='replication pad is not supported in v1')",
   "torch._ops.aten.aten::reshape": "view",
   "torch._ops.aten.aten::reshape_as": "layoutspec",
   "torch._ops.aten.aten::rnn_relu.input": "rnnfn(lstm=False)",
@@ -516,8 +516,8 @@
   "torch._ops.aten.aten::std_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::std_mean.correction": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::std_mean.dim": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.aten::stft": "forbidden(reason='stft over time is not streamable')",
-  "torch._ops.aten.aten::stft.center": "forbidden(reason='stft over time is not streamable')",
+  "torch._ops.aten.aten::stft": "forbidden(reason='stft over time is not supported in v1')",
+  "torch._ops.aten.aten::stft.center": "forbidden(reason='stft over time is not supported in v1')",
   "torch._ops.aten.aten::sub": "elementwisespec",
   "torch._ops.aten.aten::sub.Scalar": "elementwisespec",
   "torch._ops.aten.aten::sub.Tensor": "elementwisespec",
@@ -600,7 +600,7 @@
   "torch._ops.aten.packet.aten::_local_scalar_dense": "forbidden(reason='item() is not supported')",
   "torch._ops.aten.packet.aten::_log_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::_native_multi_head_attention": "forbidden(reason='attention over the time axis is not streamable')",
-  "torch._ops.aten.packet.aten::_pad_circular": "forbidden(reason='circular pad')",
+  "torch._ops.aten.packet.aten::_pad_circular": "forbidden(reason='circular pad is not supported in v1')",
   "torch._ops.aten.packet.aten::_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::_to_copy": "elementwisespec",
   "torch._ops.aten.packet.aten::_unsafe_view": "view",
@@ -706,7 +706,7 @@
   "torch._ops.aten.packet.aten::index_select": "indexselect",
   "torch._ops.aten.packet.aten::instance_norm": "persamplenorm(minrank=3, what='InstanceNorm')",
   "torch._ops.aten.packet.aten::isnan": "elementwisespec",
-  "torch._ops.aten.packet.aten::istft": "forbidden(reason='istft is not streamable')",
+  "torch._ops.aten.packet.aten::istft": "forbidden(reason='istft is not supported in v1')",
   "torch._ops.aten.packet.aten::layer_norm": "layernormfn",
   "torch._ops.aten.packet.aten::le": "elementwisespec",
   "torch._ops.aten.packet.aten::leaky_relu": "elementwisespec",
@@ -763,16 +763,16 @@
   "torch._ops.aten.packet.aten::prod": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::real": "layoutspec",
   "torch._ops.aten.packet.aten::reciprocal": "elementwisespec",
-  "torch._ops.aten.packet.aten::reflection_pad1d": "forbidden(reason='reflection pad')",
-  "torch._ops.aten.packet.aten::reflection_pad2d": "forbidden(reason='reflection pad')",
+  "torch._ops.aten.packet.aten::reflection_pad1d": "forbidden(reason='reflection pad is not supported in v1')",
+  "torch._ops.aten.packet.aten::reflection_pad2d": "forbidden(reason='reflection pad is not supported in v1')",
   "torch._ops.aten.packet.aten::relu": "elementwisespec",
   "torch._ops.aten.packet.aten::relu6": "elementwisespec",
   "torch._ops.aten.packet.aten::relu_": "inplace",
   "torch._ops.aten.packet.aten::remainder": "elementwisespec",
   "torch._ops.aten.packet.aten::repeat": "forbidden(reason='repeat is not supported')",
   "torch._ops.aten.packet.aten::repeat_interleave": "forbidden(reason='repeat_interleave is not supported')",
-  "torch._ops.aten.packet.aten::replication_pad1d": "forbidden(reason='replication pad')",
-  "torch._ops.aten.packet.aten::replication_pad2d": "forbidden(reason='replication pad')",
+  "torch._ops.aten.packet.aten::replication_pad1d": "forbidden(reason='replication pad is not supported in v1')",
+  "torch._ops.aten.packet.aten::replication_pad2d": "forbidden(reason='replication pad is not supported in v1')",
   "torch._ops.aten.packet.aten::reshape": "view",
   "torch._ops.aten.packet.aten::reshape_as": "layoutspec",
   "torch._ops.aten.packet.aten::rnn_relu_cell": "forbidden(reason='*Cell modules: use nn.LSTM/GRU/RNN')",
@@ -803,7 +803,7 @@
   "torch._ops.aten.packet.aten::stack": "stack",
   "torch._ops.aten.packet.aten::std": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::std_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch._ops.aten.packet.aten::stft": "forbidden(reason='stft over time is not streamable')",
+  "torch._ops.aten.packet.aten::stft": "forbidden(reason='stft over time is not supported in v1')",
   "torch._ops.aten.packet.aten::sub": "elementwisespec",
   "torch._ops.aten.packet.aten::sub_": "inplace",
   "torch._ops.aten.packet.aten::sum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
@@ -915,7 +915,7 @@
   "torch.imag": "layoutspec",
   "torch.index_select": "indexselect",
   "torch.isnan": "elementwisespec",
-  "torch.istft": "forbidden(reason='istft is not streamable')",
+  "torch.istft": "forbidden(reason='istft is not supported in v1')",
   "torch.le": "elementwisespec",
   "torch.lerp": "elementwisespec",
   "torch.log": "elementwisespec",
@@ -1012,7 +1012,7 @@
   "torch.stack": "stack",
   "torch.std": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.std_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
-  "torch.stft": "forbidden(reason='stft over time is not streamable')",
+  "torch.stft": "forbidden(reason='stft over time is not supported in v1')",
   "torch.sub": "elementwisespec",
   "torch.sum": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.swapaxes": "layoutspec",
@@ -1673,12 +1673,12 @@
    ],
    []
   ],
-  "forbidden(reason='circular pad')": [
+  "forbidden(reason='circular pad is not supported in v1')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "circular pad"
+     "circular pad is not supported in v1"
     ]
    ],
    []
@@ -1743,12 +1743,12 @@
    ],
    []
   ],
-  "forbidden(reason='istft is not streamable')": [
+  "forbidden(reason='istft is not supported in v1')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "istft is not streamable"
+     "istft is not supported in v1"
     ]
    ],
    []
@@ -1773,12 +1773,12 @@
    ],
    []
   ],
-  "forbidden(reason='reflection pad')": [
+  "forbidden(reason='reflection pad is not supported in v1')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "reflection pad"
+     "reflection pad is not supported in v1"
     ]
    ],
    []
@@ -1803,12 +1803,12 @@
    ],
    []
   ],
-  "forbidden(reason='replication pad')": [
+  "forbidden(reason='replication pad is not supported in v1')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "replication pad"
+     "replication pad is not supported in v1"
     ]
    ],
    []
@@ -1843,12 +1843,12 @@
    ],
    []
   ],
-  "forbidden(reason='stft over time is not streamable')": [
+  "forbidden(reason='stft over time is not supported in v1')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "stft over time is not streamable"
+     "stft over time is not supported in v1"
     ]
    ],
    []
@@ -2893,13 +2893,13 @@
    [
     "torch.nn.modules.padding.CircularPad1d"
    ],
-   "forbidden(reason='circular pad')"
+   "forbidden(reason='circular pad is not supported in v1')"
   ],
   [
    [
     "torch.nn.modules.padding.CircularPad2d"
    ],
-   "forbidden(reason='circular pad')"
+   "forbidden(reason='circular pad is not supported in v1')"
   ],
   [
    [
@@ -2917,25 +2917,25 @@
    [
     "torch.nn.modules.padding.ReflectionPad1d"
    ],
-   "forbidden(reason='reflection pad')"
+   "forbidden(reason='reflection pad is not supported in v1')"
   ],
   [
    [
     "torch.nn.modules.padding.ReflectionPad2d"
    ],
-   "forbidden(reason='reflection pad')"
+   "forbidden(reason='reflection pad is not supported in v1')"
   ],
   [
    [
     "torch.nn.modules.padding.ReplicationPad1d"
    ],
-   "forbidden(reason='replication pad')"
+   "forbidden(reason='replication pad is not supported in v1')"
   ],
   [
    [
     "torch.nn.modules.padding.ReplicationPad2d"
    ],
-   "forbidden(reason='replication pad')"
+   "forbidden(reason='replication pad is not supported in v1')"
   ],
   [
    [
