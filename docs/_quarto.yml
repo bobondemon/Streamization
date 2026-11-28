@@ -75,6 +75,8 @@ website:
             text: "4-4 用什麼描述一個 op"
           - href: 04_automation/05_handler.qmd
             text: "4-5 規則寫在哪, 誰說了算"
+          - href: 04_automation/06_refuse.qmd
+            text: "4-6 為什麼寧可拒絕"
 
 format:
   html:

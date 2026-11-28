@@ -121,7 +121,7 @@ flowchart TD
 |---|---|---|---|---|---|---|
 | `04_spec` | 用什麼描述一個 op | 上千種寫法為什麼只需要 11 種 Kind (四件事: 座標、計數、state、怎麼接; 為何不多分、不少分); spec 記什麼、刻意不記什麼 (算什麼交給原本的 op, 例外是補的值); 兩個 conv 同一份 spec; 常見誤解: Kind 跟著 node 走, 不跟著 op 名字 | Kind、TemporalSpec | dot: 多對少; 11 種 Kind 對照表 | `Kind`、`TemporalSpec`、`_pass_rf` 的 WINDOW 分支 | ✅ |
 | `05_handler` | 規則寫在哪, 誰說了算 | 「對時間做什麼」為什麼和 pipeline 分開 (加 op 不改 pipeline、使用者能加、查不到就報錯); 多條規則時誰贏 (四級 10/20/30/40, 同級後登記的贏, 和登記順序無關); 查 conv、relu、reshape (大名單 vs 內建 `_view`)、logit 查不到; 使用者那一級蓋得過拒絕, flip 登記成 pointwise 會串錯, 要用 `verify_equivalence`; 常見誤解: 自訂 module 沒變成 leaf, 登記的 handler 用不到 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ✅ |
-| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
+| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜 (猜錯默默算錯, flip 的例子; 不做近似); 要等到最後、state 無界、還沒做三類, 加上不認識與時間軸追丟; 支援範圍分類表 (同是左邊 padding, reflect 屬還沒做、circular 要等到最後); 拒絕看時間軸不看名字 (einsum 只用在權重是 CONST); 長度檢查抓到誤登記的 conv; 常見誤解: 通過長度檢查 spec 就對 (flip、pl/pr 寫反) | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | dot: 一個 node 經過的關卡 | `forbidden`、`_check` | ✅ |
 
 **C 算出計畫**
 
