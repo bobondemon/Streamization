@@ -75,7 +75,7 @@ registry/
 | 輔助函式 | `registry/handlers/helpers.py:17-114` `ntuple`、`norm_dim`、`tensor_rank`、`single_time_input`、`const_spec`、`forbidden`、`spatial_index`、`bind_args` | |
 | elementwise | `registry/handlers/helpers.py:50-78` `elementwise_spec` | `POINTWISE` 或 `SYNC`；對齊檢查 |
 | layout / view | `registry/handlers/helpers.py:81-88` `layout_spec`、`registry/handlers/shape.py:144-146` `_view` | `rewrite_time_size` |
-| window op | `registry/handlers/window.py:15-20` `window_spec`、`registry/handlers/window.py:23-48` `_conv_module`、`registry/handlers/window.py:54-83` `_conv_fn`、`registry/handlers/window.py:86-139` pool、`registry/handlers/window.py:158-190` pad | |
+| window op | `registry/handlers/window.py:15-20` `window_spec`、`registry/handlers/window.py:23-48` `_conv_module`、`registry/handlers/window.py:54-97` `_conv_fn`、`registry/handlers/window.py:100-155` pool、`registry/handlers/window.py:158-193` pad | |
 | transposed conv | `registry/handlers/resample.py:13-52` `convt_spec`、`_convt_module`、`_convt_fn` | 拒絕 `output_size` |
 | upsample | `registry/handlers/resample.py:55-87` `upsample_spec`、`_upsample_module`、`_interpolate_fn` | 只有 nearest、整數倍 |
 | RNN | `registry/handlers/recurrent.py:14-39` `_rnn_module` | `extra["outputs"]`、`h0` |
@@ -247,7 +247,7 @@ def _conv_module(nd: int):
     return h
 ```
 
-* `_conv_module(nd)` 是一個工廠，`nd = 1` 或 `2` 各產生一個 handler（`registry/handlers/window.py:176-177`）。
+* `_conv_module(nd)` 是一個工廠，`nd = 1` 或 `2` 各產生一個 handler（`registry/handlers/window.py:227-228`）。
 * 第 25-27 行：骨架的第 1、2 步。
 * 第 29-30 行：`ki` 是時間在 `kernel_size`、`stride` 等 tuple 裡的位置（§2.2 `spatial_index`）。`Conv1d` 永遠是 0；`Conv2d` 時間在 `H` 是 0、在 `W` 是 1。
 * 第 31-32 行：`padding_mode` 為 `reflect`、`replicate`、`circular` 時，pad 的內容取自序列裡的其他幀，而不是固定的常數；第 6 章的 FIFO 只能用常數 `pad_value` 當初始內容，所以拒絕。
@@ -258,9 +258,9 @@ def _conv_module(nd: int):
 其他 window handler 只差在數字從哪裡來：
 
 * `_conv_fn(nd)`（`registry/handlers/window.py:54-83`）：`F.conv1d` / `F.conv2d`。用 `bind_args` 讀引數；kernel 大小要從權重的 shape 讀（`wshape[2 + ki]`，權重 shape 是 `(C_out, C_in, kH, kW)`），所以權重必須是 graph 裡的 node（`get_attr`），否則讀不到 shape。
-* `_pool_params`（`registry/handlers/window.py:86-95`）：pool 的 `stride=None` 表示等於 kernel。`ceil_mode=True` 被拒絕：最後一個不完整的視窗要不要輸出取決於總長度，串流時還不知道。`AvgPool(count_include_pad=False)` 且時間方向有 padding 也被拒絕：邊緣視窗的除數會隨位置不同。
+* `_pool_params`（`registry/handlers/window.py:100-111`）：pool 的 `stride=None` 表示等於 kernel。`ceil_mode=True` 在 v1 尚未支援：最後一個不完整的視窗要不要輸出取決於總長度，只有 flush 知道，目前還沒有 recipe 實作這條規則。`AvgPool(count_include_pad=False)` 且時間方向有 padding 也尚未支援：邊緣視窗的除數和中間不同（第 18 章 E2 用支援的 op 改寫它）。
 * `_pool_module` / `_pool_fn`（`registry/handlers/window.py:114-155`）：max pooling 的 `pad_value` 是 `-inf`（`registry/handlers/window.py:111`、`registry/handlers/window.py:111`）。第 6 章的 FIFO 用 `pad_value` 填開頭的 `pl` 幀；max 要忽略這些幀，所以要填 max 的單位元素 `-inf`，不能填 0。
-* `_pad_spec`（`registry/handlers/window.py:158-172`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（`registry/handlers/window.py:160-163`；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
+* `_pad_spec`（`registry/handlers/window.py:158-175`）：`F.pad` 的 pad tuple 從「最後一維」往前列：`(最後一維的左, 最後一維的右, 倒數第二維的左, 倒數第二維的右, …)`。時間軸離最後一維 `e = rank − 1 − t`，所以時間的那一對是 `pad[2e], pad[2e+1]`（`registry/handlers/window.py:160-163`；tuple 不夠長代表時間方向沒有 pad）。pad 量是 node（動態）、時間方向的 mode 不是 `constant`、或 pad 為負（其實是裁切），都被拒絕。mode 之中，circular 的左 pad 回報為不可串流（它複製序列最後幾幀），其他 mode 回報為 v1 尚未支援。結果是 `k = s = 1` 的 `WINDOW`，`pad_value` 就是 pad 值。
 
 ### 2.6 Transposed conv 與 upsample
 
@@ -809,7 +809,7 @@ torch.softmax(x, -1)         -> UnsupportedOpError: node 'softmax': operates alo
 x.mean()                     -> UnsupportedOpError: node 'mean': reduction over all dims (including time) is not streamable
 x @ x.transpose(1, 2)        -> UnsupportedOpError: node 'matmul': matmul mixes the time axis of both operands
 torch.cummax(x, 1)[0]        -> UnsupportedOpError: node 'cummax': unknown function cummax; use register_pointwise() if it is pointwise along time
-F.pad(x, (1, 1), 'reflect')  -> UnsupportedOpError: node 'pad': pad mode 'reflect' along the time axis is not streamable
+F.pad(x, (1, 1), 'reflect')  -> UnsupportedOpError: node 'pad': pad mode 'reflect' along the time axis is not supported in v1 (only constant)
 ```
 
 `torch.cummax` 不在任何表裡，所以即使 `dim=1` 不是時間軸也被拒絕 — 這就是「預設拒絕」。`x @ x.transpose(1, 2)` 把時間軸加總掉了，輸出 `(1, 2, 2)` 沒有時間軸；handler 在第 8 章的 `_check` 之前執行，所以錯誤訊息直接說出原因，而不是籠統的「time axis lost」。
