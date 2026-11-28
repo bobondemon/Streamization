@@ -71,6 +71,8 @@ website:
             text: "4-2 先把圖整理好"
           - href: 04_automation/03_probe.qmd
             text: "4-3 時間軸在哪一維"
+          - href: 04_automation/04_spec.qmd
+            text: "4-4 用什麼描述一個 op"
 
 format:
   html:

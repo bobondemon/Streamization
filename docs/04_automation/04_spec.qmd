@@ -1,0 +1,157 @@
+---
+title: "4-4 | 用什麼描述一個 op"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ② 看懂每個 op.** 這一頁講每個 node 的描述長什麼樣子; 描述由誰、怎麼填, 是 4-5 的事.
+:::
+
+[4-3](03_probe.qmd) 找出了每個 node 的時間在哪一維. 接下來要知道每個 node 對時間做了什麼, [第 3 章](../03_network/index.qmd)的座標與計數, 都是「每種 op 套一條規則」算出來的.
+
+可是 op 有多少種? 光是 ReLU 就有 `torch.relu`、`F.relu`、`nn.ReLU`、`h.relu()`, 還有 export 之後的 `aten.relu`. streamization 內建登記的寫法有上千個. 如果每一種都配一套座標規則、計數規則、state 規則, 規則就有上千套, 寫錯一套也很難發現.
+
+## 直覺: 只記和時間有關的事
+
+[2-1](../02_one_op/01_window.qmd) 已經看過, 名字不同的 op 對時間軸做的事可以一模一樣, 串流時要記的東西也就一樣. 所以描述一個 op, 不必說它**算什麼**, 只要回答四件和時間有關的事:
+
+1. 第 $j$ frame 輸出讀哪幾個 frame 輸入? ([3-1](../03_network/01_coordinates.qmd) 的座標規則)
+2. 收到 $T$ 個 frame 時能吐幾個 frame? ([3-2](../03_network/02_counts.qmd) 的計數規則)
+3. 串流時要記什麼 state?
+4. 每次呼叫時怎麼把 state 和新的 chunk 接起來算? (4-9)
+
+四件事答案相同的 op 歸成同一類, 答案裡會變的數字 (視窗寬度、stride、padding ...) 當成欄位. 這樣只需要 11 類, 每一類寫一次規則.
+
+**為什麼不多分幾類?** 每多一類, 上面四件事都要多寫一條規則, 後面每一步都要多一個分支. 反過來, 一個新 op 若能歸進現有的類, 一條規則都不用加. 所以 `F.pad` 是 $w = 1$ 的視窗, 只有 $p_l$、$p_r$ 不是 0; [2-5](../02_one_op/05_history.qmd) 的視窗 attention 也拆成 pad、unfold、softmax, 沒有專屬的一類.
+
+**為什麼不少分幾類?** 每一類至少有一件事和其他類不同. 例如 upsample 和 transposed conv 都讓 frame 變多, 但 transposed conv 會重疊相加, 要記[尾巴](../02_one_op/04_output.qmd#def-tail), upsample 不用; 從頭 crop 和從尾 crop 都丟 frame, 一個要記還要丟幾個 frame, 一個要[暫扣](../02_one_op/04_output.qmd#def-hold).
+
+**刻意不記什麼?** 權重、channel 數、做 max 還是做平均、用哪個 activation, 這些都是「算什麼」. 串流時, 工具把 FIFO 和新的 chunk 接好, 再交給原本的 op 去算 (4-10), 所以不需要知道. 唯一的例外是會影響 state 內容的東西, 例如 max pool 補的是 $-\infty$, 這要記, 因為 FIFO 的[初始內容](../02_one_op/02_fifo.qmd#def-initial-content)就是它.
+
+## 定義
+
+[Kind]{.term #def-kind}
+: 上面說的「類」. 一個 node 對時間做的事屬於哪一類, 共 11 種, 例如 `POINTWISE`、`WINDOW`、`RNN`.
+
+[`TemporalSpec`]{.term #def-temporal-spec}
+: 一個 node 對時間做了什麼的完整描述, 以下簡稱 spec. 包括它的 Kind、輸入與輸出的時間軸在哪一維, 以及這個 Kind 需要的數字. 每個 node 一份.
+
+## 圖: 很多寫法, 少數幾類
+
+```{dot}
+//| label: fig-kinds
+//| fig-cap: "左邊是寫法, 右邊是 Kind. 很多寫法落在同一類; 橘色的寫法都是 `+` 或 `[]`, 卻落在不同的類, 見最後的常見誤解."
+//| fig-width: 6
+//| fig-height: 8
+digraph {
+  bgcolor=transparent; rankdir=LR; nodesep=0.12; ranksep=0.9;
+  node [shape=plaintext, fontname="Courier", fontsize=15];
+  edge [color="#8c959f", arrowsize=0.6];
+  pw [label="torch.relu\lF.relu\lnn.ReLU\laten.relu\lnn.Linear (channel)\l"];
+  pw2 [label="x + 1\l", fontcolor="#bc4c00"];
+  ly [label="transpose\lview\l"];
+  ly2 [label="x[:, :2]\l", fontcolor="#bc4c00"];
+  wd [label="nn.Conv1d\lnn.MaxPool1d\lF.pad\l"];
+  sy [label="torch.cat\l"];
+  sy2 [label="x + conv(x)\l", fontcolor="#bc4c00"];
+  rn [label="nn.GRU\lnn.LSTM\l"];
+  sc [label="cumsum\l"];
+  ct [label="nn.ConvTranspose1d\l"];
+  up [label="nn.Upsample\l"];
+  ch [label="x[..., 3:]\l", fontcolor="#bc4c00"];
+  cl [label="x[..., :-2]\l", fontcolor="#bc4c00"];
+  cs [label="self.weight\ltorch.ones(4)\l"];
+  node [shape=box, style="rounded,filled", fillcolor="#ddf4ff", color="#0969da", fontname="Helvetica", fontsize=15, width=1.6];
+  POINTWISE; LAYOUT; WINDOW; SYNC; RNN; SCAN; CONVT; UPSAMPLE; CROP_HEAD; CROP_TAIL; CONST;
+  {rank=same; edge [style=invis]; POINTWISE -> LAYOUT -> WINDOW -> SYNC -> RNN -> SCAN -> CONVT -> UPSAMPLE -> CROP_HEAD -> CROP_TAIL -> CONST;}
+  pw -> POINTWISE; pw2 -> POINTWISE; ly -> LAYOUT; ly2 -> LAYOUT; wd -> WINDOW; sy -> SYNC; sy2 -> SYNC;
+  rn -> RNN; sc -> SCAN; ct -> CONVT; up -> UPSAMPLE; ch -> CROP_HEAD; cl -> CROP_TAIL; cs -> CONST;
+}
+```
+
+11 種 Kind 其實前面都見過了. 下表列出每一種記哪些數字、串流時要記什麼 state:
+
+| Kind | 例子 | spec 裡的數字 | 要記的 state | 學過的地方 |
+|---|---|---|---|---|
+| `POINTWISE` | ReLU、`x + 1`、channel 上的 Linear | 無 | 無 | [2-1](../02_one_op/01_window.qmd) |
+| `LAYOUT` | transpose、view | 輸出的時間軸換到哪一維 | 無 | [4-3](03_probe.qmd) |
+| `WINDOW` | conv、pool、`F.pad` | $w$、$s$、$p_l$、$p_r$、補的值 | FIFO | [2-1](../02_one_op/01_window.qmd)、[2-2](../02_one_op/02_fifo.qmd) |
+| `SYNC` | `x + conv(x)`、`cat` | 無 | delay line | [3-3](../03_network/03_branches.qmd) |
+| `RNN` | GRU、LSTM | batch 在不在第 0 維 | hidden state | [2-3](../02_one_op/03_recurrence.qmd) |
+| `SCAN` | cumsum、frame counter | 無 | 上一個 frame 的累積值 | [2-3](../02_one_op/03_recurrence.qmd)、[2-5](../02_one_op/05_history.qmd) |
+| `CONVT` | transposed conv | $w$、$s$、padding、output padding | 尾巴、待丟、暫扣 | [2-4](../02_one_op/04_output.qmd) |
+| `UPSAMPLE` | nearest upsample | 倍數 | 無 | [2-4](../02_one_op/04_output.qmd) |
+| `CROP_HEAD` | `x[..., 3:]` | 丟幾個 frame | 待丟 | [2-4](../02_one_op/04_output.qmd) |
+| `CROP_TAIL` | `x[..., :-2]` | 丟幾個 frame | 暫扣 | [2-4](../02_one_op/04_output.qmd) |
+| `CONST` | 權重、`torch.ones(4)` | 無 | 無 | 沒有時間軸, 這一頁才出現 |
+
+`SYNC` 只在兩條分支真的到得不一樣快時才需要 delay line; 到得一樣快, 就和 `POINTWISE` 一樣直接算.
+
+## 手算: 兩個 conv, 同一份 spec
+
+取兩層 4 個 channel 的 conv. 一層 $k=3$、dilation $d=2$, 另一層 $k=5$、$d=1$, 都是 $s=1$、$p_l = p_r = 2$.
+視窗寬度 $w = d(k-1)+1$, 兩層都是 5. 所以兩份 spec 一模一樣, 都是 `WINDOW`, $w=5, s=1, p_l=p_r=2$, 補 0.
+
+既然 spec 一樣, 後面算出的東西也一樣. 從輸入的 $[1, 0, 0]$ 開始, 套 3-1 的視窗規則, 得到 $S = 1$, $a = 0 - 2 = -2$, $b = 0 + (5 - 1 - 2) = 2$. FIFO 開始時放 $p_l = 2$ 個 frame 的 0, 之後固定留 $w - s = 4$ 個 frame. 兩層實際轉換印出的也相同:
+
+```text
+k=3, d=2:  S=1 a=-2 b=2  fifo init=2 steady=4 max=4
+k=5, d=1:  S=1 a=-2 b=2  fifo init=2 steady=4 max=4
+```
+
+兩層真正不同的, 是視窗裡哪幾個 frame 被讀到、乘上什麼權重. 這些 spec 不記, 串流時仍由原本的 conv 自己算.
+
+pool 也一樣. `MaxPool1d(3, 1, 1)` 和 `AvgPool1d(3, 1, 1)` 的 spec 只差在補的值, 一個 $-\infty$, 一個 0. 做 max 還是做平均不記, 但它造成的差別記下來了, 兩者的 FIFO 都從 1 個 frame 開始, 內容分別是 $-\infty$ 和 0.
+
+## 常見誤解: Kind 就是 op 的種類
+
+Kind 跟著 node 走, 不跟著 op 名字走. 同一個 `+`:
+
+- `x + 1` 只有一邊有時間軸, 是 `POINTWISE`.
+- `x + conv(x)` 兩邊都有時間軸, 而且來自不同的分支, 是 `SYNC`.
+- `x * x` 兩邊都是同一個 node, 一定同時到, 還是 `POINTWISE`.
+
+同一個 `[]` 也一樣. `x[:, :2]` 切的是 channel, 是 `LAYOUT`; `x[..., 3:]` 和 `x[..., :-2]` 切的是時間, 分別是 `CROP_HEAD` 和 `CROP_TAIL`; `x[..., 0]` 把時間軸整個拿掉, 直接拒絕.
+所以光看 op 名字填不出 spec, 還要看它的參數, 以及 4-3 找出的時間軸. 怎麼看, 是 4-5 的事.
+
+## 在 streamization 裡長這樣
+
+Kind 和 spec 都在 `streamization/temporal.py`:
+
+```python
+class Kind(Enum):
+    POINTWISE = "pointwise"   # 第 j frame 只看第 j frame
+    LAYOUT = "layout"         # 同上, 但時間軸換了一維
+    WINDOW = "window"         # conv、pool、pad
+    ...
+    CONST = "const"           # 沒有時間軸
+
+@dataclass
+class TemporalSpec:
+    kind: Kind
+    time_dim: Optional[int] = None       # 輸入的時間軸
+    k_eff: int = 1                       # 視窗寬度 w
+    s: int = 1
+    pl: int = 0
+    pr: int = 0
+    pad_value: float = 0.0               # max pool 是 -inf
+    ...                                  # 其他 Kind 的數字, 例如 upsample 的倍數、crop 的個數
+    out_time_dim: Optional[int] = None   # 輸出的時間軸
+    recipe_args: Optional[dict] = None   # 怎麼算, 留給 4-10
+```
+
+欄位的預設值都是「什麼都不做」, 所以 `POINTWISE` 的 spec 只要填 Kind 和時間軸.
+
+後面的步驟只讀 spec. 例如 `streamization/analysis.py` 的 `_pass_rf` 依 Kind 分支, `WINDOW` 那一支就是 3-1 的視窗規則, 用到的只有 $s$、$p_l$、$w$, 沒有一處問 op 叫什麼:
+
+```python
+elif k is Kind.WINDOW:
+    info.S = S * spec.s
+    info.a = a - spec.pl * S            # a 是 -inf 時維持 -inf, 這裡略過
+    info.b = b + (spec.k_eff - 1 - spec.pl) * S
+```
+
+## 一句話帶走
+
+> spec 只記一個 node 對時間做了什麼, 不記它算什麼; 上千種寫法歸成 11 種 Kind, 每種 Kind 的規則只寫一次.
+
+spec 長這樣, 那是誰看著一個 node 把它填出來? 兩條規則都說得通時又聽誰的? 那是 4-5 的事.

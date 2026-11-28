@@ -119,7 +119,7 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `04_spec` | 用什麼描述一個 op | 幾百種 op 為什麼只需要 11 種 Kind; spec 記什麼、刻意不記什麼 | Kind、TemporalSpec | dot: 多對少 | `Kind`、`TemporalSpec` | ⬜ |
+| `04_spec` | 用什麼描述一個 op | 上千種寫法為什麼只需要 11 種 Kind (四件事: 座標、計數、state、怎麼接; 為何不多分、不少分); spec 記什麼、刻意不記什麼 (算什麼交給原本的 op, 例外是補的值); 兩個 conv 同一份 spec; 常見誤解: Kind 跟著 node 走, 不跟著 op 名字 | Kind、TemporalSpec | dot: 多對少; 11 種 Kind 對照表 | `Kind`、`TemporalSpec`、`_pass_rf` 的 WINDOW 分支 | ✅ |
 | `05_handler` | 規則寫在哪, 誰說了算 | 「對時間做什麼」為什麼和 pipeline 分開; 多條規則時誰贏 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ⬜ |
 | `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
 
