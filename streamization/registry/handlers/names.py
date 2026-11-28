@@ -87,7 +87,7 @@ _FORBIDDEN_MODULES = {
     nn.Unfold: "unfold is not supported", nn.Fold: "fold is not supported",
     nn.ReflectionPad1d: "reflection pad is not supported in v1", nn.ReflectionPad2d: "reflection pad is not supported in v1",
     nn.ReplicationPad1d: "replication pad is not supported in v1", nn.ReplicationPad2d: "replication pad is not supported in v1",
-    nn.CircularPad1d: "circular pad is not supported in v1", nn.CircularPad2d: "circular pad is not supported in v1",
+    nn.CircularPad1d: "circular pad is not streamable", nn.CircularPad2d: "circular pad is not streamable",
     nn.PixelShuffle: "PixelShuffle not supported", nn.ChannelShuffle: "ChannelShuffle not supported",
     nn.LSTMCell: "*Cell modules: use nn.LSTM/GRU/RNN",
     nn.GRUCell: "*Cell modules: use nn.LSTM/GRU/RNN", nn.RNNCell: "*Cell modules: use nn.LSTM/GRU/RNN",

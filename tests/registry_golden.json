@@ -25,7 +25,7 @@
   "torch._ops.aten.aten::_local_scalar_dense": "forbidden(reason='item() is not supported')",
   "torch._ops.aten.aten::_log_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::_native_multi_head_attention": "forbidden(reason='attention over the time axis is not streamable')",
-  "torch._ops.aten.aten::_pad_circular": "forbidden(reason='circular pad is not supported in v1')",
+  "torch._ops.aten.aten::_pad_circular": "forbidden(reason='circular pad is not streamable')",
   "torch._ops.aten.aten::_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::_to_copy": "elementwisespec",
   "torch._ops.aten.aten::_unsafe_view": "view",
@@ -600,7 +600,7 @@
   "torch._ops.aten.packet.aten::_local_scalar_dense": "forbidden(reason='item() is not supported')",
   "torch._ops.aten.packet.aten::_log_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::_native_multi_head_attention": "forbidden(reason='attention over the time axis is not streamable')",
-  "torch._ops.aten.packet.aten::_pad_circular": "forbidden(reason='circular pad is not supported in v1')",
+  "torch._ops.aten.packet.aten::_pad_circular": "forbidden(reason='circular pad is not streamable')",
   "torch._ops.aten.packet.aten::_softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::_to_copy": "elementwisespec",
   "torch._ops.aten.packet.aten::_unsafe_view": "view",
@@ -1673,12 +1673,12 @@
    ],
    []
   ],
-  "forbidden(reason='circular pad is not supported in v1')": [
+  "forbidden(reason='circular pad is not streamable')": [
    "forbidden.<locals>.h",
    [
     [
      "reason",
-     "circular pad is not supported in v1"
+     "circular pad is not streamable"
     ]
    ],
    []
@@ -2893,13 +2893,13 @@
    [
     "torch.nn.modules.padding.CircularPad1d"
    ],
-   "forbidden(reason='circular pad is not supported in v1')"
+   "forbidden(reason='circular pad is not streamable')"
   ],
   [
    [
     "torch.nn.modules.padding.CircularPad2d"
    ],
-   "forbidden(reason='circular pad is not supported in v1')"
+   "forbidden(reason='circular pad is not streamable')"
   ],
   [
    [

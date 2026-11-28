@@ -109,7 +109,7 @@ _FORBIDDEN = {
     "upsample_bicubic2d": "interpolate mode 'bicubic' is not supported in v1 (only nearest / nearest-exact)",
     "reflection_pad1d": "reflection pad is not supported in v1", "reflection_pad2d": "reflection pad is not supported in v1",
     "replication_pad1d": "replication pad is not supported in v1", "replication_pad2d": "replication pad is not supported in v1",
-    "_pad_circular": "circular pad is not supported in v1",
+    "_pad_circular": "circular pad is not streamable",
     "pixel_shuffle": "PixelShuffle not supported", "channel_shuffle": "ChannelShuffle not supported",
     "lstm_cell": "*Cell modules: use nn.LSTM/GRU/RNN", "gru_cell": "*Cell modules: use nn.LSTM/GRU/RNN",
     "rnn_tanh_cell": "*Cell modules: use nn.LSTM/GRU/RNN", "rnn_relu_cell": "*Cell modules: use nn.LSTM/GRU/RNN",

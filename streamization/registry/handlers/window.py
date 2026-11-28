@@ -164,7 +164,10 @@ def _pad_spec(ctx, a, t, pad: tuple, mode: str, value) -> TemporalSpec:
     if isinstance(pl, Node) or isinstance(pr, Node):
         raise ctx.err("dynamic padding amounts are not supported")
     if (pl or pr) and mode != "constant":
-        raise ctx.err(f"pad mode '{mode}' along the time axis is not supported in v1 (only constant)")
+        # A circular left pad is the end of the sequence, so its first output waits for the whole
+        # stream; reflect / replicate (and a circular right pad) only need lookahead and a flush.
+        why = "is not streamable" if mode == "circular" and pl else "is not supported in v1 (only constant)"
+        raise ctx.err(f"pad mode '{mode}' along the time axis {why}")
     if pl < 0 or pr < 0:
         raise ctx.err("negative (cropping) pad along the time axis is not supported; slice instead")
     spec = window_spec(ctx, t, 1, 1, 1, pl, pr, 0.0 if value is None else float(value), None,
