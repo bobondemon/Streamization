@@ -67,6 +67,8 @@ website:
             text: "第 4 章概覽"
           - href: 04_automation/01_capture.qmd
             text: "4-1 把模型變成圖"
+          - href: 04_automation/02_normalize.qmd
+            text: "4-2 先把圖整理好"
 
 format:
   html:

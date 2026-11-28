@@ -1,0 +1,280 @@
+---
+title: "4-2 | 先把圖整理好"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ① 抓圖與整理.** 4-1 講抓圖, 這一頁講整理.
+:::
+
+[4-1](01_capture.qmd) 把模型變成了 graph. 後面的每個階段都只看這張圖, 而且把它當成資料流來讀, 也就是每個 node 的輸入, 就是它實際讀到的值.
+這個假設不一定成立. 看這個模型:
+
+```python
+def forward(self, x):
+    h = self.conv(x)
+    h.relu_()            # 直接把 h 裡的負值改成 0
+    return h
+```
+
+trace 出來的圖是這樣:
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%conv : [num_users=2] = call_module[target=conv](args = (%x,), kwargs = {})
+%relu_ : [num_users=0] = call_method[target=relu_](args = (%conv,), kwargs = {})
+return conv
+```
+
+照字面讀, 輸出是 conv, 而 `relu_` 沒有人用 (`num_users=0`). 但模型的輸出明明有經過 relu.\
+注意到這張圖拿去執行, 結果仍是對的, 因為 `relu_` 執行時真的改了 conv 的那塊記憶體. 錯的是「照字面讀」的人.\
+PyTorch 自己的刪除無用 node (dead code elimination) 就會把 `relu_` 刪掉, 刪完的圖和模型算出的值就不一樣了.\
+因此後面的分析和建圖若照字面讀, 也會做出一個沒有 relu 的串流模型. 這就是我們要先 "整理" 的理由.
+
+## 直覺: 讓圖可以照字面讀
+
+整理只有一個目標, 讓後面的階段可以照字面讀這張圖, 而且讀到的和模型算的一模一樣. 有兩種情況需要處理:
+
+- **圖說的和實際算的不同.** 上面的 `relu_` 就是. 這種要改寫成不靠「偷改記憶體」也能看出來的形式.
+  這一頁只處理原地寫入. 圖和模型不一樣還有別的成因, 例如 trace 當下被算掉的值、export 寫死的長度, [4-1](01_capture.qmd) 說過, 那些是偵測或拒絕, 不是改寫.
+- **圖說的沒錯, 但照字面串流做不到.** 例如 `x + torch.arange(x.size(-1))`, 給每個 frame 加上它的位置. 但串流時每個 chunk 自己的 `arange` 都從 0 數起, 因此會算錯.
+  這種要換成另一種算出相同數值、而且已經會串流的寫法.
+
+第二種情況, 為什麼不乾脆教工具多認一種 op? 因為每多一種, 就要多寫它的分析、建圖和測試.
+換成已經會的寫法, 下游的 op 都照舊處理, 而改寫前後算出的數值完全相同, 「和 offline 一樣」的保證也就不受影響.
+
+## 定義
+
+[原地寫入 (in-place)]{.term #def-inplace}
+: 直接改寫一個 tensor 的內容, 而不是產生一個新的 tensor. 例如 `h.relu_()`、`h += x`、`F.relu(h, inplace=True)`、`h[..., 0] = 0`.
+
+[alias]{.term #def-alias}
+: 兩個 tensor 共用同一塊記憶體. 例如 `v = h[:, :, 1:]` 只是 h 的一部分, 寫 v 的時候, h 也跟著變.
+
+[等價改寫]{.term #def-equivalent-rewrite}
+: 把圖上的一段換成另一段, 對任何輸入都算出完全相同的數值.
+
+[正規化]{.term #def-normalize}
+: 這一頁的所有整理的總稱. 做完之後, 每個 node 的輸入就是它實際讀到的值, 能串流的寫法都已換成工具認得的形式.
+
+## 原地寫入: 讓寫入出現在圖上
+
+先要知道誰寫了記憶體. 看名字靠不住, 結尾有底線的 `relu_` 會寫, 但這種 `F.relu(h, inplace=True)` 和 `nn.ReLU(inplace=True)` 名字裡沒有底線也會寫, 自訂的 op 更無從猜起. 那怎麼辦呢?\
+做法是 streamization 拿範例輸入把圖實際跑一次, 在旁邊看著. 因為 PyTorch 的每個 tensor 都有一個版本號, 每被原地寫入一次就加 1. 版本號變了, 就是被寫了, 不管是哪個 op 寫的.\
+
+知道誰被寫之後, 改寫成不用偷改記憶體也看得出來的形式\
+**3 步驟**:
+
+1. **讀的人改指向寫入的結果.** 寫入之後才讀 h 的 node, 改成讀寫入那個 node 的輸出.
+2. **有完全相同的非原地版本, 就換過去.** `relu_` 換成 `relu`.
+3. **沒有的話, 先複製一份再寫.** `add_` 前面插一個 `clone`, 讓它寫在自己的副本上.
+   不直接把 `add_` 換成 `add`, 因為兩者的 dtype 規則不同. float16 的 h 做 `h.add_(x)` (x 是 float32) 結果仍是 float16, `h + x` 卻變成 float32.
+
+為什麼一定要寫在副本上? 因為被寫的那塊記憶體可能不是它的. 串流時, 它可能是 FIFO 裡留給下一次的 frame, 或是使用者傳進來的 chunk. 寫在副本上, 這些都不會被動到.
+
+```{dot}
+//| label: fig-inplace
+//| fig-cap: "寫入前後. 左邊是 trace 出來的圖, relu_ 沒有人用, 輸出直接接 conv; 右邊整理之後, relu 接在 conv 和輸出之間, 照字面讀就對了."
+//| fig-width: 4.5
+//| fig-height: 3.2
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.35; ranksep=0.3;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=14, fillcolor="#f6f8fa", color="#8c959f"];
+  edge [color="#57606a", arrowsize=0.8];
+
+  subgraph cluster_before {
+    label="整理前"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    x1 [label="x"]; c1 [label="conv"]; r1 [label="relu_", fillcolor="#ffebe9", color="#cf222e", fontcolor="#cf222e"]; o1 [label="output"];
+    x1 -> c1 -> o1;
+    c1 -> r1 [style=dashed, color="#cf222e"];
+  }
+  subgraph cluster_after {
+    label="整理後"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    x2 [label="x"]; c2 [label="conv"]; r2 [label="relu", fillcolor="#dafbe1", color="#1a7f37"]; o2 [label="output"];
+    x2 -> c2 -> r2 -> o2;
+  }
+}
+```
+
+實際整理出來的圖. `relu_` 換成了 `relu`, 輸出改接它:
+
+```text
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%relu_ : [num_users=1] = call_method[target=relu](args = (%conv,), kwargs = {})
+return relu_
+```
+
+把 `h.relu_()` 換成 `h.add_(x)`, 沒有完全相同的非原地版本, 就是先複製再寫:
+
+```text
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%add__operand : [num_users=1] = call_method[target=clone](args = (%conv,), kwargs = {})
+%add_ : [num_users=1] = call_method[target=add_](args = (%add__operand, %x), kwargs = {})
+return add_
+```
+
+### 第 1 步改接的是哪些邊
+
+在 graph 裡, 變數 h 就是建立它的那個 node, 所以每個讀 h 的地方, 都是一條從 conv 出發的邊. 看一個寫入前後都讀 h 的例子:
+
+```python
+h = self.conv(x)
+a = h * 2        # 寫入之前讀 h
+h.relu_()        # 寫入
+b = h + 1        # 寫入之後讀 h
+return a + b
+```
+
+```{dot}
+//| label: fig-repoint
+//| fig-cap: "第 1 步只改一條邊. 整理前, a 和 b 的邊都連在 conv 上, 其中 b 那條 (紅色) 讀到的是寫入前的 h; b 在寫入之後才讀, 要的是 relu 過的 h, 所以它的邊改接到 relu_ (綠色). a 在寫入之前讀, 讀到的本來就是 conv 的原值, 不動."
+//| fig-width: 5
+//| fig-height: 3.8
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.3; ranksep=0.32;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, fillcolor="#f6f8fa", color="#8c959f"];
+  edge [color="#57606a", arrowsize=0.8];
+
+  subgraph cluster_before {
+    label="整理前"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    c1 [label="conv  (h)"];
+    a1 [label="a = h * 2\n寫入之前讀"];
+    w1 [label="h.relu_()\n寫入", fillcolor="#fff8c5", color="#bf8700"];
+    b1 [label="b = h + 1\n寫入之後讀"];
+    o1 [label="a + b"];
+    a1 -> w1 -> b1 [style=invis];
+    c1 -> a1;
+    c1 -> w1;
+    c1 -> b1 [color="#cf222e", penwidth=1.8];
+    a1 -> o1; b1 -> o1;
+  }
+  subgraph cluster_after {
+    label="整理後"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    c2 [label="conv  (h)"];
+    a2 [label="a = h * 2\n寫入之前讀"];
+    w2 [label="h.relu_()\n寫入", fillcolor="#fff8c5", color="#bf8700"];
+    b2 [label="b = h + 1\n寫入之後讀"];
+    o2 [label="a + b"];
+    a2 -> w2 [style=invis];
+    c2 -> a2;
+    c2 -> w2;
+    w2 -> b2 [color="#1a7f37", penwidth=1.8];
+    a2 -> o2; b2 -> o2;
+  }
+}
+```
+
+實際整理出來的圖, `mul` (a) 仍讀 `conv`, `add` (b) 改讀 `relu_`; `relu_` 同時也做了第 2 步, 換成不寫記憶體的 `relu`, 所以 a 讀到的 conv 不會再被改:
+
+```text
+%conv : [num_users=2] = call_module[target=conv](args = (%x,), kwargs = {})
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%conv, 2), kwargs = {})
+%relu_ : [num_users=1] = call_method[target=relu](args = (%conv,), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%relu_, 1), kwargs = {})
+```
+
+### 改不了的: 透過 alias 讀到的寫入
+
+```python
+def forward(self, x):
+    h = self.conv(x)
+    v = h[:, :, 1:]      # v 是 h 的一部分
+    v.mul_(2)
+    return h
+```
+
+這次寫的是 v, 讀的是 h. 寫入之後的 h 是「第 1 frame 不變、其餘 frame 乘 2」, 圖上沒有任何一個 node 的輸出長這樣, 讀的人無從改指. streamization 只能拒絕, 並指出是哪個寫入:
+
+```text
+UnsupportedOpError: node 'mul_': writes in place into memory that 'output' reads afterwards through
+another tensor (a view, an alias or the base of a view), which cannot be streamed; write it out of place
+(`y = y + 1` rather than `y.add_(1)` / `y += 1`)
+```
+
+`h[..., 0] = 0` 也屬於這一類. export 把它拆成先取出 h 的一個 view (`select`), 再寫進這個 view (`fill_`), 一樣被拒絕.
+symbolic trace 則連 trace 都過不了, 直接報 `TypeError: '_Proxy' object does not support item assignment`.
+
+4-1 說的 `+=` 也是在這裡處理. tracing 把它記成 `add` 並做了記號, 這一步再依同樣的規則判斷, 沒有人透過別的名字讀到被寫的記憶體, 就當成普通的 `add`; 有的話就拒絕.
+
+## 等價改寫: 換成已經會串流的寫法
+
+回到 `x + torch.arange(x.size(-1))`. 輸入 6 個 frame 的 0, offline 的輸出是 `0 1 2 3 4 5`. 每次餵 3 個 frame, 把每個 chunk 直接丟進原本的模型:
+
+| | 第一個 chunk | 第二個 chunk |
+|---|---|---|
+| offline 的對應段 | `0 1 2` | `3 4 5` |
+| 每個 chunk 各自 `arange` | `0 1 2` | `0 1 2` |
+
+問題在 `arange(T)` 讀的是「從序列開頭算起的位置」, 而一個 chunk 只知道自己的長度. 但位置其實就是「到目前為止收過幾個 frame, 減 1」, 也就是全 1 序列的累加和減 1:
+
+$$
+\texttt{arange}(T) = \texttt{cumsum}(\underbrace{1, 1, \dots, 1}_{T}) - 1
+$$
+
+累加和是 [2-3](../02_one_op/03_recurrence.qmd) 的 scan, 只要記一個數. 換過去之後, 每次呼叫都從上次的累加值接著數 ([2-5](../02_one_op/05_history.qmd) 的 frame counter). 整理後的圖 (省略了從 x 取出一個 channel 的兩個 `select`):
+
+```text
+...
+%ones_like_default : [num_users=1] = call_function[target=torch.ops.aten.ones_like.default](args = (%select_int_1,), kwargs = {dtype: torch.int64})
+%cumsum_default : [num_users=1] = call_function[target=torch.ops.aten.cumsum.default](args = (%ones_like_default, 0), kwargs = {})
+%sub_tensor : [num_users=1] = call_function[target=torch.ops.aten.sub.Tensor](args = (%cumsum_default, 1), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%x, %sub_tensor), kwargs = {})
+```
+
+串流時每次餵 3 個 frame, 吐出 `0 1 2` 與 `3 4 5`, 和 offline 一樣. 它的 state 只有 1 個 int64 的累加值, 用整數是因為 float 數到 $2^{24}$ 個 frame 之後就不準了.
+
+只有完全對得上的寫法才會被換, 也就是從 0 開始、間隔 1、數到時間軸長度的 `arange`. `arange(T + 1)`、倒著數的 `arange` 都不換, 照樣被拒絕. 換錯比不換糟, 不換只是報錯, 換錯會默默算錯.
+
+目前做的等價改寫有這幾種:
+
+| 原本的寫法 | 換成 | 程式 |
+|---|---|---|
+| `arange(T)` 或位置表 `table[:T]`, 讀絕對位置 | frame counter (2-5) | `positions.py` |
+| fused attention (`F.scaled_dot_product_attention`) 加上帶狀的 mask | 視窗 attention (2-5) | `sdpa_rewrite.py` |
+| 量化過的 transposed conv | 一般的 conv 再交錯排列 (第 5 章) | `rewrite.py` |
+| export 自己加的檢查 node | 刪掉 (4-1) | `export.py` 的 `normalize_exported` |
+
+## 常見誤解: 整理會讓模型變一點點
+
+不會. 每一步要嘛算出完全相同的數值, 要嘛拒絕. 改寫原地寫入時寧可多一個 `clone`, 也不把 `add_` 換成 dtype 規則不同的 `add`;
+帶狀 mask 要在好幾種長度下都確認是同一條帶子才換. 整理只改寫法, 不改模型算的東西.
+
+## 在 streamization 裡長這樣
+
+`streamization/__init__.py` 的 `streamize` 依序呼叫這些整理:
+
+```python
+stripped = normalize_exported(given, prune=False)       # 刪掉 export 的檢查 node
+...
+gm = out_of_place(stripped, example_input, time_dim, batch_dim, length_step)
+...
+    gm = banded_sdpa_as_window(gm, example_input, time_dim, baked)
+    gm = positions_as_frame_index(gm, example_input, time_dim, batch_dim, length_step)
+if subpixel_convtranspose is not False:
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None, baked=baked)
+```
+
+`out_of_place` (在 `streamization/inplace.py`) 就是「原地寫入」那一節的實作, 先拿範例輸入, 一個 node 一個 node 執行 graph 並記下結果找出所有寫入, 再照三步改寫, 改不了就拒絕. 名字是 in-place 的反義.
+
+`out_of_place` 排在其他改寫前面, 因為它們都照字面讀圖. `normalize_exported` 的 `prune=False` 則是叫它先別刪無用的 node, 因為在 `out_of_place` 之前, 沒人用的 `relu_` 看起來就是無用的.
+
+`streamization/inplace.py` 的 `out_of_place` 最後的改寫, 就是上面那三步:
+
+```python
+for reader, stale, new in watch.repoint:          # 1. 讀的人改指向寫入的結果
+    node[reader].replace_input_with(node[stale], node[new])
+for writer, target, kwargs in watch.twin:         # 2. 換成非原地版本, 例如 relu_ -> relu
+    w = node[writer]
+    w.target = target
+    ...
+for writer, operand in watch.clone:               # 3. 先複製一份再寫
+    ...
+        private = out.graph.create_node("call_method", "clone", (node[operand[0]],), {}, f"{writer.name}_operand")
+```
+
+`watch` 就是 `_Watch` 拿範例輸入, 一個 node 一個 node 執行 graph 時記下的結果.
+
+## 一句話帶走
+
+> 整理讓圖可以照字面讀, 原地寫入改成看得見的資料流, 讀絕對位置這類寫法換成已經會串流的等價形式; 做不到完全相同, 就拒絕.
+
+圖整理好了, 下一步是一個一個 node 問它對時間做了什麼. 第一個問題是, 哪一維是時間? 那是 4-3 的事.
