@@ -381,7 +381,7 @@ ported yet.
 
 ## Roadmap / TODO
 
-* Linear / bilinear interpolation, `ceil_mode` pooling, `count_include_pad=False` with time padding, reflect / replicate / circular padding, STFT / iSTFT over time.
+* Linear / bilinear interpolation, `ceil_mode` pooling, `count_include_pad=False` with time padding, reflect / replicate padding, STFT / iSTFT over time.
 * Plain causal attention (an unbounded KV cache) and block-wise attention (currently rejected; bounded-window attention
   is supported through `WindowAttention` and a fused SDPA with a banded mask).
 * ~~`nn.MultiheadAttention` with a banded mask through `torch.export`~~ (done: its out-projection's time-major fold
