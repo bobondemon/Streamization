@@ -25,7 +25,8 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 * *whole-signal statistics* in adapters (`x / x.std()`) and *BatchNorm in training mode*: statistics over the whole time axis — README "Streamizing your own backbone" says to move them outside the module / call `.eval()`.
 * *bidirectional RNN* over time: the backward direction starts at the last frame. (Over another axis it is fine: the intra-frame RNN of a dual-path model runs over frequency with time folded into its batch dim, and streams frame-wise.)
 * *positions that are not the frame index*: `arange(L)` itself is the absolute position `j` of frame `j`, which a chunk does not know, but it is causal — the running count of the frames — and `streamization/positions.py` streams it (§1.3). Other functions of the length are not rewritten and are caught early (the dynamic length may only feed `view/reshape/expand`): `arange(1, L + 1)`, `arange(L - 1, -L, -1)`, and all pairwise offsets `j − i`, a `(L, L)` matrix with time on two dims unless it is an attention mask that is a band.
-* *flip / roll / sort / topk / diff over time, `fft` / `stft` / `istft`*: all reorder or transform the entire time axis at once.
+* *flip / roll / sort / topk / diff over time, `fft` over time*: all reorder or transform the entire time axis at once.
+* *a circular left pad over time*: it copies the last frames of the sequence, so the first output waits for the end.
 
 **(b) The op breaks the tracked time axis.** The library needs one dimension that "is time" in every tensor (ch08). These ops destroy that invariant, so `S / a / b` cannot even be defined:
 
@@ -41,7 +42,8 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 **(c) Not implemented in v1.** Streamable, but the handler / builder recipe is missing:
 
 * `ceil_mode=True` pooling — the output count is `ceil` instead of `floor`, so the last window may be partial and needs a special flush rule. `AvgPool` with `count_include_pad=False` *and* time padding — the divisor of the first / last window differs from the interior (an exact-rewrite exercise, E2).
-* `linear` / `bilinear` interpolation — a window op with a fractional rate (roadmap). `reflect` / `replicate` / `circular` padding and `padding_mode != 'zeros'` — the pad values are *copies of frames*, so they are a window op with lookahead (roadmap).
+* `linear` / `bilinear` interpolation — a window op with a fractional rate (roadmap). `reflect` / `replicate` padding (`F.pad`, the pad modules, a conv's `padding_mode`) — the pad values are *copies of frames*, so they are a window op with lookahead (roadmap); a circular left pad belongs to (a).
+* `stft` / `istft` over time — framing plus a per-frame FFT, and overlap-add back: window ops with bounded state (`center=True` adds a reflect pad).
 * `ConvTranspose` with explicit `output_size`, `*Cell` modules (use `nn.LSTM/GRU/RNN`), `split/chunk/unbind`, `einsum`, `bmm`, `gather/scatter`, `repeat/tile`, `PixelShuffle`, and any *unknown* op: unknown leaf modules are **not** assumed pointwise even when the shapes match (`registry/core.py:146-147`), and the error message tells you to call `register_pointwise` if they are.
 
 *In-place writes* are handled before any of this (`streamization/inplace.py`, chapter 7) and refused only where the write cannot be expressed as data flow: it is read through another tensor (a view, a detach, the base of the written view), it lands in module state that the model reads, which every chunk would write again (also an idempotent one such as `x * self.p.clamp_(0)`: write `self.p.clamp(0)`), or it is a `+=` whose out-of-place trace would change the dtype. Two blind spots remain, both outside what a graph can show: a `+=` in a graph the caller traced with `fx.symbolic_trace` (the trace holds a plain `add`; pass the `nn.Module`), and a write inside a leaf module that bypasses the version counter (`x.data`, numpy).
@@ -59,7 +61,7 @@ Every rejection in `registry.py` / `axis.py` is one of three statements. The fir
 
 * **Static-shape steady-state graph** — implemented. `specialize` (`steady.py:166-254`) runs the forward graph once in steady state with an `fx.Interpreter`, replaces every python-int node by its value, drops the `narrow` / `pad` / `cat` members that became no-ops and the states that are empty, and `warm_up` (`steady.py:107-135`) finds the number of calls before that state is reached. `SteadyRunner` (`runner.py:64`) runs the warm-up on the dynamic graph and then switches. The warm-up itself is implemented too (`static_warmup=True`): `specialize` freezes each warm-up call at the states before it (`WarmupGraph`, `steady.py:38`), keeping every state among the outputs because a warm-up call fills the ones that start empty, so a lowered deployment needs no eager graph except the flush. What is still open is a static flush graph.
 * **Linear / bilinear interpolation.** Nearest upsample is `Kind.UPSAMPLE` (`S/f`, `a −= (f−1)/f·S`, `b` unchanged). Linear interpolation additionally reads the *next* input frame for every output phase, so it is a window op with a fractional rate: `S' = S/f`, `b' = b + S` (one frame of lookahead), and the builder needs a CONVT-like rule (a fixed tail of one input frame kept across calls, a flush that replicates the last frame). `upsample_spec` (`registry/handlers/resample.py:58-59`) is where the mode check would be relaxed.
-* **Reflect / replicate / circular padding.** The left pad of `reflect` copies frames `1..pl` — so the first outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec` (`registry/handlers/window.py:166-167`) rejects it today. `circular` needs the *whole* sequence and stays in group (a).
+* **Reflect / replicate padding.** The left pad of `reflect` copies frames `1..pl` — so the first outputs depend on frames *after* the anchor (a lookahead `pl`), and the right pad copies the last frames, which only the flush knows. It is therefore a WINDOW with `pl` lookahead and a special flush; `_pad_spec` (`registry/handlers/window.py:166-170`) rejects it today. `circular` needs the *whole* sequence (its left pad is the last frames) and stays in group (a); its error says "not streamable".
 * **Plain causal / block-wise attention with a KV cache.** *Bounded-window* attention is done, and needed no new `Kind`: `WindowAttention` (`ops/attention.py`) is `F.pad` + `Tensor.unfold` (a WINDOW of `past + future + 1` frames) with the softmax over the window dim, so frame `i` sees frames `i − past .. i + future`, the state is the last `past + future` keys / values and the lookahead is `future`. The padded slots are masked through a `valid` channel windowed like the keys, since a zero key would take softmax weight. What stays rejected: `past = None` (plain causal: exact, but the cache grows with the sequence, so there is no bounded state to give), a fused `scaled_dot_product_attention` over time without a mask, or with one that is not a bounded band (see below), and block-wise masks (not shift-invariant: only valid when the chunk is a multiple of the block, i.e. `length_step`). Absolute and rotary positions, which need a frame counter as state, are done (next item). A new `Kind` (say `ATTN`) would only be needed for the unbounded cache.
 
   The fused op with a banded mask is rewritten into this window before the analysis (`streamization/sdpa_rewrite.py`, run by `streamize()` after `normalize_exported`). A hand-built sliding window (`arange`, comparisons), a slice of a max-length buffer (`self.band[:T, :T]`, through `torch.export`) or a relative-position bias such as ALiBi (a float mask, per head) are functions of the length alone. If the mask's sub-graph never reads an input's *values*, it is evaluated by itself at several lengths, and it must be one Toeplitz band `bias[j − i]`, the same at every length and attending offset 0. It then becomes `window_attention(q, k, v, past, future, bias=..., scale=...)` exactly. The band is located at a length at least four times its reach, so plain causal (`tril`) shows up as unbounded rather than as a wide window. A mask that is `(T, T)` but no such band is refused at the SDPA node with the reason ("not a band", "not a bounded band", "does not let a frame attend to itself"), and so is one written in place by an op outside its own computation, which evaluating it alone would not see. `nn.MultiheadAttention` with a banded mask streams through `torch.export` (fx keeps the module a leaf, which is refused): after the rewrite its out-projection still folds time into the batch *time-major*, `(T, B, E) -> (T·B, E)` and back with a `view`. Row `t·B + b` holds frame `t` of item `b`, so the rows between the fold and the unfold are frame-wise exactly as in the batch-major fold of the dual-path RNN, and a chunk of `c` frames is `c·B` rows. `_fold_spec` (`registry/handlers/shape.py`) accepts the batch dim on either side of time and records the order in `extra["fold_major"]`; `_propagate_fold` (`axis.py`) carries it through the region, refuses an op that mixes the two orders, and the unfold must restore the order the fold used (the zoo entries `mha_time_major_banded`, `bad_fold_order_swapped`, `bad_mixed_fold_orders`).
@@ -82,8 +84,8 @@ Every rejection site, in pipeline order (all messages are `UnsupportedOpError` u
 | forbidden tables | `registry/handlers/names.py:61-73` `_FORBIDDEN_FNS`, `registry/handlers/names.py:74-79` `_FORBIDDEN_METHODS`, `registry/handlers/names.py:80-94` `_FORBIDDEN_MODULES` | attention, adaptive pool, fft/stft, sort/topk, split/chunk, `*Cell`, reflect/replicate/circular pad … |
 | ops with `dim` | `registry/handlers/names.py:48-59` tables → `_dim_op` `registry/handlers/pointwise.py:26-50` | reductions / softmax / flip / roll / cumprod / cat / stack along time; `dim=None` reductions |
 | conv | `registry/handlers/window.py:31-32`, `:40-41`, `:61`, `:66`, `:75-76` | `padding_mode != 'zeros'`, `'same'` with stride, weight on the time axis |
-| pooling | `registry/handlers/window.py:86-95` `_pool_params`, `:108-109`, `:130-131` | `ceil_mode`, `count_include_pad=False` + padding, `return_indices` |
-| pad | `registry/handlers/window.py:164-169` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
+| pooling | `registry/handlers/window.py:100-111` `_pool_params`, `:124-125`, `:146-147` | `ceil_mode`, `count_include_pad=False` + padding, `return_indices` |
+| pad | `registry/handlers/window.py:164-172` `_pad_spec` | dynamic amounts, non-constant mode along time, negative pad |
 | convT / upsample | `registry/handlers/resample.py:27-28`, `registry/handlers/resample.py:55-65` `upsample_spec` | explicit `output_size`, explicit `size`, non-nearest mode, non-integer factor |
 | RNN | `registry/handlers/recurrent.py:19-31` `_rnn_module` | bidirectional, time axis not where the module expects, non-constant `h0` |
 | getitem | `registry/handlers/shape.py:27-28`, `:52-55`, `:79-101` | tensor/bool index, integer index, dynamic bound, stride, `[..., -c:]`, `[..., :c]`, start+stop |
@@ -139,16 +141,18 @@ def forbidden(reason: str) -> Callable:
 The two (c) rejections of pooling live in one helper shared by module and functional forms:
 
 ```python
-# streamization/registry/handlers/window.py:86-95
+# streamization/registry/handlers/window.py:100-111
 def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode, count_include_pad):
+    if isinstance(stride, (tuple, list)) and len(stride) == 0:
+        stride = None                   # ATen's "same as kernel_size"
     k = ntuple(kernel, nd)[ki]
     s = ntuple(kernel if stride is None else stride, nd)[ki]
     p = ntuple(padding, nd)[ki]
     d = ntuple(dilation, nd)[ki]
     if ceil_mode:
-        raise ctx.err("ceil_mode=True pooling is not streamable")
+        raise ctx.err("ceil_mode=True pooling is not supported in v1")
     if kind == "avg" and not count_include_pad and p > 0:
-        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not supported in v1")
     return k, s, p, d
 ```
 
@@ -480,7 +484,7 @@ print("stream max abs err (hops 1, 4, 7) =", verify_equivalence(m, r, x, hops=(1
 ```
 
 ```
-original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not streamable
+original: node 'body_0': AvgPool with count_include_pad=False and time padding > 0 is not supported in v1
 offline equal   : True
 min_hop = 1  rf = 3.0  lookahead = 1.0
 kinds  : [('mul', 'pointwise'), ('add', 'pointwise'), ('pad', 'window'), ('avg_pool1d', 'window'), ('mul_1', 'pointwise'), ('pad_1', 'window'), ('avg_pool1d_1', 'window'), ('mul_2', 'pointwise'), ('truediv', 'sync')]
