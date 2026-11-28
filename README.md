@@ -173,7 +173,9 @@ whole sequence (attention over time: `nn.MultiheadAttention` / `F.scaled_dot_pro
 positions other than `arange(0, T)` / `table[:T]`, e.g. `arange(1, T + 1)` or pairwise offsets outside an attention mask), bidirectional RNNs over time, a window / RNN / crop along a folded time axis, `ceil_mode` pooling, `count_include_pad=False` with time padding,
 linear interpolation, strided / prefix time slices, `padding_mode != 'zeros'`, an in-place write that is read through
 another tensor (a view, a `detach`, the base of the written view) or that changes module state the model reads
-(`x * self.p.clamp_(0)`: use `clamp`), a `+=` that changes dtype out of place. Unknown ops are rejected too;
+(`x * self.p.clamp_(0)`: use `clamp`), a write into module state computed from module state alone (`self.n += 1`,
+which tracing would run once instead of recording; the error names the buffer and the model keeps its values),
+a `+=` that changes dtype out of place. Unknown ops are rejected too;
 `streamization.registry.register_pointwise(target)` declares an op pointwise along time.
 
 ## Teaching it an op of your own
