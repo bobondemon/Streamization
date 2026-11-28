@@ -34,14 +34,7 @@ class Block(nn.Module):
 - 知道誰的輸出接到誰, 分支在哪裡會合 ([3-3](../03_network/03_branches.qmd) 的合流).
 - 生出一個新的模型 (④), 也就是在原本的位置插入、換掉運算, 再變回能執行的程式.
 
-圖是資料, 這三件事都只是讀寫資料. 對著 Python 程式, 一件都不好做.
-
-## 不這樣設計會怎樣
-
-- **請使用者手改 `forward`.** 這正是[總覽](../index.qmd)說要自動化的那件手工工作. 每個模型都得改一次, 改錯了不會報錯, 而且改完之後, 訓練用的模型和上線的模型就是兩份程式.
-  在圖上轉換, 原本的 `forward` 一行都不用動.
-- **讀原始碼.** 看到 `self.conv(x)` 只知道一個名字. 它是哪一種 conv、迴圈跑幾次、helper 函式裡又做了什麼, 都得自己模擬一遍 Python 才知道. 替身讓 Python 自己跑, 拿到的是真的執行結果.
-- **真的跑一次, 在每個 module 上掛 hook.** 只看得到 module 的呼叫, 看不到 `x + y`、`F.pad`、`x[..., :-1]` 這些不是 module 的運算, 也不知道誰的輸出流到誰. 更重要的是, 跑完手上沒有東西可以改.
+圖是資料, 這三件事都只是讀寫資料.
 
 ## 定義
 
@@ -141,19 +134,20 @@ def forward(self, x):
 
 ## 替身看不到什麼
 
-替身只有 shape 沒有值, 所以有幾種寫法它處理不了, 或處理的方式要先知道:
+替身沒有值, 在 symbolic trace 裡連 shape 也是替身, 不是真的數字. 所以有幾種寫法它處理不了, 或處理的方式要先知道:
 
 - **看資料的值決定走哪條路.** `if x.sum() > 0:` 需要知道 x 的值, 替身沒有, symbolic trace 直接報 `TraceError: symbolically traced variables cannot be used as inputs to control flow`.
-- **迴圈.** 次數不看資料的迴圈 (例如 `for c in self.convs`) 照常跑完, 3 個 conv 就展開成 3 個 `call_module` node. 圖上沒有迴圈.
+- **迴圈.** 迴圈的次數或條件只要用到替身 (值或 shape), trace 就會失敗. 例如 `for i in range(x.shape[-1])` 報 `TypeError: '_Proxy' object cannot be interpreted as an integer`.
+  次數由模型自己決定的迴圈 (例如 `for c in self.convs`、`for _ in range(3)`) 才會照常跑完, 3 個 conv 就展開成 3 個 `call_module` node. 圖上沒有迴圈.
 - **長度.** `x[..., : x.shape[-1] - 1]` 在 symbolic trace 裡, `x.shape[-1]` 也是替身, 圖上記的是「長度 − 1」這個算式, 換一個長度照樣對.
-  export 預設卻把長度當成常數, 記成 `aten.slice(x, 2, 0, 7)`. 換一個長度去跑就報 `Guard failed: x.size()[2] == 8`, `streamize` 也會拒絕它, 說這是固定長度的前綴, 不能串流.
+  export 預設卻把長度當成常數,例如如果 `x` 長度是 `8` 則記成 `aten.slice(x, 2, 0, 7)`. 換一個長度去跑就報 `Guard failed: x.size()[2] == 8`, `streamize` 也會拒絕它, 說這是固定長度的前綴, 不能串流.
   串流一定會遇到各種長度的 chunk, 所以 export 時要讓時間軸可變, 做法在第 5 章.
 
 ## 常見誤解: 圖就是 forward 的原文
 
 不是. 圖記的是「這一次執行」裡碰到替身的運算. 沒碰到替身的計算, 在 trace 的當下就算完了, 圖上只剩結果.
 
-最容易踩到的是 buffer. 在 symbolic trace 裡, 讀 buffer 不會得到替身, 所以只用到 buffer 的計算會被當場算掉:
+最容易踩到的是 buffer. 同一個 buffer, 兩種寫法 trace 出來不一樣:
 
 ```python
 class Slope(nn.Module):
@@ -162,8 +156,20 @@ class Slope(nn.Module):
         self.register_buffer("slopes", torch.ones(1, 1, 1))
 
     def forward(self, x):
-        return x * (-self.slopes)
+        return x * self.slopes            # 寫法 A
+        # return x * (-self.slopes)       # 寫法 B
 ```
+
+寫法 A 把 `slopes` 直接和 x 一起算. 圖上是一個指向 buffer 本身的 `get_attr`:
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%slopes : [num_users=1] = get_attr[target=slopes]
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%x, %slopes), kwargs = {})
+return mul
+```
+
+寫法 B 只多了一個負號. 在 symbolic trace 裡, 讀 buffer 不會得到替身, 所以 `-self.slopes` 沒碰到替身, 在 trace 的當下就算完了, 圖上只剩一份算好的副本 `_tensor_constant0`:
 
 ```text
 %x : [num_users=1] = placeholder[target=x]
@@ -172,8 +178,10 @@ class Slope(nn.Module):
 return mul
 ```
 
-`-self.slopes` 變成一個叫 `_tensor_constant0` 的常數. 之後如果改了 `slopes`, 這個常數不會跟著變, 串流模型就默默和 offline 不同了.
-所以 streamization 在 trace 時會記下這種被算成常數的 buffer, 轉換之後它們的值若變了, 就拒絕繼續跑 (4-11).
+轉換之後把 `slopes` 改成 3 再串流, 寫法 A 的結果仍和 offline 一樣, 因為圖上讀的就是 buffer 本身.
+寫法 B 的 `_tensor_constant0` 和 buffer 已經沒有關係, 不會跟著變, 不管它的話, 串流就會默默用舊的值.
+所以 streamization 在 trace 時會記下這種由 buffer 算出來的副本, 轉換之後來源若變了, 就拋 `StaleResultError` 拒絕繼續跑, 請你重新 `streamize` (4-11).
+buffer 本身可以改, 被凍結的只有這種算好的副本.
 
 ## 在 streamization 裡長這樣
 
@@ -182,24 +190,24 @@ return mul
 ```python
 if isinstance(model, torch.export.ExportedProgram):
     model = exported_module(model)       # export 的結果, 取出它的 GraphModule
-baked: list = []                         # trace 時被算成常數的 buffer
+baked: list = []                         # 值被凍結成副本的那些 buffer
 given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, baked)
 ```
 
-已經是 GraphModule 的 (自己 trace 的, 或 export 的 `ep.module()`) 直接用, `nn.Module` 才自己 trace.
+看最後一行, 已經是 GraphModule 的 (自己 trace 的, 或 export 的 `ep.module()`) 直接用, 否則是 `nn.Module` 才要呼叫 `symbolic_trace`.
 `symbolic_trace` 在 `streamization/tracing.py`, 它就是 PyTorch 的 symbolic trace, 只多了兩件事:
 
 ```python
 def symbolic_trace(model, baked=None):
     tracer = _Tracer()                        # 只換了替身的類別
     ...
-        with _FrozenValues(model) as values:  # 記下被算成常數的 buffer
+        with _FrozenValues(model) as values:  # 記下值被凍結成副本的 buffer
             graph = tracer.trace(model)
         baked += values.frozen.values()
     return fx.GraphModule(tracer.root, graph, type(model).__name__)
 ```
 
-第一件是 `_FrozenValues`, 就是上一節的 buffer. 第二件藏在換掉的替身類別 `_Proxy` 裡, 它多認得 `+=` 這類寫法. PyTorch 原本的替身不認得, `a += b` 會悄悄變成 `a + b`, 寫入就從圖上消失了.
+第一件是 `_FrozenValues`, 記下哪些 buffer 像上一節的寫法 B 那樣被凍結成副本, 之後才能比對它們有沒有變. 第二件藏在換掉的替身類別 `_Proxy` 裡, 它多認得 `+=` 這類寫法. PyTorch 原本的替身不認得, `a += b` 會悄悄變成 `a + b`, 寫入就從圖上消失了.
 為什麼這很要緊, 是 4-2 的主題. 也因為這樣, 手上有 `nn.Module` 時, 直接交給 `streamize` 比自己先 trace 再交好.
 
 ## 一句話帶走
