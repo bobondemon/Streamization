@@ -154,4 +154,4 @@ verify_equivalence(gm, res, torch.randn(1, 1, 40))
 
 > 教工具一個新的 op 要補三樣東西: 讓 tracing **把它當成 leaf**、**handler** 說它對時間做什麼、**recipe** 說在接好的 buffer 上怎麼算; 時間的規則工具會自己推, 但它相信你說的, 所以最後一定要用 `verify_equivalence` 比一比.
 
-`verify_equivalence` 比的是串流和 offline. 可是兩邊如果錯在同一個地方, 它就看不出來. 工具自己的測試又是怎麼防這種錯的? 那是 4-13 的事.
+`verify_equivalence` 比的是串流和 offline. 可是兩邊如果錯在同一個地方, 它就看不出來. 工具自己的測試又是怎麼防這種錯的? 那是 [4-13](13_trust.qmd) 的事.

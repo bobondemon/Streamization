@@ -89,6 +89,8 @@ website:
             text: "4-11 轉好之後"
           - href: 04_automation/12_extend.qmd
             text: "4-12 教它一個新的 op"
+          - href: 04_automation/13_trust.qmd
+            text: "4-13 怎麼相信它是對的"
 
 format:
   html:

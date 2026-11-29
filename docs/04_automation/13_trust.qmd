@@ -1,0 +1,128 @@
+---
+title: "4-13 | 怎麼相信它是對的"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**驗證, 站在 pipeline 外面.** 這一頁講工具自己的測試怎麼寫. `verify_equivalence` 拿 offline 模型當答案, 這個答案在哪三種情況下看不出錯, 每種情況又要用什麼補.
+:::
+
+[4-12](12_extend.qmd) 教了工具一個新的 op 之後, 最後一步是用 `verify_equivalence` 換幾種切法, 和 offline 比一比. 工具自己的測試也是這樣. 大部分的測試, 最後都是拿串流的結果和 offline 比.
+
+可是比過了, 就代表對嗎? 拿 [4-6](06_refuse.qmd) 的錯來試. 有人把 `F.pad` 的 handler 寫成左右 padding 對調, 再拿兩個模型檢查:
+
+```text
+F.pad(x, (1, 1))                      verify_equivalence: 過, 誤差 0
+F.pad(x, (1, 1)) 接 Conv(k=3, p=1)    verify_equivalence: 過, 誤差 0
+```
+
+兩個都過了, handler 卻是錯的. 換成 `F.pad(x, (2, 0))` 才報 `mismatch at hop=1: max abs err 8.0`. 這一頁要問的是, 怎麼寫測試, 才不會只挑到剛好看不出錯的例子?
+
+## 直覺: offline 是答案, 但它只回答你問的
+
+[契約](../01_problem/02_contract.qmd)說「串流接起來等於 offline」, 所以 offline 模型本身就是正確答案. 這很方便. 不用替每個模型手算預期值, 任何模型、任何切法都能拿來測.
+但這個答案只回答你問的問題, 即「這個模型、這個輸入、這幾種切法, 輸出一不一樣」. 有三種錯, 這樣問是問不出來的:
+
+1. **例子剛好遮住錯.** 上面的對調在 $p_l = p_r$ 時根本不是錯, 對稱 padding 的模型再多也看不出來. 補法是讓電腦產生模型和切法, 不只用人寫的.
+2. **錯不在這次的輸出上.** 報表的數字、跑完一條序列之後留下的 state, 都不在一次 `verify_equivalence` 的輸出裡. 補法是從輸出以外的地方量.
+3. **兩邊一起錯.** 串流和 offline 用的是同一個模型. 轉換過程如果改到了模型本身, 兩邊會一起變, 比起來還是一樣. 補法是找一份沒經過工具的答案.
+
+第三種最不容易想到, 用一個工具真的要防的例子說明. 第 5 章的量化模型裡有 observer, 它在每次 forward 時記下看過的最大、最小值, 之後量化的刻度就照它定. `streamize` 為了看懂模型, 會用範例輸入試跑幾次 ([4-3](03_probe.qmd)). 試跑完不還原的話, observer 就記住了範例輸入的範圍.
+拿 `randn` 當範例輸入, 真正校正用的資料小十倍時, 最前面那個 observer 記到的最大值是 3.48, 而不是 0.39. 量化之後再轉換, 和同一個模型的 offline 比, 誤差是 0, 因為兩邊用的是同一個被改過的 observer. 要和一份沒經過 `streamize` 的複本比, 才看得出輸出差了 0.022 (輸出最大約 0.31).
+所以工具在試跑前後會把 buffer 還原, 測這件事的測試, 答案也是那份複本, 不是轉換過的模型自己.
+
+## 不這樣設計會怎樣
+
+**替每個模型手算預期值?** 模型很多, 每個還要換好幾種切法, 手算不完. 而且手算的人和寫 handler 的人想法常常一樣, 寫錯的地方也一樣. 手算只留給少數當作獨立參考的地方, 例如這本書裡的數字.
+
+**只用手寫的模型?** 人寫的模型有習慣. conv 的 padding 幾乎都是對稱的, dilation 幾乎都是 1, 長度常常剛好是 stride 的倍數. handler 在這些地方寫錯的話, 手寫的模型一個也抓不到.
+
+**用 float32 和寬鬆的容許誤差?** 串流只改了切法, 和 offline 差的只有加法的順序. 用 float64 算時, 這個差大約是 $10^{-15}$ 倍, 所以容許誤差可以設得很緊, 少一個 frame、漏一份 state 這種錯就躲不到誤差裡.
+輸出本身太小的話, 容許誤差也會失效. `allclose` 在輸出全都小於 `atol` 時, 拿一串 0 來比也會過. 所以 `verify_equivalence` 先看 offline 輸出夠不夠大, 不夠大就拒絕判斷.
+
+## 定義
+
+[oracle]{.term #def-oracle}
+: 決定「正確答案是什麼」的東西. 這裡是 offline 模型本身, 所以不必替每個例子另外準備答案.
+
+[differential test]{.term #def-differential-test}
+: 拿兩種應該算出一樣結果的做法互相比. 串流和 offline 是一組, eager 的串流和第 5 章固定 shape 的 steady graph 又是一組. 兩種做法共用的部分錯了的話, 比不出來.
+
+[property test]{.term #def-property-test}
+: 不寫固定的例子, 而是寫一條對所有例子都該成立的性質, 例如「任何切法都等於 offline」, 再讓工具 (這裡用 [Hypothesis](https://hypothesis.readthedocs.io/)) 產生大量的例子去試. 找到反例時, 它會把反例縮到最小再報出來.
+
+[metamorphic test]{.term #def-metamorphic-test}
+: 不知道正確答案時, 改檢查兩次執行之間該有的關係. 例如同一個 runner 先跑一條序列, 重設之後再跑同一條, 兩次的輸出該一樣.
+
+## 圖: 一層一層的防線
+
+```{mermaid}
+%%| label: fig-defense
+%%| fig-cap: "一個錯從上往下走, 每一層各抓一種錯, 箭頭上寫的是它溜到下一層的理由. 每一層都沒量到的錯, 記在專案的已知缺陷清單裡."
+flowchart TD
+  B["一個寫錯的地方"] --> L1["長度檢查 (4-6)<br/>每個 handler 之後"]
+  L1 -->|"長度剛好對"| L2["和 offline 比<br/>手寫的模型<br/>固定的幾種切法"]
+  L2 -->|"例子剛好遮住它"| L3["property test<br/>產生模型與切法, 縮到最小"]
+  L3 -->|"不在這次的輸出上"| L4["量輸出以外的東西<br/>梯度量 RF、數 bytes<br/>同一個 runner 跑兩次"]
+  L4 -->|"兩邊一起錯"| L5["獨立的參考<br/>沒轉換過的複本<br/>外部發表的表、手算"]
+  L5 -->|"都沒量到"| K["已知缺陷清單"]
+```
+
+## 手算: 只看一次輸出, 看不出 runner 沒清乾淨
+
+拿一層 $k=3, p=1$、權重全 1 的 conv, 輸入 `1 2 ... 8`, offline 是 `3 6 9 12 15 18 21 15`. 每次餵 4 個 frame.
+假設 runner 的 `reset` 寫錯了, 沒有換回開始時的 state. 同一個 runner 連跑兩條序列:
+
+| 序列 | 第一次 feed 時的 buffer | 第一次吐出 | 整條接起來 |
+|---|---|---|---|
+| 第 1 條 | `0 1 2 3 4` | `3 6 9` | `3 6 9 12 15 18 21 15`, 對 |
+| 第 2 條 | `7 8 1 2 3 4` | `16 11 6 9` | `16 11 6 9 12 15 18 21 15`, 多了 1 個 frame |
+
+第 2 條的 FIFO 裡還是上一條最後的 `7 8`, 所以第一個輸出是 $7 + 8 + 1 = 16$, 第二個是 $8 + 1 + 2 = 11$.
+`verify_equivalence` 量到的誤差卻是 0. 它每換一種切法就新建一個 runner, 每個 runner 都只跑一條序列, 永遠碰不到重設. 所以工具另外有一個 metamorphic test, 拿同一個 runner 跑完一條、再放棄一條跑到一半的、重設之後再跑一條, 要求兩次都等於 offline. 把這個錯放進去的話, 它馬上失敗, 而且縮到只剩一層殘差 conv、30 個 frame 的模型.
+不過這個測試在兩條序列之間自己呼叫了 `reset`, 所以 flush 忘了重設的話, 它看不出來. 這個漏洞是寫這一頁時才發現的, 現在多了一個 metamorphic test, 一條序列 flush 完, 不另外重設就直接跑下一條. 每一層防線都有它沒試過的地方, 找到一個就補一個.
+
+開頭的 padding 對調也一樣. 交給產生模型的 property test, 它很快就失敗, 縮到最後的反例是一層 $k=2$ 的 causal conv, 1 個 channel、30 個 frame, 也就是產生器能產生的最小模型. causal conv 在左邊補 $k-1$ 個 0, 正是對稱 padding 的模型裡沒有的情況.
+
+## 在 streamization 裡長這樣
+
+測試共用的檢查是 `tests/conftest.py` 的 `assert_streams_equal`. 它在 float64 的複本上轉換, 再拿一組固定的 hop 加上兩種隨機切法, 交給 `verify_equivalence`:
+
+```python
+gm = copy.deepcopy(gm).to(dtype)                     # 預設 float64
+res = streamize(gm, x, time_dim, ...)
+H = res.min_hop
+hops = sorted({1, H, 2 * H, H + 1, max(1, L // 3), L})
+worst = verify_equivalence(gm, res, x, hops=hops, rtol=rtol, atol=atol)
+for _ in range(n_random):
+    sizes = ...                                      # 每段 0 到 3H+2 個 frame
+    worst = max(worst, verify_equivalence(gm, res, x, chunk_sizes=sizes, ...))
+```
+
+`model_zoo/` 的每個模型都會經過它一次. property test 在 `tests/test_property_fuzz.py`, 模型和切法都由 Hypothesis 產生:
+
+```python
+@given(models(), st.data())
+def test_generated_model_streams_exactly(case, data):
+    model, x, time_dim, batch_dim, desc = case
+    ...
+    gm, res, xd = prepare_stream(model, x, time_dim, batch_dim)
+    verify_equivalence(gm, res, xd, hops=[1, res.min_hop, 2 * res.min_hop + 1], ...)
+    verify_equivalence(gm, res, xd, chunk_sizes=data.draw(chunk_sizes(L, res.min_hop)), ...)
+```
+
+`models()` 會變的有 layout、batch、channel、長度 30 到 150, 以及 conv、pool、causal conv、crop、GRU、transposed conv 這些層怎麼接. `chunk_sizes` 特別常挑容易差一個 frame 的大小, 例如 0、1、min hop 減 1、min hop 加 1、整條序列.
+
+輸出以外的東西, 在 `tests/test_analysis_empirical.py` 直接量. receptive field 用梯度量, 對 48 個隨機輸入, 看輸出的第 $j$ frame 對哪些輸入 frame 有梯度, 量到的範圍不能超出分析說的 $[jS + a, jS + b]$. 只用一個輸入不夠, 死掉的 ReLU、max pool 沒選到的那一格, 在那個輸入上都沒有梯度. state 則數 runner 手上真的有幾個 bytes, 和報表比.
+獨立的參考在 `tests/test_receptive_field_reference.py`. 它把 Google 發表的 receptive field 表裡的幾個 backbone 搬到 PyTorch, 要求算出的 receptive field、stride、padding 和表上的一模一樣.
+
+## 常見誤解: property test 跑了上千個例子都沒錯, 就證明是對的
+
+不是. Hypothesis 只能在產生器畫出來的範圍裡找. `models()` 的 crop 最多 3 個 frame、長度最多 150 個 frame, 範圍外的模型它一個也產生不出來.
+[4-8](08_state_spec.qmd) 的 `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` 就在範圍外. 整套測試都通過, 這個模型在 400 個 frame 的輸入上每次餵 1 個 frame, 串流卻少吐 1 個 frame (`offline (1, 1, 300) vs stream (1, 1, 299)`).
+所以每一層防線, 都要說清楚它試過什麼、沒試過什麼. 試過的範圍外找到的錯, 先記進已知缺陷清單, 再把產生器的範圍擴大到涵蓋它.
+
+## 一句話帶走
+
+> offline 模型是現成的答案, 但它只回答你問的那幾個例子; 所以工具的測試讓電腦產生例子、從輸出以外的地方量、再找一份沒經過工具的答案, 而每一層都說得出它沒試過什麼.
+
+到這裡, 第 4 章把工具怎麼轉換、怎麼擴充、怎麼檢查都看完了. 轉好的兩張 graph 交給其他後端時, 例如量化、固定 shape、匯出, 又會遇到什麼? 那是第 5 章 (撰寫中) 的事.
