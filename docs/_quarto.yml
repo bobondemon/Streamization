@@ -79,6 +79,8 @@ website:
             text: "4-6 為什麼寧可拒絕"
           - href: 04_automation/07_analysis.qmd
             text: "4-7 第一趟分析: 座標"
+          - href: 04_automation/08_state_spec.qmd
+            text: "4-8 第二趟分析: state 要多大"
 
 format:
   html:

@@ -3,7 +3,7 @@ title: "4-7 | 第一趟分析: 座標"
 ---
 
 ::: {.callout-note appearance="simple" icon=false}
-**pipeline 階段 ③ 分析.** 這一頁講分析的第一趟, 算出每個 node 的 $[S, a, b]$; 第二趟模擬 frame 數、決定 state 大小, 是 4-8 的事.
+**pipeline 階段 ③ 分析.** 這一頁講分析的第一趟, 算出每個 node 的 $[S, a, b]$; 第二趟模擬 frame 數、決定 state 大小, 是 [4-8](08_state_spec.qmd) 的事.
 :::
 
 [4-6](06_refuse.qmd) 結束時, 每個 node 都有了一份通過檢查的 spec. 可是 spec 只描述一個 op 自己, 例如 `WINDOW`, $w=4, s=2, p_l=1$, 說的是它的第 $j$ frame 讀**它自己輸入**的哪幾個 frame.
@@ -189,4 +189,4 @@ if k is Kind.SYNC:
 
 > graph 的 node 已經照「輸入在前」排好, 所以照順序走一次, 每個 node 依 Kind 套一條規則, 就得到全部的 $[S, a, b]$; 合流的分支 $S$ 不同時, 也是在這一趟指名報錯.
 
-可是 $[S, a, b]$ 只說了每個 frame 輸出看原輸入的哪一段, 沒有說收到 $T$ 個 frame 時每個 node 吐了幾個 frame、state 要留多少. 那要靠第二趟的模擬, 是 4-8 的事.
+可是 $[S, a, b]$ 只說了每個 frame 輸出看原輸入的哪一段, 沒有說收到 $T$ 個 frame 時每個 node 吐了幾個 frame、state 要留多少. 那要靠第二趟的模擬, 是 [4-8](08_state_spec.qmd) 的事.

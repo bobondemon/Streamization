@@ -129,7 +129,7 @@ flowchart TD
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
 | `07_analysis` | 第一趟分析: 座標 | 為什麼正向走一次就夠 (fx 的 node 順序輸入在前, 遞迴在 node 裡面, graph 沒有環); 不這樣設計會怎樣 (用梯度量會跟著權重走, `[0, 1, 0]` 的 conv 量成 RF 1; float 存 $S$ 拿不到分子, 2/3 的分子變 16 位數, 所以用 `Fraction`); 小模型逐 node 走一遍, 走完就有 min hop、RF、lookahead; rate 不合只有這一趟看得出來 (`Conv(k=1,s=2)(x) + Conv(k=5)(x)` 在 8、9 個 frame 長度剛好相同, 通過 probe 與長度檢查); 常見誤解: $a=-\infty$ 就串流不了 (GRU + conv 的 RF 無限, keeping 48 bytes) | analysis、趟 (pass)、NodeInfo、AlignmentError | dot: 逐 node 傳遞; dot: rate 不合 | `analyze`、`_pass_rf`、`_time_inputs` | ✅ |
-| `08_state_spec` | 第二趟分析: state 要多大 | 為什麼有了 [S,a,b] 還要模擬 frame 數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | frame 數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
+| `08_state_spec` | 第二趟分析: state 要多大 | 為什麼有了 [S,a,b] 還要模擬 frame 數 (state 大小只看 $T$, 16 個 frame 的 32768 種切法只有 17 個 $T$; 不從 [S,a,b] 推、不真的切開跑、不寫成分段公式); state role 對照表 (fifo / sync / tail / drop / hold / acc / h、c); sync 只在範圍內真的多出 frame 時才開; init、steady、max 各從哪裡來、給誰用 (init 是 spec 決定、`init_state` 用; steady 是 $T_{\max}$ 那格; max 是整個陣列, 涵蓋任何切法; 後兩個只進報表; `F.pad(x, (4, 0))` 的 init 比 max 大, 報表漏算); $T_{\max}$ 的估法與已知漏洞 (crop 的等待不在 span 裡, `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` 不開 delay line; 轉換後留意 $T_{\max}$ 有沒有蓋過 warm-up, state 停在 $T_{\max}$ 是跡象, 沒有就傳較大的 hop); 常見誤解: 只模擬 64 個 frame 就只能串流 64 個 frame | frame 數模擬、模擬範圍、StateSpec、state role | dot: 小模型的 state; dot: 三個大小 | `analyze` 的 $T_{\max}$、`_pass_counts`、`_mk_state` | ✅ |
 
 **D 造出串流模型**
 
