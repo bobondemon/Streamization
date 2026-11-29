@@ -3,7 +3,7 @@ title: "4-8 | 第二趟分析: state 要多大"
 ---
 
 ::: {.callout-note appearance="simple" icon=false}
-**pipeline 階段 ③ 分析.** 這一頁講分析的第二趟, 模擬每個 node 吐幾個 frame, 決定要有哪些 state、各要多大. 分析到這裡結束, 結果交給 4-9 建圖.
+**pipeline 階段 ③ 分析.** 這一頁講分析的第二趟, 模擬每個 node 吐幾個 frame, 決定要有哪些 state、各要多大. 分析到這裡結束, 結果交給 [4-9](09_builder.qmd) 建圖.
 :::
 
 [4-7](07_analysis.qmd) 的第一趟算出了每個 node 的 $[S, a, b]$. 可是 [3-2](../03_network/02_counts.qmd) 說過, $[S, a, b]$ 只回答「看誰」, 不回答「什麼時候拿到」.
@@ -175,10 +175,10 @@ elif k is Kind.SYNC:
             states.append(_mk_state(sname("sync", f"_{i.name}"), ..., surplus, 0, 0.0, ...))
 ```
 
-`_mk_state` 從陣列取 `frames[T_steady]` 與 `frames.max()` 填進 `StateSpec` (3-4 看過). 4-9 的 builder 看 `needs_sync` 決定要不要接 delay line, 所以模擬範圍不只影響報表, 也決定圖長什麼樣子.
+`_mk_state` 從陣列取 `frames[T_steady]` 與 `frames.max()` 填進 `StateSpec` (3-4 看過). [4-9](09_builder.qmd) 的 builder 看 `needs_sync` 決定要不要接 delay line, 所以模擬範圍不只影響報表, 也決定圖長什麼樣子.
 
 ## 一句話帶走
 
 > state 的大小只看收到幾個 frame, 所以把 $T = 0$ 到 $T_{\max}$ 每個都模擬一次, 就涵蓋了任何切法; 模擬決定要有哪些 state, 也讀出 *開始時*、*steady state* 和 *最大值* 的這三個大小, 前提是 $T_{\max}$ 要蓋過 warm-up.
 
-分析到這裡結束, 每個 node 知道自己對時間做什麼、每份 state 長什麼樣子. 下一步要把它們變成真的能跑的 graph, 那是 4-9 的事.
+分析到這裡結束, 每個 node 知道自己對時間做什麼、每份 state 長什麼樣子. 下一步要把它們變成真的能跑的 graph, 那是 [4-9](09_builder.qmd) 的事.

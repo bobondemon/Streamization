@@ -1,0 +1,171 @@
+---
+title: "4-9 | 一個 node 變成一小段圖"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ④ 建圖.** 這一頁講分析的結果怎麼變成兩張能跑的 graph, 以及 state 放在哪裡; 每個 op 在接好的 chunk 上怎麼算, 是 4-10 的事.
+:::
+
+[4-8](08_state_spec.qmd) 結束時, 工具知道了每個 node 對時間做什麼、每份 state 長什麼樣子. 可是這些都還只是描述, 沒有一行能跑的程式.
+[2-2](../02_one_op/02_fifo.qmd) 手寫過一層 conv 的串流版, 先把記住的 frame 接在新的 chunk 前面, 算完吐出定了的, 再把還要用的留下來. 現在要對整個 graph 的每個 node 都做一次, 而且要自動做.
+
+做出來的東西要長什麼樣子? state 該放在哪裡, 讓誰保管? 最後一次呼叫要補右邊的 padding, 這和平常的呼叫不一樣, 又要怎麼處理?
+
+## 直覺: 照原本的 graph 抄一份, 抄到時間相關的 node 就展開
+
+[4-1](01_capture.qmd) 說過, graph 本身就是一段能跑的程式. 所以最省事的做法是照原本的 graph 從頭抄一份新的, 一個 node 一個 node 抄:
+
+- **不碰時間的 node**, 例如 ReLU、權重、到得一樣快的 +, 原樣照抄. 它們在 chunk 上算和在整段序列上算結果一樣.
+- **有 state 的 node**, 例如 conv, 換成一小段 node. 先把 state 接上新來的 frame, 算完之後切成兩段, 前段是這次吐出的, 後段是新的 state.
+
+所有 state 都變成這段新程式的**輸入**和**輸出**. 呼叫時把上一次的 state 傳進去, 它把這次的輸出和新的 state 一起傳回來. 程式本身什麼都不記, 誰呼叫它, 誰就負責保管 state.
+
+最後一次呼叫和平常不同, 要補每一層自己的右 padding, 把還在等的 frame 放出來 ([2-2](../02_one_op/02_fifo.qmd)、[2-4](../02_one_op/04_output.qmd)). 工具的做法是用同一份分析, 照同樣的步驟再抄一份, 只在這幾處不一樣.
+
+## 不這樣設計會怎樣
+
+**state 存在模型裡面?** 例如每一層把 FIFO 存成自己的 buffer, 每次呼叫原地改寫. 這樣一個轉好的模型同一時間只能跑一條序列; 同時處理兩個人的聲音, 兩條序列的 state 就會互相覆蓋. 要從頭開始, 也得另外寫一個清空的方法.
+[4-2](02_normalize.qmd) 也看過, 原地寫入會讓 graph 說謊; 要交給其他後端去跑 (5-3) 時, 一個沒有藏起來的狀態、輸入是什麼輸出就是什麼的函式, 也比較容易轉.
+state 走輸入輸出的話, 同一張 graph 可以同時服務很多條序列, 每條序列各自留一份 state 就好.
+
+**為什麼要兩張 graph, 不能一張加旗標?** 照上面的做法, 最後會得到兩張 graph, 平常每次 feed 用一張, 最後一次呼叫用另一張 (下一節分別叫它們 forward graph 和 flush graph). 另一種做法是只建一張, 多一個輸入 `is_last`, 告訴它這次是不是最後一次, 由它自己決定要不要補右 padding.
+問題是 graph 是一串固定的運算, 裡面沒有 if. 要依 `is_last` 走不同的路, 只能寫成依資料決定的分支, 而且兩條路吐出的 frame 數不同; 這兩件事正是靜態後端最不想看到的 (5-3).
+平常的呼叫每條序列要跑很多次, 最後一次只跑一次. 分成兩張的話, 平常那張就不必背著只有最後一次才用得到的運算.
+
+**兩張 graph 各做一次分析?** 不用, 也不該. 最後一次呼叫拿到的, 就是平常那張最後一次傳回的 state, 兩張必須用同一份 state 規格. 所以兩張 graph 出自同一份分析, 連權重也共用同一份.
+
+## 定義
+
+[builder]{.term #def-builder}
+: pipeline 的階段 ④. 照原本 graph 的順序走一遍, 把每個 node 抄成新 graph 裡的一個或一小段 node, 建出下面兩張 graph.
+
+[forward graph]{.term #def-forward-graph} (`forward_gm`)
+: 平常每次 feed 時跑的 graph. 輸入是這次的 chunk 加上每一份 state, 輸出是這次吐出的 frame 加上每一份新的 state.
+
+[flush graph]{.term #def-flush-graph} (`flush_gm`)
+: 最後一次呼叫跑的 graph, 輸入輸出和 forward graph 一樣. 它多做的是補上每一層自己的右 padding、放出 transposed conv 暫扣的 frame, 吐完所有還沒吐的 frame. 它傳回的 state 沒有用了, runner 會丟掉, 重新從開始時的 state 準備下一條序列.
+
+## 圖: 一個 node 變成一小段
+
+拿一層 $k=4, s=2, p=1$ 的 conv 來看, 也就是第 3 章小模型中間那一層. 原本的 graph 裡它是一個 node; 在 forward graph 裡, 它變成下面這一段:
+
+```{dot}
+//| label: fig-one-to-many
+//| fig-cap: "左邊是原本 graph 裡的一個 conv node, 右邊是 forward graph 裡對應的一小段. 藍色是 state, 上面那格是傳進來的, 下面那格是傳回去的新 state; 綠色是這一層這次吐出的 frame. 灰色那格只算長度, 不碰 tensor 的值."
+//| fig-width: 7
+//| fig-height: 4.2
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.3; compound=true;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=13, color="#8c959f", margin="0.12,0.05"];
+  edge [color="#8c959f", arrowsize=0.6];
+  subgraph cluster_old { label="原本的 graph"; fontname="Helvetica"; fontsize=13; color="#d8dee4";
+    oin [label="r", shape=plaintext];
+    old [label="conv\nk=4, s=2, p=1"];
+    oout [label="輸出", shape=plaintext];
+    oin -> old -> oout;
+  }
+  subgraph cluster_new { label="forward graph 裡的一小段"; fontname="Helvetica"; fontsize=13; color="#d8dee4";
+    sin [label="state 輸入\ns2_c2_fifo", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+    xin [label="這次的 r", shape=plaintext];
+    cat [label="cat\n接在新的 frame 前面"];
+    len [label="算長度\n吐幾個、消耗幾個", color="#afb8c1", fontcolor="#57606a"];
+    pad [label="不滿 4 個 frame 時\n暫時補到 4 個"];
+    conv [label="conv\npadding 改成 0"];
+    out [label="narrow 前段\n這次吐出的", style="rounded,filled", fillcolor="#dafbe1", color="#1a7f37"];
+    sout [label="narrow 後段\n新的 s2_c2_fifo", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+    sin -> cat; xin -> cat; cat -> len; cat -> pad -> conv -> out; len -> out; len -> sout; cat -> sout;
+  }
+}
+```
+
+conv 的 padding 改成 0, 因為左邊補的 0 已經在 FIFO 的開始時裡了, 右邊的留到 flush 才補 (2-2). 不滿 4 個 frame 的那一步是為了 warm-up. buffer 比視窗還短時 conv 會報錯, 所以先暫時補齊, 算出來的東西反正會被 narrow 切掉 (這時吐 0 個 frame).
+
+## 手算: 餵一次, 再 flush
+
+只看這一層 conv, 權重全 1、沒有 bias, 輸入 `1 2 3 4`. offline 左右各補一個 0, 得到 `0 1 2 3 4 0`, 兩個視窗分別是 $0+1+2+3 = 6$ 與 $2+3+4+0 = 9$.
+
+| 呼叫 | 傳進去的 state | 接起來的 buffer | 吐出 | 傳回的 state |
+|---|---|---|---|---|
+| 開始時 | | | | `0` (左 padding) |
+| feed `1 2 3 4` | `0` | `0 1 2 3 4` | $\lfloor (5-4)/2 \rfloor + 1 = 1$ 個 frame, `6` | 消耗 2 個 frame, 留 `2 3 4` |
+| flush | `2 3 4` | `2 3 4` 再補右 padding, `2 3 4 0` | 1 個 frame, `9` | `4 0`, 丟掉 |
+
+兩次吐出的接起來是 `6 9`, 和 offline 一樣. 實際印出兩張 graph 的程式 (`print(res.forward_gm.code)`), flush 那份主要多了兩行:
+
+```python
+# forward_gm
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    size = cat.size(2)
+    ...                                              # 算吐幾個、暫時補齊、conv
+    narrow = conv1d.narrow(2, 0, max_1)              # 這次吐出的
+    mul = max_1 * 2                                  # 消耗幾個 frame
+    sub_2 = size - mul
+    narrow_1 = cat.narrow(2, mul, sub_2)             # 新的 state
+    return (narrow, narrow_1)
+
+# flush_gm 的差別
+    pad = torch.nn.functional.pad(cat, [0, 1])       # 補這一層自己的右 padding
+    min_1 = min(mul, size)                           # k < s 時消耗不會超過 buffer
+```
+
+長度都是在呼叫時用 `size` 量出來再算的, 沒有寫死. 所以同一張 graph 每次餵幾個 frame 都可以, warm-up 時吐 0 個 frame 也沒問題.
+
+整個小模型也一樣. 原本 7 個 node (輸入、2 個 conv、transposed conv、2 個 +、輸出), forward graph 有 83 個, 其中 transposed conv 一個就展開成 31 個. 它的開頭和結尾是
+
+```python
+def forward(self, x, s0_c1_fifo, s1_add_sync_x, s2_c2_fifo, s3_ct_tail, s4_ct_drop, s5_add_1_sync_add):
+    ...
+    return (add_6, narrow_1, narrow_3, narrow_6, narrow_11, narrow_13, narrow_15)
+```
+
+6 份 state 依名字裡的編號 `s0` 到 `s5` 排成 6 個輸入, 傳回時跟在輸出 y 後面.
+
+## 常見誤解: 轉好的 graph 會記得上一次
+
+不會. forward graph 是一個沒有記憶的函式, 同樣的 chunk 和同樣的 state 傳進去, 就得到同樣的結果. 記得上一次的是 runner, 它每次 feed 都把 graph 傳回的 state 存起來, 下一次再傳進去.
+
+所以同一個轉換結果可以同時開好幾個 runner. 把兩條各 40 個 frame 的序列交錯著餵, 每次各 4 個 frame, 兩條都和各自的 offline 結果完全相同. 權重也不是複本, 新 graph 裡包著的就是原模型的 module (怎麼包是 4-10 的事), 轉換之後 `load_state_dict` 換了權重, 串流也跟著換.
+
+## 在 streamization 裡長這樣
+
+`streamization/builder.py` 的 `build_graphs` 用同一份分析建兩次, 差別只在 `final`. 兩次共用同一個 `root`, 新 graph 裡的 module 和權重都放在這裡:
+
+```python
+def build_graphs(gm, an):
+    root = {}
+    fwd = _Builder(gm, an, final=False, root=root).build()
+    fls = _Builder(gm, an, final=True, root=root).build()
+    ...
+    return GraphModule(root, fwd, ...), GraphModule(root, fls, ...)
+```
+
+`_Builder.build` 先替每份 state 開一個輸入, 再照原本的順序逐 node 抄寫; 抄到輸出時, 把每份新的 state 接在後面:
+
+```python
+for st in self.an.state_specs:
+    self.state_in[st.name] = g.placeholder(st.name)
+for n in order:
+    ...
+    self._emit(n)            # 依 Kind 選一種寫法, 不碰時間的就原樣照抄
+
+def emit_output(self, n):
+    out = map_arg(n.args[0], self.lookup)
+    states = [self.state_out[st.name] for st in self.an.state_specs]
+    self.g.output((out, *states))
+```
+
+每種寫法裡用到 `final` 的地方, 就是 flush 和平常不同的那幾處 (2-2 看過 `emit_window` 的). state 由 `streamization/runner.py` 的 `StreamRunner` 保管:
+
+```python
+def feed(self, chunk):
+    out = self.result.forward_gm(chunk, *self.states)
+    self.states = list(out[1:])
+    return out[0]
+```
+
+## 一句話帶走
+
+> builder 照原本的 graph 抄兩份, 把有 state 的 node 展開成「接上、算、切成輸出與新 state」; state 走 graph 的輸入輸出, 由 runner 保管, 最後一次呼叫則跑另一份補上右 padding 的 flush graph.
+
+展開時「算」那一步, 每種 op 要怎麼在接好的 buffer 上算, 又不能動到原本的 module? 那是 4-10 的事.

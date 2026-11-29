@@ -17,7 +17,7 @@ title: "4-4 | 用什麼描述一個 op"
 1. 第 $j$ frame 輸出讀哪幾個 frame 輸入? ([3-1](../03_network/01_coordinates.qmd) 的座標規則)
 2. 收到 $T$ 個 frame 時能吐幾個 frame? ([3-2](../03_network/02_counts.qmd) 的計數規則)
 3. 串流時要記什麼 state?
-4. 每次呼叫時怎麼把 state 和新的 chunk 接起來算? (4-9)
+4. 每次呼叫時怎麼把 state 和新的 chunk 接起來算? ([4-9](09_builder.qmd))
 
 四件事答案相同的 op 歸成同一類, 答案裡會變的數字 (視窗寬度、stride、padding ...) 當成欄位. 這樣只需要 11 類, 每一類寫一次規則.
 

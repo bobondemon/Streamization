@@ -81,6 +81,8 @@ website:
             text: "4-7 第一趟分析: 座標"
           - href: 04_automation/08_state_spec.qmd
             text: "4-8 第二趟分析: state 要多大"
+          - href: 04_automation/09_builder.qmd
+            text: "4-9 一個 node 變成一小段圖"
 
 format:
   html:

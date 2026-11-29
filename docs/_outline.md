@@ -135,7 +135,7 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `09_builder` | 一個 node 變成一小段圖 | 為什麼 state 走函式的輸入輸出; 為什麼同一份分析要建兩張圖 | builder、forward graph、flush graph | dot: 一變多 | `build_graphs` | ⬜ |
+| `09_builder` | 一個 node 變成一小段圖 | 照原本的 graph 抄一份, 不碰時間的照抄、有 state 的展開成「接上、算、切成輸出與新 state」; 為什麼 state 走函式的輸入輸出 (存在模型裡就只能跑一條序列、要另寫清空、原地寫入讓 graph 說謊、不好交給後端); 為什麼同一份分析要建兩張圖 (graph 沒有 if; 平常那張不背最後一次的運算; flush 吃 forward 傳回的 state, 規格與權重都共用); 手算 $k=4, s=2, p=1$ 的 conv 餵 `1 2 3 4` 再 flush, flush 只多補右 padding 與 `min`; 長度在呼叫時量, 不寫死; 小模型 7 個 node 變 83 個; 常見誤解: 轉好的 graph 會記得上一次 (兩個 runner 交錯餵都對, `load_state_dict` 跟著換) | builder、forward graph、flush graph | dot: 一變多 | `build_graphs`、`_Builder.build`、`emit_output`、`StreamRunner.feed` | ✅ |
 | `10_recipe` | 只管怎麼算的那一半 | 為什麼看不到 state; 為什麼要包一層而不能改原本的 module | recipe、EmitCtx、wrapper | dot: 分工 | `conv_module`、`StreamConv` | ⬜ |
 | `11_runtime` | 轉好之後 | 誰保管 state; 權重更新時哪些會跟著變; working buffer 為什麼用量的 | StreamizeResult、Report、StaleResultError | mermaid: 生命週期 | `StreamRunner.feed` | ⬜ |
 
