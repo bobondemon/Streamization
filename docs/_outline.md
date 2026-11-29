@@ -127,7 +127,7 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `07_analysis` | 第一趟分析: 座標 | 為什麼正向走一次就夠; rate 不合時怎麼發現 | analysis、NodeInfo、AlignmentError | dot: 逐 node 傳遞 | `_pass_rf` | ⬜ |
+| `07_analysis` | 第一趟分析: 座標 | 為什麼正向走一次就夠 (fx 的 node 順序輸入在前, 遞迴在 node 裡面, graph 沒有環); 不這樣設計會怎樣 (用梯度量會跟著權重走, `[0, 1, 0]` 的 conv 量成 RF 1; float 存 $S$ 拿不到分子, 2/3 的分子變 16 位數, 所以用 `Fraction`); 小模型逐 node 走一遍, 走完就有 min hop、RF、lookahead; rate 不合只有這一趟看得出來 (`Conv(k=1,s=2)(x) + Conv(k=5)(x)` 在 8、9 個 frame 長度剛好相同, 通過 probe 與長度檢查); 常見誤解: $a=-\infty$ 就串流不了 (GRU + conv 的 RF 無限, keeping 48 bytes) | analysis、趟 (pass)、NodeInfo、AlignmentError | dot: 逐 node 傳遞; dot: rate 不合 | `analyze`、`_pass_rf`、`_time_inputs` | ✅ |
 | `08_state_spec` | 第二趟分析: state 要多大 | 為什麼有了 [S,a,b] 還要模擬 frame 數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | frame 數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
 
 **D 造出串流模型**
