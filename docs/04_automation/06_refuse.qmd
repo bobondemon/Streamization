@@ -80,7 +80,7 @@ digraph {
 | 要等到最後 | 整段平均、對時間 softmax、`flip`、雙向 RNN、adaptive pooling、看整段的 attention、circular padding | `operates along the time axis (not streamable)`、`bidirectional RNN is not streamable` | 改模型, 例如換成單向 RNN、有限視窗的 pooling |
 | state 無界 | causal attention | `attention over the time axis is not streamable` | 改成視窗 attention; 用帶狀 mask 寫的會被 [4-2](02_normalize.qmd) 自動改寫 |
 | 還沒做 | `einsum`、`split` / `chunk`、linear interpolation、reflect padding、`ceil_mode` pooling | `einsum is not supported in v1`、`interpolate mode 'linear' is not supported in v1` | 換成支援的寫法, 例如 `einsum` 改成 `matmul` |
-| 不認識 | 沒登記的 op | `unknown function logit; use register_pointwise() ...` | 確認之後自己登記 (4-5、4-12) |
+| 不認識 | 沒登記的 op | `unknown function logit; use register_pointwise() ...` | 確認之後自己登記 ([4-5](05_handler.qmd)、[4-12](12_extend.qmd)) |
 | 時間軸追丟 | $T \times T$ 外積、用整數取時間軸的一格 | `time axis is entangled`、`integer indexing on the time axis removes it` | 改寫那一層, 讓時間軸保持一維 |
 
 有兩點要注意. 第一, 同一種 op 可能落在不同類. 同樣是在時間軸左邊補 padding, reflect 補的是開頭附近幾個 frame 的複本, 多等幾個 frame 就拿得到, 所以屬於還沒做, 錯誤訊息寫 `not supported in v1`; circular 補的卻是最後幾個 frame, 要等到最後, 錯誤訊息就寫 `not streamable`.

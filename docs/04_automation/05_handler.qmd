@@ -17,7 +17,7 @@ pipeline 本身不認識任何 op. 它對每個 node 只做一件事, 也就是�
 這樣分開有三個好處:
 
 - **加一個 op 只要在表裡加一列.** 4-4 說過, 後面的步驟只認 11 種 Kind, 所以不必改 pipeline 的任何一步.
-- **使用者也能加.** 自己寫的 op, 在自己的程式裡登記就好, 不用改 streamization (4-12).
+- **使用者也能加.** 自己寫的 op, 在自己的程式裡登記就好, 不用改 streamization ([4-12](12_extend.qmd)).
 - **查不到就是不認識.** 工具不會猜一個沒見過的 op 是 pointwise, 而是報錯, 指出是哪個 node (4-6).
 
 麻煩的是, 同一個 op 可能被登記好幾次. 例如 `torch.reshape` 既在一份「這些都只是搬動維度」的大名單裡, 又有一段專門處理它的程式; 使用者也可能覺得內建的不對, 自己再登記一次. 所以每次登記都要說明自己是哪一級, 查表時**級數小的贏**:
@@ -106,7 +106,7 @@ from streamization.registry import register_pointwise
 register_pointwise(torch.logit)   # 使用者那一級
 ```
 
-`register_pointwise` 是最簡單的一種, 只用來宣告 pointwise. 不是 pointwise 的 op, 要自己寫一個 handler, 用 `register_handler` 或 `@handler_for` 登記, 再配上告訴工具怎麼算的另一半; 那是 4-12 的事.
+`register_pointwise` 是最簡單的一種, 只用來宣告 pointwise. 不是 pointwise 的 op, 要自己寫一個 handler, 用 `register_handler` 或 `@handler_for` 登記, 再配上告訴工具怎麼算的另一半; 那是 [4-12](12_extend.qmd) 的事.
 
 ## 使用者說了算, 錯了也算
 
@@ -137,7 +137,7 @@ class Logit(nn.Module):
 ```
 
 就算 `register_pointwise(Logit)`, 報錯的仍是裡面那個 node: `node 'logit': unknown function logit`. 查表時只會查到 `torch.logit`, `Logit` 那一列根本沒機會用上.
-要讓它的 handler 生效, 得讓 tracing 把它當成一整塊, 不要走進去, graph 裡才會出現一個呼叫它的 `call_module` node. 怎麼做是 4-12 的事.
+要讓它的 handler 生效, 得讓 tracing 把它當成一整塊, 不要走進去, graph 裡才會出現一個呼叫它的 `call_module` node. 怎麼做是 [4-12](12_extend.qmd) 的事.
 
 ## 在 streamization 裡長這樣
 

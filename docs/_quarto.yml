@@ -87,6 +87,8 @@ website:
             text: "4-10 每個 op 怎麼在接好的 buffer 上算"
           - href: 04_automation/11_runtime.qmd
             text: "4-11 轉好之後"
+          - href: 04_automation/12_extend.qmd
+            text: "4-12 教它一個新的 op"
 
 format:
   html:

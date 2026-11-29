@@ -24,7 +24,7 @@ conv 的 recipe 要算的是「時間軸不補 padding 的同一層 conv」. 它
 ## 不這樣設計會怎樣
 
 **讓每個 op 自己管 state?** 這樣每種 op 都要自己寫一次接上、補齊、切開、flush 補右 padding, 還有 $k < s$ 時消耗不能超過 buffer 這類細節. 一個 op 漏掉一處的話, 那個 op 就會在某些切法下算錯.
-分成 **builder** 和 **recipe** 這兩半之後, conv、pool、pad、unfold 這些寫法共用同一段 `emit_window`, 時間的規則只寫一次、驗證一次. 使用者教工具一個新的 op 時 (4-12), recipe 只要寫算的那幾行, 也就不會寫錯 FIFO.
+分成 **builder** 和 **recipe** 這兩半之後, conv、pool、pad、unfold 這些寫法共用同一段 `emit_window`, 時間的規則只寫一次、驗證一次. 使用者教工具一個新的 op 時 ([4-12](12_extend.qmd)), recipe 只要寫算的那幾行, 也就不會寫錯 FIFO.
 flush 和平常不同的地方也都在 builder 裡, 所以同一個 recipe 建 forward graph 和 flush graph 時各跑一次, 內建的 recipe 沒有一個需要知道這次在建哪一張.
 
 **直接把原本的 module 改成 padding 0?** 原本的 module 是使用者的模型的一部分. 改了它的話, 串流是對的, 但使用者手上的 offline 模型從此也少補了 padding, 默默算出另一個結果.

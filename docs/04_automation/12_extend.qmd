@@ -1,0 +1,157 @@
+---
+title: "4-12 | 教它一個新的 op"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**擴充, 碰到 pipeline 階段 ①、②、④.** 這一頁用一個例子, 把前面分開講過的三件事串起來, 即讓 tracing 把自訂的 module 當成一整塊 (①)、寫 handler 說它對時間做什麼 (②)、寫 recipe 說它怎麼算 (④).
+:::
+
+模型裡有工具不認得的 op 時, 轉換在前兩個階段就會停下來. [4-5](05_handler.qmd) 看過最簡單的情況, op 是 pointwise 的話, 一行 `register_pointwise` 就夠了. 可是不是 pointwise 的 op 呢?
+
+拿一個常見的寫法來看. 一層取最近 $k$ 個 frame 的平均, 用迴圈一個 frame 一個 frame 算:
+
+```python
+class MovingAvg(nn.Module):
+    def __init__(self, k):
+        super().__init__()
+        self.k = k                                   # 視窗有幾個 frame
+
+    def forward(self, x):
+        out = torch.zeros_like(x)
+        for t in range(x.shape[-1]):
+            out[..., t] = x[..., max(0, t - self.k + 1): t + 1].sum(-1) / self.k
+        return out
+```
+
+`streamize` 一個用到它的模型, 在第一站就失敗了: `TypeError: '_Proxy' object cannot be interpreted as an integer`. [4-1](01_capture.qmd) 說過, 迴圈次數用到替身的話, tracing 走不下去.
+可是這一層對時間做的事很單純. 它就是一個寬 $k$、stride 1 的視窗, 只看過去. 要怎麼把這件事告訴工具?
+
+## 直覺: 補上工具缺的三樣東西
+
+工具處理一個 op 時, 會在三個地方用到它:
+
+1. **tracing** 要把它記成 graph 裡的一個 node. 這裡是不要走進它的 `forward`, 把整個 module 當成一塊.
+2. **handler** 要說它對時間做什麼. 這裡是一個 $k=3$、$s=1$ 的視窗, 左邊補 $k-1$ 個 0、右邊不補.
+3. **recipe** 要說拿到接好的 buffer 之後怎麼算. 這裡是在 buffer 上做一次 `avg_pool1d`, 不補 padding.
+
+其他的事, 例如要記哪些 frame、什麼時候吐、flush 補什麼, 工具都會從 handler 填的 spec 自己推出來 (4-7 到 4-9). 使用者只要說清楚「它是什麼」和「怎麼算」.
+
+注意 handler 裡的「左邊補 $k-1$ 個 0」不是隨便寫的. 迴圈裡的 `max(0, t - k + 1)` 在開頭少拿幾個 frame, 卻還是除以 $k$, 等於把缺的 frame 當成 0. 這正是 2-2 [FIFO 的初始內容](../02_one_op/02_fifo.qmd#def-initial-content). 寫 handler 時要想清楚的, 就是 op 在序列兩端怎麼處理.
+
+## 不這樣設計會怎樣
+
+**先別急著註冊.** tracing 預設會走進自訂 module, 拆成裡面的 op. 裡面都是工具認得的 op 的話, 什麼都不用做. 同樣的平均改用累加和寫, `F.pad` 之後 `cumsum`, 再把兩段切片相減, 工具就能直接轉換, 和 offline 一樣. 它認出了裡面的 pad、累加、兩個 crop 和合流.
+只有裡面有它認不得、或 tracing 走不過去的東西, 才需要把整個 module 當成一塊. 這時工具看不到裡面, 要由你說它做什麼.
+
+**為什麼 handler 和 recipe 分開登記?** 它們在不同的階段才用到. handler 在階段 ② 查, 這時還沒有 buffer; recipe 在階段 ④ 才被呼叫. 4-10 也說過, recipe 只管算, 所以接上、切開、flush 這些時間的規則, 你一行都不用寫.
+
+**為什麼登記的人說了算?** 使用者登記的排在最前面, 連內建的拒絕都蓋得過 (4-5). 這是為了讓你能處理工具沒想到的情況, 代價是工具不會檢查你說的對不對. 所以登記之後, 一定要用 `verify_equivalence` 換幾種切法比一比.
+
+## 定義
+
+[註冊 (register)]{.term #def-register}
+: 把一個 handler 或 recipe 登記到 [registry](05_handler.qmd#def-registry) 裡. handler 用 op 本身 (module 的類別、函式或方法名稱) 當鍵, recipe 用 Kind 加上 handler 在 `recipe_args` 寫的 `type` 當鍵. 使用者登記的預設是最優先的那一級.
+
+[`scoped`]{.term #def-scoped}
+: 一個 `with` 區塊. 區塊裡的註冊, 離開時全部還原. 註冊本來是全域、一直有效的, 實驗或寫測試時用它, 才不會影響之後的轉換.
+
+[leaf module]{.term #def-leaf-module}
+: tracing 時不走進去、整個記成一個 `call_module` node 的 module. PyTorch 內建的 `nn.Conv1d` 這類 module 預設就是 leaf, 自訂的 module 預設不是.
+
+## 圖: 三件事, 各接在哪一站
+
+```{dot}
+//| label: fig-three-things
+//| fig-cap: "使用者寫的三樣東西 (上) 各接在 pipeline 的一站 (下). 分析和建圖的規則都不用改, 最後用 verify_equivalence 檢查."
+//| fig-width: 7
+//| fig-height: 3.2
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.25; ranksep=0.45; ordering=out;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=12, color="#8c959f", margin="0.1,0.05"];
+  edge [color="#8c959f", arrowsize=0.6];
+  subgraph cluster_u { label="使用者寫的"; fontname="Helvetica"; fontsize=13; color="#bc4c00"; style="rounded";
+    T [label="自己的 Tracer\nMovingAvg 是 leaf", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    H [label="@handler_for(MovingAvg)\nWINDOW, k=3, pl=2, pr=0", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    R [label="@recipe_for(WINDOW, \"moving_avg\")\nbuffer 上做 avg_pool1d", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+  }
+  subgraph cluster_p { label="pipeline, 不用改"; fontname="Helvetica"; fontsize=13; color="#8c959f";
+    P1 [label="① 抓圖\n一個 avg node"];
+    P2 [label="② 看懂每個 op\nTemporalSpec"];
+    P3 [label="③ 分析\nFIFO 存 2 個 frame"];
+    P4 [label="④ 建圖\ncat、avg_pool1d、narrow"];
+    {rank=same; P1; P2; P3; P4;}
+    P1 -> P2 -> P3 -> P4;
+  }
+  V [label="verify_equivalence\n換幾種切法和 offline 比", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  {rank=same; T; H; R;}
+  T -> H -> R [style=invis];
+  T -> P1; H -> P2; R -> P4;
+  P4 -> V;
+}
+```
+
+## 手算: 註冊之後串一次
+
+$k=3$, 輸入 `1 2 ... 8`. offline 開頭補兩個 0, 輸出是 `1/3 1 2 3 4 5 6 7`.
+handler 說左邊補 2 個 0, 工具就開一個 FIFO, 開始時是 `0 0`. 每次餵 4 個 frame:
+
+| 呼叫 | 接起來的 buffer | recipe 算出 | 吐出 | 留下的 state |
+|---|---|---|---|---|
+| 開始時 | | | | `0 0` |
+| feed `1 2 3 4` | `0 0 1 2 3 4` | 4 個視窗 | `1/3 1 2 3` | `3 4` |
+| feed `5 6 7 8` | `3 4 5 6 7 8` | 4 個視窗 | `4 5 6 7` | `7 8` |
+| flush | `7 8` | 0 個視窗 | (沒有) | |
+
+右邊不補 padding, flush 沒有東西要吐. 接起來和 offline 一樣, `verify_equivalence` 在 40 個 frame 的隨機輸入上量到的誤差是 0.
+報表也是工具自己推出來的: min hop 1、lookahead 0、receptive field 3 個 frame, keeping buffer 是 FIFO 的 2 個 float32, 8 bytes.
+
+## 在 streamization 裡長這樣
+
+**第一件, leaf.** `streamize` 沒有參數可以指定 leaf, 要自己 trace, 把 `GraphModule` 傳進去. 寫一個 `fx.Tracer` 子類別, 遇到 `MovingAvg` 就說它是 leaf:
+
+```python
+class Leaf(fx.Tracer):
+    def is_leaf_module(self, mod, qualname):
+        return isinstance(mod, MovingAvg) or super().is_leaf_module(mod, qualname)
+
+gm = fx.GraphModule(model, Leaf().trace(model))
+```
+
+這樣 graph 裡就有一個 `avg = self.avg(x)` 的 node. 還沒註冊時, 轉換會停在它上面: `node 'avg': unknown module type MovingAvg`.
+自己 trace 的 graph 少了 4-1 那兩樣記錄, 也就是凍結的副本與 `+=` 的寫入. 模型裡有這兩種寫法的話要自己留意.
+
+**第二件, handler.** 從 `streamization.registry` 匯入, 用 `window_spec` 填一份新的 spec:
+
+```python
+@handler_for(MovingAvg)
+def moving_avg_spec(ctx):
+    a, t = single_time_input(ctx)          # 帶時間軸的輸入, 和它的時間軸
+    if a is None:
+        return const_spec(ctx)             # 輸入沒有時間軸
+    k = ctx.module.k
+    #                      t, k, s, d,    pl, pr, 補的值, ki, recipe_args
+    return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0,  0, {"type": "moving_avg", "k": k})
+```
+
+`ki` 是 kernel 的第幾維是時間, 一維的 op 是 0. `recipe_args` 是留給 recipe 的字條, `type` 決定查哪個 recipe.
+
+**第三件, recipe.** 拿到的 `ec.x` (`ec` 是 `EmitCtx` 的類別) 已經接上 FIFO、補好了, 所以這裡不補 padding:
+
+```python
+@recipe_for(Kind.WINDOW, "moving_avg")
+def moving_avg_emit(ec):
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
+```
+
+最後轉換並檢查. 寫測試或實驗時把註冊包在 `with scoped():` 裡, 離開區塊就還原; 已經建好的結果離開之後照樣能跑, 因為 recipe 只在建圖時用到:
+
+```python
+res = streamize(gm, example, time_dim=-1)
+verify_equivalence(gm, res, torch.randn(1, 1, 40))
+```
+
+## 一句話帶走
+
+> 教工具一個新的 op 要補三樣東西: 讓 tracing **把它當成 leaf**、**handler** 說它對時間做什麼、**recipe** 說在接好的 buffer 上怎麼算; 時間的規則工具會自己推, 但它相信你說的, 所以最後一定要用 `verify_equivalence` 比一比.
+
+`verify_equivalence` 比的是串流和 offline. 可是兩邊如果錯在同一個地方, 它就看不出來. 工具自己的測試又是怎麼防這種錯的? 那是 4-13 的事.

@@ -99,7 +99,7 @@ digraph {
 | 3 | 算 `x + conv`, 替身的 `__add__` 被呼叫, 交回替身 add | `call_function` add, 吃 x 和 conv |
 | 4 | `return add` | `output`, 吃 add |
 
-注意第 2 步. Block 是我們自己寫的 module, tracer 走進它的 `forward`; `nn.Conv1d` 是內建的, tracer 不進去. 自己寫的 module 想整個記成一步, 要另外設定, 那是 4-12 的事.
+注意第 2 步. Block 是我們自己寫的 module, tracer 走進它的 `forward`; `nn.Conv1d` 是內建的, tracer 不進去. 自己寫的 module 想整個記成一步, 要另外設定, 那是 [4-12](12_extend.qmd) 的事.
 
 實際印出 `gm.graph`, 和上表一樣是 4 個 node. `num_users=2` 說 x 被用了兩次, 這就是兩條分支:
 

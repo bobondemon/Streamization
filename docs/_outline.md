@@ -143,7 +143,7 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `12_extend` | 教它一個新的 op | 用一個 causal pool 串起 spec、handler、recipe; custom module 要當 leaf, 否則 handler 不會被呼叫 | 註冊、scoped、leaf module | mermaid: 三件事 | `handler_for`、`recipe_for` | ⬜ |
+| `12_extend` | 教它一個新的 op | 用迴圈寫的移動平均 `MovingAvg` (tracing 走不過去) 串起三件事: leaf (自己的 `fx.Tracer`, 少了 4-1 的兩樣記錄)、handler (`window_spec`, $k-1$ 個 0 來自迴圈的 `max(0, ·)` 除以 $k$)、recipe (buffer 上 `avg_pool1d`, 不補 padding); 先別急著註冊 (`cumsum` 寫法拆得開, 直接就能轉); 兩樣分開登記, 因為在不同階段用到; 使用者說了算, 所以要 `verify_equivalence`; 手算 $k=3$ 餵 `1..8` (FIFO `0 0`, 吐 `1/3 1 2 3`、`4 5 6 7`, flush 不吐); `scoped` 離開後建好的結果照樣能跑; 常見誤解: recipe 直接呼叫原本的 module (又處理一次開頭, `0 0 1/3 1 | 1 7/3 4 5`, 錯 2 個 frame) | 註冊、scoped、leaf module | dot: 三件事 | `fx.Tracer.is_leaf_module`、`handler_for`、`window_spec`、`recipe_for`、`verify_equivalence` | ✅ |
 | `13_trust` | 怎麼相信它是對的 | 每層測試各抓什麼; 為什麼「串流 = offline」仍然不夠; pl / pr 寫反照樣通過 probe | oracle、property test、differential test | mermaid: 防線 | `assert_streams_equal` | ⬜ |
 
 ## 5 上線 `05_deploy/`
