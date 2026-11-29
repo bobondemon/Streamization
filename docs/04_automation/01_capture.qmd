@@ -180,7 +180,7 @@ return mul
 
 轉換之後把 `slopes` 改成 3 再串流, 寫法 A 的結果仍和 offline 一樣, 因為圖上讀的就是 buffer 本身.
 寫法 B 的 `_tensor_constant0` 和 buffer 已經沒有關係, 不會跟著變, 不管它的話, 串流就會默默用舊的值.
-所以 streamization 在 trace 時會記下這種由 buffer 算出來的副本, 轉換之後來源若變了, 就拋 `StaleResultError` 拒絕繼續跑, 請你重新 `streamize` (4-11).
+所以 streamization 在 trace 時會記下這種由 buffer 算出來的副本, 轉換之後來源若變了, 就拋 `StaleResultError` 拒絕繼續跑, 請你重新 `streamize` ([4-11](11_runtime.qmd)).
 buffer 本身可以改, 被凍結的只有這種算好的副本.
 
 ## 在 streamization 裡長這樣

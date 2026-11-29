@@ -1,0 +1,132 @@
+---
+title: "4-11 | 轉好之後"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ⑤ 報表、⑥ 串流.** 這一頁講 `streamize` 交回來的東西怎麼用, 包括誰保管 state、換了權重哪些會跟著變, 以及報表的數字從哪裡來.
+:::
+
+`streamize` 跑完, 手上拿到一個結果. 裡面有 [4-9](09_builder.qmd) 的兩張 graph, forward graph 平常每次 feed 用, flush graph 最後一次用; 也有 [4-8](08_state_spec.qmd) 算出的每份 state 的規格, 和一份報表.
+可是原本的模型還在. 之後換了它的權重, 轉好的結果要不要重新轉一次? 報表說 working buffer 116 bytes, 這個數字又是怎麼來的?
+
+## 直覺: 結果和原模型綁在一起
+
+轉換的結果不是模型的複本. 兩張 graph 裡包著的就是原模型的 module, 每次呼叫才去讀它們現在的權重 ([4-10](10_recipe.qmd)). 所以原模型的權重怎麼換, 串流就跟著怎麼換, 不用重新轉換.
+結果本身也不保管 state. state 是 graph 的輸入和輸出, 由 runner 保管 (4-9). 一條序列從 runner 準備好開始時的 state 開始, 一路 feed, 最後 flush; flush 完 runner 自動重設, 準備下一條.
+
+例外是少數在轉換時就**算成值**的東西. [4-1](01_capture.qmd) 看過一個例子. trace 時讀 buffer 不會得到替身, 所以只用 buffer 算出來的東西, 例如 `-self.slopes`, 在 trace 的當下就算完了, graph 裡只剩一份凍結的副本. 原模型的 buffer 之後改了, 副本不會跟著變. 有幾種改寫 (例如第 5 章量化模型的 transposed conv) 也會從權重算出這種副本.
+這種副本工具跟不上, 但抓得到. 轉換時它把副本的來源和當時的值記下來; 每條序列開始時比對一次, 來源變了就報錯, 請你重新轉換, 不會默默用舊的值.
+
+## 定義
+
+[`StreamizeResult`]{.term #def-streamize-result}
+: `streamize` 傳回的東西. 裡面有 forward graph 與 flush graph、每份 state 的 [`StateSpec`](08_state_spec.qmd)、hop、報表, 以及凍結副本的清單. 它沒有權重的複本, 也不保管 state.
+
+[`StaleResultError`]{.term #def-stale-result-error}
+: 準備一條序列開始時的 state 時, 發現某份凍結副本的來源變了, 就拋這個錯, 指名那個 tensor. 這時要重新 `streamize`.
+
+[`Report`]{.term #def-report}
+: 結果裡的報表 (`res.analysis`, `print` 它就會印出來). 每個 node 一列, 加上 [min hop](../03_network/04_steady.qmd#def-min-hop)、[receptive field](../03_network/01_coordinates.qmd#def-rf)、[lookahead](../03_network/01_coordinates.qmd#def-lookahead)、[keeping buffer](../03_network/04_steady.qmd#def-keeping-buffer) 與 [working buffer](../03_network/04_steady.qmd#def-working-buffer). working buffer 是實際量的, 其他都是分析算出來的.
+
+## 圖: 一個結果的一生
+
+```{mermaid}
+%%| label: fig-lifecycle
+%%| fig-cap: "runner 準備開始時的 state 時會檢查凍結的副本, 也就是一建好 runner、以及每次 flush 完重設時. 換權重要在上一條序列 flush 完、下一條開始 feed 之前, 這時 state 裡沒有用舊權重算出的東西."
+flowchart LR
+  S["streamize"] --> R["StreamizeResult<br/>兩張 graph、state 規格、報表"]
+  R --> I["準備開始時的 state<br/>先檢查凍結的副本"]
+  I --> F["feed<br/>跑 forward graph"]
+  F --> F
+  F --> L["flush<br/>跑 flush graph"]
+  L -->|"runner 重設"| I
+  W["load_state_dict"] -.->|"上一條 flush 完、下一條 feed 之前"| I
+```
+
+## 報表: 哪些是算的, 哪些是量的
+
+第 3 章的小模型 (`r = x + Conv(k=3)(x)`, `y = r + ConvTranspose(k=4, s=2)(Conv(k=4, s=2)(r))`) 轉換之後, `print(res.analysis)` 的摘要是:
+
+```text
+min hop = 2 frames, hop = 2; S_out = 1; receptive field = 9 input frames; lookahead = 4 input frames
+keeping buffer = 36 bytes (steady), 45 bytes (max during warm-up)
+working buffer = 116 bytes (peak at node 'mul_2')
+```
+
+第一行來自 [4-7](07_analysis.qmd) 的第一趟分析, 第二行是 4-8 模擬出來的 state 大小加總, 都沒有真的跑模型.
+working buffer 不一樣. 它要看一次呼叫裡哪些中間結果同時活著, 還要看哪些 tensor 共用同一塊記憶體 ([3-4](../03_network/04_steady.qmd)), 所以 `streamize` 最後一步直接量. 它建一個 runner, 每次餵 hop 個 frame 先跑幾次, 讓 state 進入 steady state, 再跑一次呼叫, 記下每一步還活著的記憶體, 取最大值.
+
+所以報表的數字是對某一個 hop 說的. 同一個小模型傳不同的 hop:
+
+| hop | keeping buffer (steady) | working buffer |
+|---|---|---|
+| 2 | 36 bytes | 116 bytes |
+| 4 | 36 bytes | 180 bytes |
+| 8 | 36 bytes | 308 bytes |
+
+呼叫之間要留的 state 不變, 一次呼叫裡要放的中間結果則跟著 chunk 變大. 部署時要用的 hop 和轉換時傳的不一樣的話, working buffer 要用部署的 hop 重新轉換一次再看. 量的也只是 PyTorch eager 的一次呼叫, 交給其他後端時, 記憶體怎麼配置是那個後端的事 (5-3).
+
+## 在 streamization 裡長這樣
+
+`StreamizeResult` 在 `streamization/temporal.py`. 它借用原模型的 tensor, 自己存的只有規格和凍結清單:
+
+```python
+@dataclass
+class StreamizeResult:
+    forward_gm: torch.fx.GraphModule
+    flush_gm: torch.fx.GraphModule
+    state_specs: list
+    hop: int
+    ...
+    baked: list            # (node, 原模型的 tensor, streamize 當時的值)
+```
+
+`init_state` 準備開始時的 state, 第一步就是比對凍結清單:
+
+```python
+def check_baked(self):
+    for node, live, then in self.baked:
+        if not same_values(live, then.to(live.device, live.dtype)):
+            raise StaleResultError(node, "a tensor that streamize() computed with has changed since, ...")
+```
+
+`streamization/runner.py` 的 `StreamRunner` 建好時、每次 flush 完, 都會呼叫 `init_state`:
+
+```python
+def reset(self):
+    self.states = self.result.init_state(self.batch_size, self.device, self.dtype)
+
+def flush(self, last=None):
+    ...
+    out = self.result.flush_gm(last, *self.states)
+    self.reset()
+    return out[0]
+```
+
+working buffer 由 `streamization/report.py` 的 `measure_working_buffer` 量, 先暖機再記錄一次呼叫:
+
+```python
+runner = result.runner()
+for _ in range(n_warmup):
+    runner.feed(x)                                   # x 是 hop 個 frame
+tracker = _LiveTracker(result.forward_gm)            # 逐 node 記下輸出佔的記憶體
+tracker.run(x, *runner.states)
+```
+
+## 常見誤解: 序列跑到一半換權重, 之後的輸出就是新模型的
+
+不是. state 裡存的東西, 是用舊的權重算出來的.
+
+兩層 $k=3, p=1$ 的 conv 串在一起, 權重全 1, 輸入 `1 2 ... 8`, offline 是 `9 18 27 36 ...`. 權重全換成 2 的話, offline 是 `36 72 108 144 ...`.
+串流先餵 `1 2 3 4`, 吐出 `9 18`. 這時第二層的 FIFO 裡存著第一層用舊權重算出的第 2、3 frame, `6 9`. 接著換成全 2, 再餵 `5 6 7 8`:
+
+- 第一層用新權重算出第 4 frame, $2 \times (3+4+5) = 24$.
+- 第二層的第 3 frame 是 $2 \times (6 + 9 + 24) = 78$, 第 4 frame 是 $2 \times (9 + 24 + 30) = 126$.
+
+接起來是 `9 18 78 126 180 216 216 144`. 第 3、4 frame 兩個模型都對不上. 要換權重的話, 等這條序列 flush 完再換, 下一條序列才會從頭照新模型算.
+
+## 一句話帶走
+
+> 轉換的結果借用原模型的權重, 所以換權重串流就跟著換; 例外是轉換時就先算好、寫死在 graph 裡的數字, 例如 `10 ** (gain_db / 20)` 算出的 10, 它不會跟著 `gain_db` 變, 所以工具在每條序列開始時檢查 `gain_db` 這類來源, 變了就報 `StaleResultError`, 要你重新轉換; 報表的 working buffer 是對傳進去的 hop 實際量的.
+
+到這裡, 一個模型從變成圖到串流跑完的整條路都走完了. 可是模型裡有它不認得的 op 時, 整條路在第一站就會停下來. 要教它一個新的 op, 得寫哪些東西? 那是 4-12 的事.

@@ -85,6 +85,8 @@ website:
             text: "4-9 一個 node 變成一小段圖"
           - href: 04_automation/10_recipe.qmd
             text: "4-10 每個 op 怎麼在接好的 buffer 上算"
+          - href: 04_automation/11_runtime.qmd
+            text: "4-11 轉好之後"
 
 format:
   html:

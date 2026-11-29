@@ -148,4 +148,4 @@ transposed conv 的 recipe 多傳回一樣東西. 它的 wrapper `StreamConvT` �
 
 > builder 管和時間有關的一切, recipe 只拿著接好的 buffer 把 op 算一次; recipe 包住原本的 module 而不改它、也不複製它, 所以使用者的模型不變, 換了權重串流也跟著換.
 
-兩張 graph 建好了, 轉換到這裡結束. 拿到結果之後, 誰保管 state? 權重換了哪些會跟著變、哪些不會? 報表裡記憶體的數字又是怎麼來的? 那是 4-11 的事.
+兩張 graph 建好了, 轉換到這裡結束. 拿到結果之後, 誰保管 state? 權重換了哪些會跟著變、哪些不會? 報表裡記憶體的數字又是怎麼來的? 那是 [4-11](11_runtime.qmd) 的事.

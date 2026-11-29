@@ -45,7 +45,7 @@ offline: 8 7 6 5 4 3 2 1
 [長度一致性檢查]{.term #def-length-check}
 : handler 填好 spec 之後, 工具用 spec 算出「輸入這麼長, 輸出該多長」, 再和 4-3 兩次 probe 實際量到的長度比. 對不上就丟 `AxisTrackingError`.
 
-後面的階段還有兩種錯誤, 輸入的 frame rate 對不上時的 `AlignmentError` ([4-7](07_analysis.qmd)), 以及轉換時算進圖裡的值之後又被改掉時的 `StaleResultError` ([4-1](01_capture.qmd) 提過, 4-11 細談).
+後面的階段還有兩種錯誤, 輸入的 frame rate 對不上時的 `AlignmentError` ([4-7](07_analysis.qmd)), 以及轉換時算進圖裡的值之後又被改掉時的 `StaleResultError` ([4-1](01_capture.qmd) 提過, [4-11](11_runtime.qmd) 細談).
 
 ## 圖: 一個 node 會在哪裡被攔下
 
