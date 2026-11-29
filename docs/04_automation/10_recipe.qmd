@@ -1,0 +1,151 @@
+---
+title: "4-10 | 每個 op 怎麼在接好的 buffer 上算"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ④ 建圖.** [4-9](09_builder.qmd) 講了 state 放在哪裡、一個 node 怎麼展開; 這一頁講展開之後中間「算」的那一步, 每種 op 在接好的 buffer 上怎麼算, 以及為什麼不能動到原本的 module.
+:::
+
+[4-9](09_builder.qmd) 把一層 $k=4, s=2, p=1$ 的 conv 展開成一小段. 先把 state 接在新的 frame 前面, 不滿 4 個 frame 時暫時補齊, 算 conv, 再切成這次吐出的和新的 state. 中間算 conv 那一步, padding 改成了 0, 因為左邊補的 0 已經在 FIFO 裡, 右邊的留到 flush 才補.
+
+可是原模型裡那層 conv 的 padding 是 1. padding 是 0 的 conv 從哪裡來? 換成 max pool、transposed conv, 這一步又各要怎麼算? builder 不可能認得每一種 op.
+
+## 直覺: builder 管時間, recipe 管怎麼算
+
+4-9 展開出來的那一小段, 大部分和 op 是什麼無關. 接上 state、算吐幾個 frame、不夠長時暫時補齊、切出輸出和新的 state、flush 時補右 padding, 這些只看 spec 裡的 $k$、$s$、$p_l$、$p_r$. 同一段做法, conv、pool、pad 都能用.
+
+真正和 op 有關的只有中間一步, 拿著接好、補好的 buffer, 把這個 op 算一次. 所以工具把展開拆成兩半:
+
+- **builder** 管所有和時間有關的事. 它把 buffer 準備好交出去, 拿回完整的輸出之後, 自己決定切哪一段、留哪一段.
+- **recipe** 只管算. 它拿到一個已經接好的 buffer, 照原本的 op 算一次, 傳回完整的輸出. 它看不到 state, 也不管這次吐幾個 frame.
+
+conv 的 recipe 要算的是「時間軸不補 padding 的同一層 conv」. 它不改原本的 module, 而是**包一層**. 新的 module 拿著原本那一層, 每次呼叫時借用它的權重、stride、dilation, 只有時間軸的 padding 換成 0.
+
+## 不這樣設計會怎樣
+
+**讓每個 op 自己管 state?** 這樣每種 op 都要自己寫一次接上、補齊、切開、flush 補右 padding, 還有 $k < s$ 時消耗不能超過 buffer 這類細節. 一個 op 漏掉一處的話, 那個 op 就會在某些切法下算錯.
+分成 **builder** 和 **recipe** 這兩半之後, conv、pool、pad、unfold 這些寫法共用同一段 `emit_window`, 時間的規則只寫一次、驗證一次. 使用者教工具一個新的 op 時 (4-12), recipe 只要寫算的那幾行, 也就不會寫錯 FIFO.
+flush 和平常不同的地方也都在 builder 裡, 所以同一個 recipe 建 forward graph 和 flush graph 時各跑一次, 內建的 recipe 沒有一個需要知道這次在建哪一張.
+
+**直接把原本的 module 改成 padding 0?** 原本的 module 是使用者的模型的一部分. 改了它的話, 串流是對的, 但使用者手上的 offline 模型從此也少補了 padding, 默默算出另一個結果.
+
+**複製一份再改?** 使用者的模型沒事了, 但權重變成兩份. 之後用 `load_state_dict` 換權重的話, 原模型換了, 串流還在用舊的那份.
+
+**所以我們選擇包一層.** 新的 module 裡存的是原本那個 module 本身, 不是它的複本. 原本的 module 一個欄位都沒改, 每次呼叫時才去讀它現在的權重, 所以權重怎麼換, 串流都跟著換.
+
+## 定義
+
+[recipe]{.term #def-recipe}
+: 一個 op 在串流裡「怎麼算」的規則. builder 把接好、補好的 buffer 交給它, 它在新的 graph 裡加上計算這個 op 的 node, 傳回完整的輸出. 它看不到 state, 也不切輸出. 和 [handler](05_handler.qmd#def-handler) 一樣登記在 [registry](05_handler.qmd#def-registry) 裡, 用 Kind 加上 handler 在 spec 裡留的類型名字來查.
+
+[`EmitCtx`]{.term #def-emitctx}
+: builder 交給 recipe 的東西. 裡面有準備好的 buffer (`ec.x`)、這個 node 的 [`TemporalSpec`](04_spec.qmd#def-temporal-spec) (包括 handler 留給 recipe 的 `recipe_args`)、原本的 module, 以及在新 graph 裡加 node、裝 module 的方法. 裡面沒有 state 和它的 `StateSpec`, 也沒有存放 module 的那個共用字典.
+
+[wrapper]{.term #def-wrapper}
+: recipe 用來包住原本 module 的薄薄一層 module, 例如 conv 的 `StreamConv`. 它存著原本的 module, 呼叫時借用它的權重與其他設定, 只把時間軸的 padding 改成 0.
+
+## 圖: builder 與 recipe 各管什麼
+
+用第 3 章小模型中間那一層 conv 來看 (`c2`, $k=4, s=2, p=1$). 它在 forward graph 裡展開成下面這一段, 只有中間那一格是 recipe 加的:
+
+```{dot}
+//| label: fig-split
+//| fig-cap: "橘框裡那一個 node 是 recipe 加的, 灰框裡其他的都是 builder 加的. recipe 拿到的是補好的 buffer `ec.x`, 交回完整的輸出, 切哪一段由 builder 決定. 它加的 `c2__stream` 是一個 wrapper, 虛線表示它借用原模型 `c2` 的權重, 不是複製一份."
+//| fig-width: 7
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.3; compound=true;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=13, color="#8c959f", margin="0.12,0.05"];
+  edge [color="#8c959f", arrowsize=0.6, fontname="Helvetica", fontsize=11, fontcolor="#57606a"];
+  subgraph cluster_b { label="builder"; fontname="Helvetica"; fontsize=13; color="#8c959f";
+    sin [label="state 輸入\ns2_c2_fifo"];
+    xin [label="這次的 r", shape=plaintext];
+    cat [label="cat\n接在新的 frame 前面"];
+    pad [label="不滿 4 個 frame 時\n暫時補到 4 個"];
+    len [label="算長度\n吐幾個、消耗幾個"];
+    out [label="narrow 前段\n這次吐出的"];
+    sout [label="narrow 後段\n新的 s2_c2_fifo"];
+    subgraph cluster_r { label="recipe"; fontname="Helvetica"; fontsize=13; color="#bc4c00"; style="rounded";
+      conv [label="c2__stream\n時間軸 padding 0", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    }
+  }
+  orig [label="原模型的 c2\n權重、stride、padding=1", style="rounded,dashed"];
+  sin -> cat; xin -> cat; cat -> pad;
+  pad -> conv [label=" ec.x"];
+  conv -> out [label=" 完整的輸出"];
+  cat -> len; len -> out; len -> sout; cat -> sout;
+  conv -> orig [style=dashed, arrowhead=none, label=" 借用"];
+}
+```
+
+## 常見誤解: 兩張 graph 各有一份 module, 權重存了兩份
+
+印出兩張 graph 裡的 module, 名字確實不一樣:
+
+```
+forward_gm: c1__stream, c2__stream, ct__stream, ct__bias
+flush_gm:   c1__stream_1, c2__stream_1, ct__stream_1, ct__bias_1
+```
+
+recipe 在建兩張 graph 時各跑一次, 每次都新包一個 wrapper, 所以有兩個 `c2` 的 wrapper. 可是 wrapper 裡沒有權重, 只存著原本的 module. `forward_gm.c2__stream.m`、`flush_gm.c2__stream_1.m` 和原模型的 `c2` 是同一個物件, 兩張 graph 加起來用到的參數, 也正好是原模型的那 6 個 tensor.
+
+名字多了 `_1`, 是因為兩張 graph 的 module 放在同一個字典裡 (4-9 的 `root`), 同名的話會互相蓋掉. 所以 `EmitCtx` 不讓 recipe 直接碰這個字典, 只給一個 `new_module`, 名字撞到時自動加上編號.
+
+## 在 streamization 裡長這樣
+
+handler 填 spec (`TemporalSpec`) 時, 會在 `recipe_args` 留一張字條給 recipe. 小模型的 `c2` 留的是
+
+```python
+{'type': 'conv_module', 'nd': 1, 'target': 'c2'}
+```
+
+builder 用 Kind 加上 `type` 查到 recipe, 並交給它補好的 buffer. 在 `streamization/builder.py` 的 `emit_window` 裡, 只有中間這一行和 op 有關:
+
+```python
+buf = self.cat([self.state_in[st.name], x], t)
+...                                                  # flush 時補右 padding、算長度、暫時補齊
+y_full = self.emit_window_compute(n, spec, pb)       # 交給 recipe
+self.env[n] = self.narrow(y_full, t, 0, n_out)
+...                                                  # 切出新的 state
+```
+
+中間那一行的 `emit_window_compute` 就是兩邊交接的地方. 它用 Kind 和 `type` 查出 recipe, 再把補好的 buffer `pb` 包成 `EmitCtx` 交過去:
+
+```python
+def emit_window_compute(self, n, spec, pb):
+    recipe = lookup_recipe(Kind.WINDOW, spec, n)
+    return recipe(self._emit_ctx(n, spec, pb))
+```
+
+conv 的 recipe 在 `streamization/registry/recipes/builtin.py`, 只有包一層和加一個 node:
+
+```python
+def conv_module(ec: EmitCtx):
+    c = ec.recipe_args
+    m = ec.submodule(c["target"])
+    name = ec.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ec.ki))
+    return ec.call_module(name, (ec.x,))
+```
+
+wrapper 在 `streamization/wrappers.py`. `zero_time` 只把時間那一維的 padding 改成 0, 其他維照舊. 例如 2D conv 在 (頻率, 時間) 各補 1 的話, 會變成 `(1, 0)`, 頻率那一維還是補 1:
+
+```python
+class StreamConv(nn.Module):
+    def __init__(self, m, nd, ki):
+        self.m = m                                   # 原本的 module, 不是複本
+        self.pad = zero_time(m.padding, nd, ki)
+        ...
+    def forward(self, x):
+        m = self.m                                   # 每次呼叫時才讀權重
+        return _CONV[self.nd](x, m.weight, m.bias, m.stride, self.pad, m.dilation, m.groups)
+```
+
+transposed conv 的 recipe 多傳回一樣東西. 它的 wrapper `StreamConvT` 算的是不含 bias 的結果, bias 另外包成 `AddBias` 交回給 builder. 因為 bias 要等重疊相加完、確定吐出之後才加 ([2-4](../02_one_op/04_output.qmd)), 什麼時候吐出是 builder 的事.
+
+不是每種 Kind 都有 recipe. pointwise 這類原樣照抄; RNN、scan、crop 和合流的 delay line 由 builder 自己寫完, 因為它們要算的東西就是 state 本身. 用到 recipe 的只有 `WINDOW`、`CONVT` 和 `UPSAMPLE` 三種.
+
+## 一句話帶走
+
+> builder 管和時間有關的一切, recipe 只拿著接好的 buffer 把 op 算一次; recipe 包住原本的 module 而不改它、也不複製它, 所以使用者的模型不變, 換了權重串流也跟著換.
+
+兩張 graph 建好了, 轉換到這裡結束. 拿到結果之後, 誰保管 state? 權重換了哪些會跟著變、哪些不會? 報表裡記憶體的數字又是怎麼來的? 那是 4-11 的事.

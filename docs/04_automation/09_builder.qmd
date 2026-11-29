@@ -3,7 +3,7 @@ title: "4-9 | 一個 node 變成一小段圖"
 ---
 
 ::: {.callout-note appearance="simple" icon=false}
-**pipeline 階段 ④ 建圖.** 這一頁講分析的結果怎麼變成兩張能跑的 graph, 以及 state 放在哪裡; 每個 op 在接好的 chunk 上怎麼算, 是 4-10 的事.
+**pipeline 階段 ④ 建圖.** 這一頁講分析的結果怎麼變成兩張能跑的 graph, 以及 state 放在哪裡; 每個 op 在接好的 chunk 上怎麼算, 是 [4-10](10_recipe.qmd) 的事.
 :::
 
 [4-8](08_state_spec.qmd) 結束時, 工具知道了每個 node 對時間做什麼、每份 state 長什麼樣子. 可是這些都還只是描述, 沒有一行能跑的程式.
@@ -125,7 +125,7 @@ def forward(self, x, s0_c1_fifo, s1_add_sync_x, s2_c2_fifo, s3_ct_tail, s4_ct_dr
 
 不會. forward graph 是一個沒有記憶的函式, 同樣的 chunk 和同樣的 state 傳進去, 就得到同樣的結果. 記得上一次的是 runner, 它每次 feed 都把 graph 傳回的 state 存起來, 下一次再傳進去.
 
-所以同一個轉換結果可以同時開好幾個 runner. 把兩條各 40 個 frame 的序列交錯著餵, 每次各 4 個 frame, 兩條都和各自的 offline 結果完全相同. 權重也不是複本, 新 graph 裡包著的就是原模型的 module (怎麼包是 4-10 的事), 轉換之後 `load_state_dict` 換了權重, 串流也跟著換.
+所以同一個轉換結果可以同時開好幾個 runner. 把兩條各 40 個 frame 的序列交錯著餵, 每次各 4 個 frame, 兩條都和各自的 offline 結果完全相同. 權重也不是複本, 新 graph 裡包著的就是原模型的 module (怎麼包是 [4-10](10_recipe.qmd) 的事), 轉換之後 `load_state_dict` 換了權重, 串流也跟著換.
 
 ## 在 streamization 裡長這樣
 
@@ -168,4 +168,4 @@ def feed(self, chunk):
 
 > builder 照原本的 graph 抄兩份, 把有 state 的 node 展開成「接上、算、切成輸出與新 state」; state 走 graph 的輸入輸出, 由 runner 保管, 最後一次呼叫則跑另一份補上右 padding 的 flush graph.
 
-展開時「算」那一步, 每種 op 要怎麼在接好的 buffer 上算, 又不能動到原本的 module? 那是 4-10 的事.
+展開時「算」那一步, 每種 op 要怎麼在接好的 buffer 上算, 又不能動到原本的 module? 那是 [4-10](10_recipe.qmd) 的事.

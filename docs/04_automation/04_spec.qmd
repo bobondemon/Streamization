@@ -25,7 +25,7 @@ title: "4-4 | 用什麼描述一個 op"
 
 **為什麼不少分幾類?** 每一類至少有一件事和其他類不同. 例如 upsample 和 transposed conv 都讓 frame 變多, 但 transposed conv 會重疊相加, 要記[尾巴](../02_one_op/04_output.qmd#def-tail), upsample 不用; 從頭 crop 和從尾 crop 都丟 frame, 一個要記還要丟幾個 frame, 一個要[暫扣](../02_one_op/04_output.qmd#def-hold).
 
-**刻意不記什麼?** 權重、channel 數、做 max 還是做平均、用哪個 activation, 這些都是「算什麼」. 串流時, 工具把 FIFO 和新的 chunk 接好, 再交給原本的 op 去算 (4-10), 所以不需要知道. 唯一的例外是會影響 state 內容的東西, 例如 max pool 補的是 $-\infty$, 這要記, 因為 FIFO 的[初始內容](../02_one_op/02_fifo.qmd#def-initial-content)就是它.
+**刻意不記什麼?** 權重、channel 數、做 max 還是做平均、用哪個 activation, 這些都是「算什麼」. 串流時, 工具把 FIFO 和新的 chunk 接好, 再交給原本的 op 去算 ([4-10](10_recipe.qmd)), 所以不需要知道. 唯一的例外是會影響 state 內容的東西, 例如 max pool 補的是 $-\infty$, 這要記, 因為 FIFO 的[初始內容](../02_one_op/02_fifo.qmd#def-initial-content)就是它.
 
 ## 定義
 
