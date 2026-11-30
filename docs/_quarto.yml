@@ -11,6 +11,7 @@ project:
     - 02_one_op/*.qmd
     - 03_network/*.qmd
     - 04_automation/*.qmd
+    - 05_deploy/*.qmd
 
 engine: markdown
 
@@ -91,6 +92,10 @@ website:
             text: "4-12 教它一個新的 op"
           - href: 04_automation/13_trust.qmd
             text: "4-13 怎麼相信它是對的"
+      - section: "5 離裝置還差什麼"
+        contents:
+          - href: 05_deploy/index.qmd
+            text: "第 5 章概覽"
 
 format:
   html:

@@ -150,7 +150,7 @@ flowchart TD
 
 | 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
 |---|---|---|---|---|---|---|
-| `index` | 離裝置還差什麼? | | mermaid | | | ⬜ |
+| `index` | 離裝置還差什麼? | 量化、後端 | mermaid: 官方模型到裝置 | | 三件事 (官方程式不是為串流寫的、不是 float32、不是 PyTorch), 各配一個 examples 的實測數字 (Demucs 手寫串流版 SNR 7.7 dB; 量化 GTCRN 824 段 335 段逐 bit 相同; XNNPACK eager warm-up 20 段 3 段相同, 全在後端 20 段) | ✅ |
 | `01_adapt` | 真實模型要先改什麼? | adapter、合法長度、export | dot: 核心與膠水 | `export_for_streaming` | Demucs、GTCRN 各一段; 動態時間軸 | ⬜ |
 | `02_quantize` | 量化後還會一樣嗎? | q/dq、校準、integer state | dot: 存 int8 | `_assign_int_states` | 基準換成量化後的 offline; 哪些 observer 與切法無關; q/dq 捨入 | ⬜ |
 | `03_backend` | 怎麼交給後端? | static graph、lowering、sub-pixel 改寫 | mermaid: 流程 | `export_steady` | 逐 bit 相同的條件: 同 backend 且含 warm-up; flush 仍是 eager | ⬜ |
