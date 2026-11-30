@@ -96,6 +96,8 @@ website:
         contents:
           - href: 05_deploy/index.qmd
             text: "第 5 章概覽"
+          - href: 05_deploy/01_adapt.qmd
+            text: "5-1 真實模型要先改什麼"
 
 format:
   html:

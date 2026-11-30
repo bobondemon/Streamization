@@ -151,7 +151,7 @@ flowchart TD
 | 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
 |---|---|---|---|---|---|---|
 | `index` | 離裝置還差什麼? | 量化、後端 | mermaid: 官方模型到裝置 | | 三件事 (官方程式不是為串流寫的、不是 float32、不是 PyTorch), 各配一個 examples 的實測數字 (Demucs 手寫串流版 SNR 7.7 dB; 量化 GTCRN 824 段 335 段逐 bit 相同; XNNPACK eager warm-up 20 段 3 段相同, 全在後端 20 段) | ✅ |
-| `01_adapt` | 真實模型要先改什麼? | adapter、合法長度、export | dot: 核心與膠水 | `export_for_streaming` | Demucs、GTCRN 各一段; 動態時間軸 | ⬜ |
+| `01_adapt` | 真實模型要先改什麼? | adapter、膠水、合法長度、動態時間軸 (export 見 4-1) | dot: 核心與膠水 | `DemucsStreamable.forward`、`export_for_streaming` | 官方 Demucs 的三個錯誤 (`max(length, 1)`、`*other, time = x.shape`、`std`); 每一步問「什麼時候算得出來」分四種; 合法長度的手算 (conv k=2 s=2 + convT, `1..5`, 結尾 feed 一個 0); GTCRN 的四個等價改寫與沿頻率的雙向 GRU; export 寫死 `reshape(h, [2, -1, 16])`, 錯在下游 GRU 才報; 常見誤解: 膠水搬到外面就解決了 (824 段 VoiceBank-DEMAND 比官方手寫串流版: Demucs 工具轉的 128.5 dB 用的是整段標準差, 官方版 20.2 dB, 拿掉正規化仍 47.4 dB; GTCRN 兩者都約 137 dB; 沒有一段逐 bit 相同, float64 下 4.4e-14) | ✅ |
 | `02_quantize` | 量化後還會一樣嗎? | q/dq、校準、integer state | dot: 存 int8 | `_assign_int_states` | 基準換成量化後的 offline; 哪些 observer 與切法無關; q/dq 捨入 | ⬜ |
 | `03_backend` | 怎麼交給後端? | static graph、lowering、sub-pixel 改寫 | mermaid: 流程 | `export_steady` | 逐 bit 相同的條件: 同 backend 且含 warm-up; flush 仍是 eager | ⬜ |
 
