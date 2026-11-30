@@ -1,0 +1,154 @@
+---
+title: "第 4 章概覽 | 工具怎麼自己算出來"
+---
+
+前三章的數字都是我們看著模型手算的, 包括一個 conv 的 FIFO 要留幾個 frame ([2-2](../02_one_op/02_fifo.qmd))、每個 node 的 $[S, a, b]$ ([3-1](../03_network/01_coordinates.qmd#def-sab))、
+收到 $T$ 個 frame 時能吐幾個 frame ([3-2](../03_network/02_counts.qmd))、分支要等多久 ([3-3](../03_network/03_branches.qmd))、每次該餵多少 ([3-4](../03_network/04_steady.qmd)).
+可是 `streamize` 拿到的只有一個 `nn.Module` 和一筆範例輸入. 沒有人告訴它模型裡有哪些 op, 它怎麼把這些數字算出來, 還生出一個新的模型?
+
+## 如果請一位同事來手改
+
+想像你把模型交給一位同事, 請他改成串流版. 他大概會這樣做:
+
+1. 先讀程式, 畫出資料怎麼流, 順便把容易看錯的寫法改清楚.
+2. 一個一個 op 看過去, 判斷它對時間軸做了什麼, 是 pointwise、視窗, 還是會改變長度?
+3. 拿出第 3 章的方法, 算出要等多久、每個地方要記幾個 frame.
+4. 動手改寫, 讓每個 op 先接上記住的 frame 再算, 算完留下下次要用的.
+5. 實際跑一跑, 量一下記憶體.
+
+工具做的是同一件事, 順序也一樣. 差別在於它不能靠「看得懂」, 每一步都得有明確的規則, 規則不夠用時還得知道要停下來.
+
+[第 3 章](../03_network/index.qmd)把模型比成一條產線, 工具自己其實也是一條. 這種一個階段吃上一個階段的產物、依序往下做的流程, 稱為 [pipeline]{.term #def-pipeline}.
+
+## 六個階段
+
+| 階段 | 做什麼 | 回答的問題 | 產物 | 子章節 |
+|---|---|---|---|---|
+| ① 抓圖與整理 | 把 Python 程式變成 [graph](../03_network/01_coordinates.qmd#def-graph), 把原地修改 (例如 `x += y`) 這類會誤導後面的寫法改成等價的形式 | 模型算了什麼? | 整理過的 graph (`GraphModule`) | 4-1、4-2 |
+| ② 看懂每個 op | 換幾種長度試跑, 找出時間軸; 再查表得知每個 op 對時間做什麼 | 每個 op 對時間做了什麼? | 每個 node 一份描述 (`TemporalSpec`) | 4-3 到 4-6 |
+| ③ 分析 | 算出第 3 章的那些數字 | 要等多久、記多少? | 每個 node 的 $[S, a, b]$, 以及每份 [state](../01_problem/01_boundary.qmd#def-state) 的規格 (`StateSpec`) | 4-7、4-8 |
+| ④ 建圖 | 照分析的結果, 把每個 node 換成一小段會讀寫 state 的運算 | 每次呼叫要算什麼? | 兩張新的 graph, feed 時跑的 `forward_gm` 與 flush 時跑的 `flush_gm` | 4-9、4-10 |
+| ⑤ 報表 | 實際跑幾次, 量出記憶體 | 實際要多少記憶體? | 報表 (`Report`), 和兩張 graph 一起成為 `streamize` 的回傳值 | 4-11 |
+| ⑥ 串流 | runner 保管 state, 每次 feed 跑一次 `forward_gm`, 最後 flush 跑 `flush_gm` | 怎麼一段一段跑? | 一段一段的輸出 | 4-11 |
+
+前五個階段都在 `streamize` 裡, 呼叫一次就跑完; 第六個階段是轉換之後, 每條序列各跑一次.
+
+```{mermaid}
+%%| label: fig-pipeline
+%%| fig-cap: "streamize 的 pipeline. 實線在 streamize 裡跑完, 虛線是轉換之後才發生的事."
+flowchart TD
+    M["offline 模型<br/>nn.Module, 或已經轉好的 graph"]
+    G["整理過的 graph"]
+    I["每個 node 對時間做什麼"]
+    A["要等多少、記多少"]
+    B["forward_gm + flush_gm"]
+    R["streamize 的回傳值<br/>兩張 graph + 報表"]
+    Y["一段一段的輸出"]
+
+    M -->|"① 抓圖與整理"| G
+    G -->|"② 看懂每個 op"| I
+    I -->|"③ 分析"| A
+    A -->|"④ 建圖"| B
+    B -->|"⑤ 報表"| R
+    R -.->|"⑥ 串流: runner 的 feed / flush"| Y
+```
+
+## 走一遍: 第 1 章那顆 conv {#sec-walkthrough}
+
+用最小的模型看每個階段實際交出什麼. 模型是一層 conv, kernel size 3、左右 padding 各 1、權重全 1、沒有 bias, 所以每個 frame 輸出就是自己和左右鄰居的和.
+輸入是 1 到 8, offline 的輸出是 `3 6 9 12 15 18 21 15`.
+
+`streamize` 平常一次跑完, 這裡把前四個階段拆開來呼叫:
+
+```python
+conv = torch.nn.Conv1d(1, 1, 3, padding=1, bias=False).eval()
+torch.nn.init.ones_(conv.weight)                  # 權重全 1
+x = torch.arange(1., 9.).view(1, 1, 8)            # 輸入 1..8
+
+gm = symbolic_trace(conv)                         # ① 抓圖與整理
+infos = classify_graph(gm, x, time_dim=-1)        # ② 看懂每個 op
+an = analyze(gm, infos)                           # ③ 分析
+fwd, fls = build_graphs(gm, an)                   # ④ 建圖
+res = streamize(conv, x, time_dim=-1)             # ①到④再加 ⑤, 一次做完
+```
+
+**① 抓圖.** `print(gm.graph)` 印出 4 個 node, 依序是輸入、權重、conv 與輸出. 這顆 conv 沒有需要整理的寫法, 整理之後還是這 4 個.
+
+```text
+%input_1 : torch.Tensor [num_users=1] = placeholder[target=input]
+%weight : [num_users=1] = get_attr[target=weight]
+%conv1d : [num_users=1] = call_function[target=torch.conv1d](args = (%input_1, %weight, None, (1,), (1,), (1,), 1), kwargs = {})
+return conv1d
+```
+
+**② 看懂每個 op.** `infos["conv1d"].spec` 說它是視窗寬度 3、stride 1、左右 padding 各 1 的視窗, 正是 [2-1](../02_one_op/01_window.qmd) 的描述.
+工具換了長度和 batch 各試跑一次, 才認出時間是哪一維; 怎麼試、試不出什麼, 留給 4-3.
+
+```text
+TemporalSpec(kind=<Kind.WINDOW: 'window'>, time_dim=2, k_eff=3, s=1, pl=1, pr=1, pad_value=0.0, ...)
+```
+
+**③ 分析.** conv 的 $[a, b] = [-1, 1]$, min hop 是 1. 它有一份 FIFO, 一開始放 1 個 frame 0 (就是左 padding), 之後固定留 2 個 frame.
+
+```text
+StateSpec(name='s0_conv1d_fifo', owner='conv1d', role='fifo', ..., init_frames=1, init_value=0.0, steady_frames=2, max_frames=2, ...)
+```
+
+**④ 建圖.** `print(fwd.code)` 的重點只有幾行 (其餘是取權重、計算長度與釋放變數). 先把記住的 frame 接在新來的前面, conv 的 padding 從 `(1,)` 變成 `(0,)`, 因為左邊的 0 已經在 FIFO 裡;
+算完之後切成兩段, 前段是這次吐出的, 後段留給下一次. `flush_gm` 幾乎一樣, 只多了在右邊補 1 個 frame 0, 也就是這層自己的右 padding.
+
+```python
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    ...
+    conv1d = torch.conv1d(pad, weight, None, (1,), (0,), (1,), 1)
+    narrow = conv1d.narrow(2, 0, max_1)
+    ...
+    narrow_1 = cat.narrow(2, max_1, sub_2)
+    return (narrow, narrow_1)
+```
+
+**⑤ 報表.** `print(res.analysis)` 的最後三行. [keeping buffer](../03_network/04_steady.qmd#def-keeping-buffer) 是 2 個 frame 的 float32, 8 bytes; working buffer 是實際量出來的.
+
+```text
+min hop = 1 frames, hop = 1; S_out = 1; receptive field = 3 input frames; lookahead = 1 input frames
+keeping buffer = 8 bytes (steady), 8 bytes (max during warm-up)
+working buffer = 40 bytes (peak at node 'cat')
+```
+
+**⑥ 串流.** 每次餵 4 個 frame, 兩次 feed 再 flush, 吐出 `3 6 9`、`12 15 18 21`、`15`, 接起來就是 offline 的輸出.
+
+一顆 conv 每個階段都很單純. 接下來的子章節, 就是看模型複雜起來時, 每個階段要多處理什麼.
+
+## 這一章比較長
+
+這一章有 13 個子章節, 比前三章加起來還多. 前三章講的是「需要什麼」, 一個觀念一頁就說得完; 這一章講的是「工具怎麼自己得到」,
+每個階段除了怎麼做, 還要說明為什麼這樣設計、不這樣設計會怎樣, 以及它刻意拒絕哪些情況. 所以篇幅多了不少.
+
+幾個讀法上的建議:
+
+- 子章節分成 A 到 E 五組, 每組都可以分開讀. 每一頁開頭都會標出它在 pipeline 的哪個階段, 讀到一半不知道身在何處, 就回來看上面那張圖.
+- 只想把工具用好的話, 讀完上面的走一遍, 先看 4-6 (它什麼時候拒絕)、4-11 (轉好之後怎麼用) 與 4-12 (怎麼教它新的 op), 其他等需要時再回來.
+- 想改工具, 或想知道它憑什麼可信, 就照順序讀.
+
+## 本章地圖
+
+沒有連結的子章節還在撰寫中, 寫好之後會補上.
+
+| 組 | 子章節 | 回答的問題 | 為什麼在意 |
+|---|---|---|---|
+| A 看懂模型 | [4-1 把模型變成圖](01_capture.qmd) | 工具怎麼知道模型裡有哪些 op? | 在圖上改寫, 你的 `forward` 一行都不用動 |
+| | [4-2 先把圖整理好](02_normalize.qmd) | `x += y` 這類寫法, 為什麼會讓圖說謊? | 不先整理, 後面會照著錯的圖算; 改寫成已會串流的形式, 就不必多支援一種 op |
+| | [4-3 時間軸在哪一維](03_probe.qmd) | 只看 shape, 怎麼知道哪一維是時間、每個 op 讓長度怎麼變? | 靠試跑而不是 op 名稱, 才不會被沒見過的寫法騙; 也得知道試跑看不到什麼 |
+| B 描述每個 op | [4-4 用什麼描述一個 op](04_spec.qmd) | 幾百種 op, 要用什麼共同的格式描述它們對時間做的事? | 記得太少算不對, 記得太多每加一個 op 都要改 pipeline |
+| | [4-5 規則寫在哪, 誰說了算](05_handler.qmd) | 每種 op 的規則放在哪? 同一個 op 有好幾條規則時聽誰的? | op 的知識和 pipeline 分開, 加新 op 才不必改核心 |
+| | [4-6 為什麼寧可拒絕](06_refuse.qmd) | 遇到不認得或做不到的 op 怎麼辦? | 猜錯不會報錯, 只會默默算錯 |
+| C 算出計畫 | [4-7 第一趟分析: 座標](07_analysis.qmd) | 怎麼一次算出每個 node 的 $[S, a, b]$? | 第 3 章手算的規則, 要變成程式能照著走的步驟 |
+| | [4-8 第二趟分析: state 要多大](08_state_spec.qmd) | 有了 $[S, a, b]$, 為什麼還要模擬每個 $T$ 的 frame 數? | state 算小了, 串流就是錯的 |
+| D 造出串流模型 | [4-9 一個 node 變成一小段圖](09_builder.qmd) | 分析的結果怎麼變成真的能跑的 graph? 為什麼要兩張? | state 放在哪裡, 決定了誰來保管它、能不能交給別的後端去跑 |
+| | [4-10 每個 op 怎麼在接好的 buffer 上算](10_recipe.qmd) | 每種 op 在接上 state 的 chunk 上要怎麼算? | 要和原模型共用權重, 又不能改動它 |
+| | [4-11 轉好之後](11_runtime.qmd) | 誰保管 state? 權重更新了怎麼辦? 報表的數字怎麼來的? | 用錯會拿到過時的結果; 記憶體的數字要拿去部署 |
+| E 擴充與驗證 | [4-12 教它一個新的 op](12_extend.qmd) | 模型裡有它還不認得的 op, 要寫哪些東西? | 這是最常需要自己動手的地方 |
+| | [4-13 怎麼相信它是對的](13_trust.qmd) | 測試要怎麼寫, 才抓得到串流的錯? | 「串流 = offline」在兩邊一起錯時看不出來 |
+
+A 到 D 剛好沿著 pipeline 往下走, E 則是站在外面, 看怎麼替它加東西、怎麼檢查它.

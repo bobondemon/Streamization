@@ -13,6 +13,7 @@
 4. **文風照 <https://bobondemon.github.io/>.** 動機開場、口語但精確、半形標點、中英術語並列、先 toy example 再公式、偶爾反問.
    時間軸上的一格一律寫 frame, 不寫「幀」. 指個數時加「個」(`1 個 frame`、`$T$ 個 frame`、`一個 frame`、`幾個 frame`); 指位置時不加 (`第 5 frame`、`第 $j$ frame`).
    不用「xxx: yyy」讓後半句補充前半句, 改寫成「xxx, 即 yyy」或口語一點的「xxx, 可以看到 yyy」. 標題 (`直覺: ...`)、粗體標籤開頭的條列、定義清單, 以及引出列表或表格的冒號不在此限.
+   假設的條件要標出來. 前半句是假設、後半句是結果時, 用「…的話」「如果…」或「…時」標明, 不要只用逗號把兩句並排, 否則前半句讀起來像在陳述事實. 例如「$T_{\max}$ 太短, steady state 那一格還在 warm-up 裡」要寫成「$T_{\max}$ 太短的話, ...」.
 5. **圖**: 結構與資料流用 Graphviz (`{dot}`), 流程與時序用 Mermaid (`{mermaid}`). 例子的序列畫完整, 無關的 frame 畫淡, 不要只截切口附近.
 6. **先局部, 後全域.** 先懂一個 op 記什麼, 才談 [S,a,b]; 先懂觀念, 才看工具怎麼自動化.
 7. sidebar 與 render 清單只列已寫好的頁面; 還沒寫的章節在內文標「撰寫中」, 不放連結.
@@ -73,9 +74,10 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 
 ## 4 自動化 `04_automation/`
 
-### 概覽: 六階段 pipeline
+### 概覽: 六階段 pipeline ✅
 
-先用一張表白話定義每個階段與產物, 再放圖, 最後用第 1 章那顆 conv 走一遍, 展示每個階段實際得到什麼.
+`index`: 承接 (前三章手算, 工具只拿到 module 與範例輸入) → 請同事手改的五個步驟 → 名詞 pipeline → 六階段表 (白話定義每個階段與產物) → 圖 → 用第 1 章那顆 conv 走一遍 (每個階段實際印出什麼) → 這一章比較長 (13 頁, 分組讀法) → 地圖.
+概覽只用白話與程式符號 (`TemporalSpec`、`StateSpec` ...) 描述產物; probe、handler、recipe、builder 等名詞留給各子章定義. 子章節寫好後, 把地圖裡的標題換成連結.
 
 ```{mermaid}
 flowchart TD
@@ -110,39 +112,39 @@ flowchart TD
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ⬜ |
-| `02_normalize` | 先把圖整理好 | 圖為什麼會「說謊」(in-place); 為什麼先改寫成已會串流的形式, 而不是多支援一種 op | 正規化、alias、等價改寫 | dot: 寫入前後 | `out_of_place`、`positions_as_frame_index` | ⬜ |
-| `03_probe` | Probe: 時間軸在哪 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ⬜ |
+| `01_capture` | 把模型變成圖 | 為什麼在圖上轉換, 而不是手改 `forward` | tracing、GraphModule、symbolic trace 與 export | dot: 程式與圖 | `symbolic_trace` | ✅ |
+| `02_normalize` | 先把圖整理好 | 圖為什麼會「說謊」(in-place); 為什麼先改寫成已會串流的形式, 而不是多支援一種 op | 正規化、alias、等價改寫 | dot: 寫入前後 | `out_of_place`、`positions_as_frame_index` | ✅ |
+| `03_probe` | 時間軸在哪一維 | 為什麼靠試跑而不是看 op 名稱; 為什麼是 2L, 還要 B+1; probe 看不到什麼 | probe、ShapeRuns、time_dim、length_step | dot: 兩次 shape | `_varying_dim` | ✅ |
 
 **B 描述每個 op**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `04_spec` | TemporalSpec | 幾百種 op 為什麼只需要 11 種 Kind; spec 記什麼、刻意不記什麼 | Kind、TemporalSpec | dot: 多對少 | `Kind`、`TemporalSpec` | ⬜ |
-| `05_handler` | Handler 與 registry | 「對時間做什麼」為什麼和 pipeline 分開; 多條規則時誰贏 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ⬜ |
-| `06_refuse` | 拒絕也是一種設計 | 為什麼不猜; 數學上不行、state 無界、只是還沒做, 三者差在哪; 支援範圍分類表 | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | mermaid: 判斷 | `_check` | ⬜ |
+| `04_spec` | 用什麼描述一個 op | 上千種寫法為什麼只需要 11 種 Kind (四件事: 座標、計數、state、怎麼接; 為何不多分、不少分); spec 記什麼、刻意不記什麼 (算什麼交給原本的 op, 例外是補的值); 兩個 conv 同一份 spec; 常見誤解: Kind 跟著 node 走, 不跟著 op 名字 | Kind、TemporalSpec | dot: 多對少; 11 種 Kind 對照表 | `Kind`、`TemporalSpec`、`_pass_rf` 的 WINDOW 分支 | ✅ |
+| `05_handler` | 規則寫在哪, 誰說了算 | 「對時間做什麼」為什麼和 pipeline 分開 (加 op 不改 pipeline、使用者能加、查不到就報錯); 多條規則時誰贏 (四級 10/20/30/40, 同級後登記的贏, 和登記順序無關); 查 conv、relu、reshape (大名單 vs 內建 `_view`)、logit 查不到; 使用者那一級蓋得過拒絕, flip 登記成 pointwise 會串錯, 要用 `verify_equivalence`; 常見誤解: 自訂 module 沒變成 leaf, 登記的 handler 用不到 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ✅ |
+| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜 (猜錯默默算錯, flip 的例子; 不做近似); 要等到最後、state 無界、還沒做三類, 加上不認識與時間軸追丟; 支援範圍分類表 (同是左邊 padding, reflect 屬還沒做、circular 要等到最後); 拒絕看時間軸不看名字 (einsum 只用在權重是 CONST); 長度檢查抓到誤登記的 conv; 常見誤解: 通過長度檢查 spec 就對 (flip、pl/pr 寫反) | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | dot: 一個 node 經過的關卡 | `forbidden`、`_check` | ✅ |
 
 **C 算出計畫**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `07_analysis` | Analysis 第一趟: 座標 | 為什麼正向走一次就夠; rate 不合時怎麼發現 | analysis、NodeInfo、AlignmentError | dot: 逐 node 傳遞 | `_pass_rf` | ⬜ |
-| `08_state_spec` | Analysis 第二趟: StateSpec | 為什麼有了 [S,a,b] 還要模擬 frame 數; init、steady、max 為何是三個數; 模擬範圍不夠會怎樣 | frame 數模擬、StateSpec、state role、模擬範圍 | dot: 三個大小 | `StateSpec`、`_pass_counts` | ⬜ |
+| `07_analysis` | 第一趟分析: 座標 | 為什麼正向走一次就夠 (fx 的 node 順序輸入在前, 遞迴在 node 裡面, graph 沒有環); 不這樣設計會怎樣 (用梯度量會跟著權重走, `[0, 1, 0]` 的 conv 量成 RF 1; float 存 $S$ 拿不到分子, 2/3 的分子變 16 位數, 所以用 `Fraction`); 小模型逐 node 走一遍, 走完就有 min hop、RF、lookahead; rate 不合只有這一趟看得出來 (`Conv(k=1,s=2)(x) + Conv(k=5)(x)` 在 8、9 個 frame 長度剛好相同, 通過 probe 與長度檢查); 常見誤解: $a=-\infty$ 就串流不了 (GRU + conv 的 RF 無限, keeping 48 bytes) | analysis、趟 (pass)、NodeInfo、AlignmentError | dot: 逐 node 傳遞; dot: rate 不合 | `analyze`、`_pass_rf`、`_time_inputs` | ✅ |
+| `08_state_spec` | 第二趟分析: state 要多大 | 為什麼有了 [S,a,b] 還要模擬 frame 數 (state 大小只看 $T$, 16 個 frame 的 32768 種切法只有 17 個 $T$; 不從 [S,a,b] 推、不真的切開跑、不寫成分段公式); state role 對照表 (fifo / sync / tail / drop / hold / acc / h、c); sync 只在範圍內真的多出 frame 時才開; init、steady、max 各從哪裡來、給誰用 (init 是 spec 決定、`init_state` 用; steady 是 $T_{\max}$ 那格; max 是整個陣列, 涵蓋任何切法; 後兩個只進報表; `F.pad(x, (4, 0))` 的 init 比 max 大, 報表漏算); $T_{\max}$ 的估法與已知漏洞 (crop 的等待不在 span 裡, `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` 不開 delay line; 轉換後留意 $T_{\max}$ 有沒有蓋過 warm-up, state 停在 $T_{\max}$ 是跡象, 沒有就傳較大的 hop); 常見誤解: 只模擬 64 個 frame 就只能串流 64 個 frame | frame 數模擬、模擬範圍、StateSpec、state role | dot: 小模型的 state; dot: 三個大小 | `analyze` 的 $T_{\max}$、`_pass_counts`、`_mk_state` | ✅ |
 
 **D 造出串流模型**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `09_builder` | Builder: 一個 node 變一小段圖 | 為什麼 state 走函式的輸入輸出; 為什麼同一份分析要建兩張圖 | builder、forward graph、flush graph | dot: 一變多 | `build_graphs` | ⬜ |
-| `10_recipe` | Recipe: 只管怎麼算 | 為什麼看不到 state; 為什麼要包一層而不能改原本的 module | recipe、EmitCtx、wrapper | dot: 分工 | `conv_module`、`StreamConv` | ⬜ |
-| `11_runtime` | 結果、runner 與報表 | 誰保管 state; 權重更新時哪些會跟著變; working buffer 為什麼用量的 | StreamizeResult、Report、StaleResultError | mermaid: 生命週期 | `StreamRunner.feed` | ⬜ |
+| `09_builder` | 一個 node 變成一小段圖 | 照原本的 graph 抄一份, 不碰時間的照抄、有 state 的展開成「接上、算、切成輸出與新 state」; 為什麼 state 走函式的輸入輸出 (存在模型裡就只能跑一條序列、要另寫清空、原地寫入讓 graph 說謊、不好交給後端); 為什麼同一份分析要建兩張圖 (graph 沒有 if; 平常那張不背最後一次的運算; flush 吃 forward 傳回的 state, 規格與權重都共用); 手算 $k=4, s=2, p=1$ 的 conv 餵 `1 2 3 4` 再 flush, flush 只多補右 padding 與 `min`; 長度在呼叫時量, 不寫死; 小模型 7 個 node 變 83 個; 常見誤解: 轉好的 graph 會記得上一次 (兩個 runner 交錯餵都對, `load_state_dict` 跟著換) | builder、forward graph、flush graph | dot: 一變多 | `build_graphs`、`_Builder.build`、`emit_output`、`StreamRunner.feed` | ✅ |
+| `10_recipe` | 每個 op 怎麼在接好的 buffer 上算 | builder 管時間 (接上、補齊、切開、flush), recipe 拿補好的 buffer 把 op 算一次、傳回完整輸出; 為什麼看不到 state (時間的規則只寫一次, conv、pool、pad、unfold 共用 `emit_window`; 新 op 只寫算的幾行; 同一個 recipe 建兩張圖, 不必知道是哪張); 為什麼要包一層 (改原本的 module 讓 offline 從 `6 9` 變 `10`; 複製一份則 `load_state_dict` 換成全 2 後串流還是 `6 9`; 包一層兩邊都 `12 18`); handler 在 `recipe_args` 留字條, 用 Kind + type 查; `zero_time` 只改時間那一維; transposed conv 的 bias 交回 builder; 只有 WINDOW、CONVT、UPSAMPLE 用 recipe; 常見誤解: 兩張 graph 各有一份權重 (`c2__stream` 與 `c2__stream_1` 包同一個 `c2`, 名字加編號因為 `root` 共用, 所以 `EmitCtx` 只給 `new_module`) | recipe、EmitCtx、wrapper | dot: 分工 | `emit_window`、`conv_module`、`StreamConv` | ✅ |
+| `11_runtime` | 轉好之後 | 結果借用原模型的權重, state 由 runner 保管; 例外是 trace 時就算成值的凍結副本, 跟不上但抓得到 (每條序列開始時比對, 不在每次 feed 檢查, 序列中途改的要等 flush 重設才報); 手算 `conv(x) * 10 ** (gain_db / 20)`: 換 conv 權重跟著、換 `gain_db` 在建 runner 時報 `StaleResultError`、建好之後才換則 flush 完才報; 整個換掉 tensor 物件不在保證範圍 (`F.conv1d(x, self.w)` 不跟也不報); 報表第一、二行是算的, working buffer 是暖機後量一次呼叫, 對傳入的 hop 說 (hop 2 / 4 / 8: keeping 都是 36, working 116 / 180 / 308); 只量 PyTorch eager; 常見誤解: 序列中途換權重之後就是新模型的輸出 (兩層 conv, `9 18 78 126 ...`) | StreamizeResult、StaleResultError、Report | mermaid: 生命週期 | `StreamizeResult`、`check_baked`、`StreamRunner.reset` / `flush`、`measure_working_buffer` | ✅ |
 
 **E 擴充與驗證**
 
 | 頁 | 主題 | 要講清楚的設計理由 | 名詞 | 圖 | 程式符號 | 狀態 |
 |---|---|---|---|---|---|---|
-| `12_extend` | 教它一個新 op | 用一個 causal pool 串起 spec、handler、recipe; custom module 要當 leaf, 否則 handler 不會被呼叫 | 註冊、scoped、leaf module | mermaid: 三件事 | `handler_for`、`recipe_for` | ⬜ |
-| `13_trust` | 怎麼相信它是對的 | 每層測試各抓什麼; 為什麼「串流 = offline」仍然不夠; pl / pr 寫反照樣通過 probe | oracle、property test、differential test | mermaid: 防線 | `assert_streams_equal` | ⬜ |
+| `12_extend` | 教它一個新的 op | 用迴圈寫的移動平均 `MovingAvg` (tracing 走不過去) 串起三件事: leaf (自己的 `fx.Tracer`, 少了 4-1 的兩樣記錄)、handler (`window_spec`, $k-1$ 個 0 來自迴圈的 `max(0, ·)` 除以 $k$)、recipe (buffer 上 `avg_pool1d`, 不補 padding); 先別急著註冊 (`cumsum` 寫法拆得開, 直接就能轉); 兩樣分開登記, 因為在不同階段用到; 使用者說了算, 所以要 `verify_equivalence`; 手算 $k=3$ 餵 `1..8` (FIFO `0 0`, 吐 `1/3 1 2 3`、`4 5 6 7`, flush 不吐); `scoped` 離開後建好的結果照樣能跑; 常見誤解: recipe 直接呼叫原本的 module (又處理一次開頭, `0 0 1/3 1 | 1 7/3 4 5`, 錯 2 個 frame) | 註冊、scoped、leaf module | dot: 三件事 | `fx.Tracer.is_leaf_module`、`handler_for`、`window_spec`、`recipe_for`、`verify_equivalence` | ✅ |
+| `13_trust` | 怎麼相信它是對的 | offline 是 oracle, 不必手算答案, 但只回答問到的例子; 三種看不出的錯: 例子遮住錯 (`F.pad` handler 左右對調, 對稱 padding 與 `Conv(k=3,p=1)` 都過, `(2, 0)` 才報 8.0), 錯不在這次輸出上 (報表、跑完留下的 state; 梯度量 RF、數 bytes、同一個 runner 跑兩次), 兩邊一起錯 (probe 不還原時 PT2E observer 記到 3.48 而非 0.39, 和自己的 offline 比誤差 0, 和沒轉換的複本比差 0.022; 答案要用沒經過工具的複本、外部的 RF 表、手算); 不這樣設計: 手算每個模型、只用手寫模型、float32 寬鬆誤差 (float64 約 $10^{-15}$, `min_scale`); 常見誤解: property test 跑上千例都沒錯就證明對 (產生器範圍外的 $T_{\max}$ 漏洞, `offline (1, 1, 300) vs stream (1, 1, 299)`) | oracle、differential test、property test、metamorphic test | mermaid: 防線 | `assert_streams_equal`、`test_generated_model_streams_exactly`、`test_analysis_empirical`、`test_receptive_field_reference` | ✅ |
 
 ## 5 上線 `05_deploy/`
 

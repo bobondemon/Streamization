@@ -1,0 +1,144 @@
+---
+title: "4-3 | 時間軸在哪一維"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ② 看懂每個 op.** 這一頁找出每個 node 的時間軸; 每個 op 對時間做了什麼, 是 4-4 到 4-6 的事.
+:::
+
+呼叫 `streamize` 時給的 `time_dim=-1`, 只說了**輸入**的最後一維是時間. 進到模型裡面, 時間軸會換位置:
+
+```python
+def forward(self, x):            # x: (B, C, T)
+    h = self.conv(x)             # (B, C, T)
+    h = h.transpose(1, 2)        # (B, T, C), 給 Linear 用
+    h = self.lin(h)              # (B, T, C)
+    return h.transpose(1, 2)     # (B, C, T)
+```
+
+中間兩個 node 的時間在第 1 維, 不在最後一維. 後面每一步都得知道每個 node 的時間在哪一維, 切 chunk、把 FIFO 接在新來的 frame 前面, 都是沿著這一維做. 工具要怎麼知道?
+
+## 直覺: 換個長度再跑一次
+
+把輸入加長一倍再跑一次, 看每個 node 輸出的 shape 哪一維跟著變. 跟著變的那一維, 就是這個 node 的時間軸.
+再讓 batch 多 1 跑一次, 跟著變的就是 batch 那一維.
+
+這樣做不需要知道 op 叫什麼. shape 是 PyTorch 自己算的, 不管是 `transpose`、`permute`、`reshape`, 還是沒見過的自訂 op, 跑一次就知道.
+反過來, 若要靠 op 名稱推, 每多一種會搬動維度的 op 就得多寫一條規則, 漏寫或寫錯也不會報錯.
+
+**為什麼是兩倍長?** 很多模型只吃某些長度, 例如經過兩個 stride 2 的 conv, 長度最好是 4 的倍數. 範例輸入的長度 $L$ 能跑, $2L$ 就保有同樣的整除性質, 換成 $L + 1$ 反而可能跑不動.
+連 $2L$ 都跑不動時, 工具會依序試 $L + 1, L + 2, L + 3, L + 4, L + 5, L + 6, L + 8, \dots$ (只由 2、3、5 相乘得到的數), 用第一個跑得動的, 並發出警告.
+
+**為什麼還要 batch 多 1?** state 的大小和 batch 有關. 知道每個 node 哪一維是 batch, [3-4](../03_network/04_steady.qmd) 的 state 才能記成「batch 那一維是 B」, 換一個 batch size 也建得出來.
+
+## 定義
+
+[probe]{.term #def-probe}
+: 拿範例輸入 (或把它加長、加大 batch 之後) 把模型實際跑一次, 只記下每個 node 輸出的 shape, 不看數值.
+
+[`time_dim` 與 `batch_dim`]{.term #def-time-dim}
+: 一個 node 的輸出中, 代表時間與 batch 的那一維. 輸入的由使用者給, 其他 node 的都由 probe 推出.
+
+[`ShapeRuns`]{.term #def-shaperuns}
+: 一個 node 在三次 probe 裡的 shape (`base`、`longer`、`batch`), 以及推出來的 `time_dim`、`batch_dim`.
+
+[`length_step`]{.term #def-length-step}
+: `streamize` 的參數. 模型只吃某些長度時, 直接告訴工具第二次 probe 要加幾個 frame, 省去搜尋.
+
+## 圖: 三次 shape
+
+```{dot}
+//| label: fig-probe
+//| fig-cap: "開頭那個模型的三次 probe. 藍色是加長之後跟著變的那一維 (時間), 橘色是 batch 加 1 之後跟著變的那一維 (batch)."
+//| fig-width: 7
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="0" cellpadding="6" color="#d8dee4">
+      <tr><td><b>node</b></td><td><b>L = 8</b></td><td><b>2L = 16</b></td><td><b>B + 1</b></td><td><b>time_dim</b></td><td><b>batch_dim</b></td></tr>
+      <tr><td>x</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+      <tr><td>conv</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+      <tr><td>transpose</td><td>(1, 8, 4)</td><td>(1, <font color="#0969da"><b>16</b></font>, 4)</td><td>(<font color="#bc4c00"><b>2</b></font>, 8, 4)</td><td bgcolor="#ddf4ff">1</td><td>0</td></tr>
+      <tr><td>lin</td><td>(1, 8, 4)</td><td>(1, <font color="#0969da"><b>16</b></font>, 4)</td><td>(<font color="#bc4c00"><b>2</b></font>, 8, 4)</td><td bgcolor="#ddf4ff">1</td><td>0</td></tr>
+      <tr><td>transpose_1</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+    </table>
+  >];
+}
+```
+
+## 手算: 比一比就知道
+
+以 transpose 為例. 第一次是 `(1, 8, 4)`, 加長之後是 `(1, 16, 4)`, 只有第 1 維不同, 所以時間在第 1 維. batch 加 1 之後是 `(2, 8, 4)`, 只有第 0 維不同, 所以 batch 在第 0 維.
+每個 node 都這樣比一次, @fig-probe 的最後兩欄就出來了, 和實際印出的 `ShapeRuns` 一樣.
+
+加長時補上的 frame 是把第一個 frame 複製幾份, 因為 probe 只看 shape, 補什麼值都無所謂.
+
+長度搜尋也實際跑過. 下面這個模型先用不補 padding 的 conv 減半, 再用 transposed conv 放大回來, 和輸入相加, 只有奇數長度對得上:
+
+```python
+def forward(self, x):
+    return x + self.up(self.down(x))   # down: Conv1d(k=3, s=2), up: ConvTranspose1d(k=3, s=2)
+```
+
+範例輸入 9 個 frame, $2L = 18$ 是偶數, 跑不動; $L + 1 = 10$ 也不行; $L + 2 = 11$ 可以. 工具就用 11, 並警告:
+
+```text
+the model only runs for some sequence lengths; used L+2 for the time-axis analysis
+(pass length_step=2 to streamize() to skip the search)
+```
+
+照提示傳 `length_step=2` 就不再搜尋. 傳錯了 (例如 `length_step=1`), 則會在第一個對不上的 node 報錯, 指出它在長度改變時失敗.
+
+## 試跑看不到什麼
+
+probe 只回答「哪一維是時間、長度怎麼變」, 而且只在試過的長度上回答. 下面幾種情況, 要靠後面的步驟補, 或乾脆拒絕:
+
+- **shape 一樣, 做的事不一樣.** `x.flip(-1)` 把時間倒過來, 輸出 shape 和輸入一模一樣, probe 看不出差別. 它其實要讀到最後一個 frame 才能吐第一個 frame, 這要由每個 op 的規則判斷 (4-5), 結果是拒絕, 錯誤訊息是 `operates along the time axis (not streamable)`.
+- **不只一維跟著變.** `x.unsqueeze(-1) * x.unsqueeze(-2)` 得到 $T \times T$ 的矩陣, 兩維都跟著長度變, 分不出哪一維是時間, 直接報錯 `more than one dim ([2, 3]) varies with the sequence length: time axis is entangled`.
+- **跟著變, 但不是時間本身.** `x` (B, C, T) 時間在第 2 維, `x.flatten(1)` 把 `(1, 4, 8)` 攤成 `(1, 32)`, 第 1 維會跟著變, probe 就當它是時間. 要等 4-6 的長度檢查才抓到, 因為 flatten 的規則說輸出的時間長度要等於輸入的時間長度, 所以錯誤訊息是 `time length 8 -> 32 does not match the layout rule (expected 8)`.
+- **試過的長度剛好看不出變化.** `Conv1d(k=1, stride=64)` 吃 20 個 frame 輸出 1 個 frame, 吃 40 個 frame 也輸出 1 個 frame. 兩次一樣, probe 以為時間軸消失了, 報 `time axis lost`, 其實它能串流.
+  這是已知的缺陷, 目前的解法是給長一點的範例輸入, 改成 64 個 frame 就能轉換 (min hop 是 64).
+
+## 常見誤解: `time_dim` 告訴工具每一層的時間軸
+
+呼叫 streamize 時給的 `time_dim` 只說輸入的時間在哪一維. 每個 node 的時間軸都是 probe 推出來的, 所以模型裡怎麼 `transpose`、`permute` 都不用另外交代.
+反過來說, 範例輸入要真的能代表上線時的輸入, 至少 shape 的排列要一樣; probe 是照著它跑的.
+
+## 在 streamization 裡長這樣
+
+`streamization/axis.py` 的 `_propagate_all` 跑三次 probe, 每次都是把整張 graph 跑一遍、記下每個 node 的 shape:
+
+```python
+_Prop(gm, "example input is run").propagate(*args)              # 長度 L
+...
+steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
+for d in steps:                                                  # 先試加 L 個 frame (即 2L), 不行再搜尋
+    try:
+        _Prop(gm, "sequence length changes").propagate(_extend(x, t, d), *args[1:])
+        break
+    ...
+_Prop(gm, "batch size changes").propagate(_extend(x, b, 1), *args[1:])   # batch 加 1
+```
+
+比對兩次 shape 的是 `_varying_dim`, 也就是「手算」那一節做的事:
+
+```python
+def _varying_dim(s0, s1, name, what):
+    ...
+    if len(s0) != len(s1):
+        raise AxisTrackingError(name, f"rank changes with the {what} length")
+    diff = [i for i, (a, b) in enumerate(zip(s0, s1)) if a != b]
+    if not diff:
+        return None                     # 沒有一維跟著變
+    if len(diff) > 1:
+        raise AxisTrackingError(name, f"more than one dim ({diff}) varies ...: time axis is entangled")
+    return diff[0]
+```
+
+## 一句話帶走
+
+> 不看 op 名稱, 而是把輸入加長、把 batch 加 1 各跑一次, 跟著變的那一維就是時間或 batch; probe 只看 shape, 看不出 op 怎麼組合 frame.
+
+知道時間在哪一維之後, 下一步要描述每個 op 對時間做了什麼. 幾百種 op, 要用什麼共同的格式描述? 那是 4-4 的事.
