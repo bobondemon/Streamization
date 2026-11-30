@@ -33,7 +33,7 @@ handler 明明是錯的, 前兩個模型卻都過了. 只拿左右對稱的模�
 但這個答案只回答你問的問題, 即「這個模型、這個輸入、這幾種切法, 輸出一不一樣」. 有三種錯, 這樣問是問不出來的:
 
 1. **例子剛好遮住錯.** 上面的對調在 $p_l = p_r$ 時不會看到錯, 對稱 padding 的模型再多也看不出來. 補法是讓電腦產生模型和切法, 不只用人寫的.
-2. **錯不在這次的輸出上.** `verify_equivalence` 只比一件事, 即一個新建的 runner 跑完一條序列吐出的 frame. 有兩種錯不會出現在這些 frame 裡. 一種是報表的數字, 例如 `F.pad(x, (4, 0))` 的報表說 keeping buffer 最多是 0 bytes, 開始時的 state 其實有 16 bytes, 串流的輸出卻完全正確 ([4-8](08_state_spec.qmd)). 另一種是跑完一條序列之後 runner 裡剩下的 state, 它只會影響同一個 runner 的下一條序列, `verify_equivalence` 卻每次都用新的 runner (後面手算的例子). 補法是直接量這些東西本身, 不只看輸出. 報表說 keeping buffer 幾個 bytes, 就去數 runner 手上的 state 實際有幾個 bytes; 報表說 receptive field 多大, 就用梯度看輸出實際用到哪些輸入 frame; runner 可能留下 state 的話, 就拿同一個 runner 連跑兩條序列, 讓剩下的 state 在第二條的輸出裡現形. (目前數 bytes 的測試只在每次 feed 之後數, 沒數開始時那一份, 所以上面 `F.pad` 的例子還是已知漏洞.)
+2. **錯不在這次的輸出上.** `verify_equivalence` 只比一件事, 即一個新建的 runner 跑完一條序列吐出的 frame. 有兩種錯不會出現在這些 frame 裡. 一種是報表的數字, 例如 `F.pad(x, (4, 0))` 的報表說 keeping buffer 最多是 0 bytes, 開始時的 state 其實有 16 bytes, 串流的輸出卻完全正確 ([4-8](08_state_spec.qmd)). 另一種是跑完一條序列之後 runner 裡剩下的 state, 它只會影響同一個 runner 的下一條序列, `verify_equivalence` 卻每次都用新的 runner. 補法是直接量這些東西本身, 不只看輸出. 報表說 keeping buffer 幾個 bytes, 就去數 runner 手上的 state 實際有幾個 bytes; 報表說 receptive field 多大, 就用梯度看輸出實際用到哪些輸入 frame; runner 可能留下 state 的話, 就拿同一個 runner 連跑兩條序列, 讓剩下的 state 在第二條的輸出裡現形. (目前數 bytes 的測試只在每次 feed 之後數, 沒數開始時那一份, 所以上面 `F.pad` 的例子還是已知漏洞.)
 3. **兩邊一起錯.** 串流和 offline 用的是同一個模型. 轉換過程如果改到了模型本身, 兩邊會一起變, 比起來還是一樣. 補法是找一份沒經過工具的答案.
 
 第三種最不容易想到, 用一個工具真的要防的例子說明. 第 5 章的量化模型裡有 observer, 它在每次 forward 時記下看過的最大、最小值, 之後量化的刻度就照它定. `streamize` 為了看懂模型, 會用範例輸入試跑幾次 ([4-3](03_probe.qmd)). 試跑完不還原的話, observer 就記住了範例輸入的範圍. observer 在 eval mode 下照樣記錄, 因為校正本來就是在 eval mode 下做的, 所以不能靠切模式擋掉.
@@ -76,22 +76,6 @@ flowchart TD
   L4 -->|"兩邊一起錯"| L5["獨立的參考<br/>沒轉換過的複本<br/>外部發表的表、手算"]
   L5 -->|"都沒量到"| K["已知缺陷清單"]
 ```
-
-## 手算: 只看一次輸出, 看不出 runner 沒清乾淨
-
-拿一層 $k=3, p=1$、權重全 1 的 conv, 輸入 `1 2 ... 8`, offline 是 `3 6 9 12 15 18 21 15`. 每次餵 4 個 frame.
-假設 runner 的 `reset` 寫錯了, 沒有換回開始時的 state. 同一個 runner 連跑兩條序列:
-
-| 序列 | 第一次 feed 時的 buffer | 第一次吐出 | 整條接起來 |
-|---|---|---|---|
-| 第 1 條 | `0 1 2 3 4` | `3 6 9` | `3 6 9 12 15 18 21 15`, 對 |
-| 第 2 條 | `7 8 1 2 3 4` | `16 11 6 9` | `16 11 6 9 12 15 18 21 15`, 多了 1 個 frame |
-
-第 2 條的 FIFO 裡還是上一條最後的 `7 8`, 所以第一個輸出是 $7 + 8 + 1 = 16$, 第二個是 $8 + 1 + 2 = 11$.
-`verify_equivalence` 量到的誤差卻是 0. 它每換一種切法就新建一個 runner, 每個 runner 都只跑一條序列, 永遠碰不到重設. 所以工具另外有一個 metamorphic test, 拿同一個 runner 跑完一條、再放棄一條跑到一半的、重設之後再跑一條, 要求兩次都等於 offline. 把這個錯放進去的話, 它馬上失敗, 而且縮到只剩一層殘差 conv、30 個 frame 的模型.
-不過這個測試在兩條序列之間自己呼叫了 `reset`, 所以 flush 忘了重設的話, 它看不出來. 這個漏洞是寫這一頁時才發現的, 現在多了一個 metamorphic test, 一條序列 flush 完, 不另外重設就直接跑下一條. 每一層防線都有它沒試過的地方, 找到一個就補一個.
-
-開頭的 padding 對調也一樣. 交給產生模型的 property test, 它很快就失敗, 縮到最後的反例是一層 $k=2$ 的 causal conv, 1 個 channel、30 個 frame, 也就是產生器能產生的最小模型. causal conv 在左邊補 $k-1$ 個 0, 正是對稱 padding 的模型裡沒有的情況.
 
 ## 在 streamization 裡長這樣
 
