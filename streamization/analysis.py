@@ -3,6 +3,7 @@
 For every node we compute
   S      : net-input frames per output frame (Fraction; cumulative stride)
   a, b   : receptive-field offsets in net-input frames relative to the anchor j*S
+  d      : emission delay in net-input frames: N(T) >= (T - d)/S
   N(T)   : frames emitted after the network has seen T input frames (greedy FIFO semantics)
 and from these the minimal hop H, per-node per-call frame counts, sync decisions and
 the size (init / steady / max) of every carried state.
@@ -34,6 +35,7 @@ class Analysis:
     output_node: str
     min_hop: int
     hop: int
+    T_warm: int                      # input frames from which every count is periodic
     T_max: int
     state_specs: list = field(default_factory=list)
     output_infos: list = field(default_factory=list)   # time-bearing tensors returned by the graph
@@ -81,7 +83,7 @@ class Analysis:
 
 
 # --------------------------------------------------------------------------------------
-# pass 1: S, a, b
+# pass 1: S, a, b, d
 # --------------------------------------------------------------------------------------
 
 
@@ -112,7 +114,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
     if k is Kind.CONST or spec.extra.get("output"):
         return
     if spec.extra.get("placeholder"):
-        info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
+        info.S, info.a, info.b, info.delay = Fraction(1), Fraction(0), Fraction(0), Fraction(0)
         return
     ins = _time_inputs(node, infos)
     if not ins:
@@ -121,6 +123,7 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         pass
     src, _ = ins[0]
     S, a, b = src.S, src.a, src.b
+    info.delay = src.delay            # what each kind below adds is read off its count rule in `_pass_counts`
     if k is Kind.SYNC:
         for other, _ in ins[1:]:
             if other.S != S:
@@ -128,16 +131,20 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         a = min(i.a for i, _ in ins)
         b = max(i.b for i, _ in ins)
         info.S, info.a, info.b = S, a, b
+        info.delay = max(i.delay for i, _ in ins)
     elif k in (Kind.POINTWISE, Kind.LAYOUT) or node.meta.get("frame_counter"):     # a counter reads no values (positions.py)
         info.S, info.a, info.b = S, a, b
     elif k is Kind.WINDOW:
         info.S = S * spec.s
         info.a = a - spec.pl * S if a != NEG_INF else NEG_INF
         info.b = b + (spec.k_eff - 1 - spec.pl) * S
+        info.delay += (spec.k_fwd - 1 - spec.pl) * S    # k < s reads k frames but waits for s
     elif k is Kind.CONVT:
         info.S = S / spec.s
         info.a = a + Fraction(spec.p - spec.k_eff + 1, spec.s) * S if a != NEG_INF else NEG_INF
         info.b = b + Fraction(spec.p, spec.s) * S
+        _, _, h = _convt_consts(spec)
+        info.delay += Fraction(spec.p + h, spec.s) * S
     elif k is Kind.UPSAMPLE:
         info.S = S / spec.f
         info.a = a - Fraction(spec.f - 1, spec.f) * S if a != NEG_INF else NEG_INF
@@ -146,8 +153,10 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         info.S = S
         info.a = a + spec.crop * S if a != NEG_INF else NEG_INF
         info.b = b + spec.crop * S
+        info.delay += spec.crop * S
     elif k is Kind.CROP_TAIL:
         info.S, info.a, info.b = S, a, b
+        info.delay += spec.crop * S   # the held frames are not read, so `b` does not see them
     elif k in (Kind.RNN, Kind.SCAN):      # every frame so far feeds frame j: `a` is unbounded, the lookahead is the input's
         info.S, info.a, info.b = S, NEG_INF, b
     else:
@@ -380,15 +389,18 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
     out_infos = []
     for info, _ in _time_inputs(nodes[output_node], infos):
         out_infos.append(info)
-    # How long the frame-count simulation below must run to reach steady state. Downstream of an RNN
-    # `a` is -inf and the receptive field is unbounded, but what has to saturate is the branch warm-up
-    # (sync delay lines, FIFO fills), which is governed by the always-finite lookahead `b`; falling back
-    # to `b` there keeps the horizon finite without truncating the counts. Taken over every node, not
-    # just the outputs, because `b` shrinks across a window whose left padding exceeds `k_eff - 1`.
+    # How long the frame-count simulation below must run. A count rule is affine in its input count, up to a
+    # floor of period H, except where its max(0, .) clamps; N(T) >= (T - d)/S puts every clamp of a node
+    # before its delay d. So from T_warm on all counts and state sizes repeat every H, and what holds up to
+    # T_warm + H holds for every T. Taken over every node, not just the outputs, because d shrinks across a
+    # window whose left padding exceeds `k_fwd - 1`. The receptive field cannot stand in for d: a shift
+    # cancels in b - a, and `b` does not see held frames. It is only a floor here, which keeps the phase
+    # the steady sizes are sampled at when the hop is not a multiple of H.
+    T_warm = math.ceil(max([i.delay for i in infos.values() if i.delay is not None] + [0]))
     spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
              for i in infos.values() if i.a is not None and i.b is not None]
     span = max(spans + [0.0])
-    T_max = int(max(4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
+    T_max = int(max(T_warm + H + hop, 4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
     T_max = ((T_max + hop - 1) // hop) * hop
     T_steady = T_max
     T = np.arange(T_max + 1, dtype=np.int64)
@@ -411,7 +423,7 @@ def analyze(gm, infos: dict, hop: Optional[int] = None, time_dim: int = -1, int_
     for st in states:
         st.example_batch = batch
     an = Analysis(infos=infos, order=order, input_name=input_name, output_node=output_node, min_hop=H, hop=hop,
-                  T_max=T_max, state_specs=states, output_infos=out_infos, example_batch=batch, baked=baked)
+                  T_warm=T_warm, T_max=T_max, state_specs=states, output_infos=out_infos, example_batch=batch, baked=baked)
     return an
 
 

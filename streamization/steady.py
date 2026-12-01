@@ -107,9 +107,9 @@ def _shapes(tensors) -> tuple:
 def warm_up(result: StreamizeResult, hop: int, batch_size: Optional[int]) -> tuple:
     """(warm-up calls W, the states before each call 0..W, the chunk shape).
 
-    Runs `forward_gm` on zeros until well past the analysis horizon `T_max`, after which the
-    frame-count simulation says every count is affine in T, and returns the first call after
-    which no shape changes any more. Only shapes matter, so the values are irrelevant.
+    Runs `forward_gm` on zeros until well past the analysis horizon `T_max`, which covers every
+    emission delay (`T_warm`), so every count is affine in T by then, and returns the first call
+    after which no shape changes any more. Only shapes matter, so the values are irrelevant.
     """
     an = result.analysis.analysis
     shape = list(result.input_shape)

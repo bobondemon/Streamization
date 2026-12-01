@@ -131,6 +131,7 @@ class NodeInfo:
     S: Optional[Fraction] = None          # net-input frames per output frame
     a: Optional[Fraction] = None          # RF start offset (net-input frames), -inf for RNN
     b: Optional[Fraction] = None          # RF end offset
+    delay: Optional[Fraction] = None      # emission delay d (net-input frames): N(T) >= (T - d)/S
     counts: Optional[Any] = None          # np.ndarray N(T)
     in_frames_per_call: Optional[Fraction] = None
     out_frames_per_call: Optional[Fraction] = None

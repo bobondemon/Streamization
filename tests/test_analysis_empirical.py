@@ -161,3 +161,54 @@ def test_generated_models_claimed_reach_and_state(case):
     except AssertionError as e:
         raise AssertionError(f"{e}\n  model: {desc}") from None
     _check_state_bytes(res, xd)
+
+
+class _Delays(torch.nn.Module):
+    """Shifts and holds that leave the receptive field narrow, then a branch that is `lag` frames later."""
+
+    def __init__(self, layers, lag):
+        super().__init__()
+        self.layers, self.lag = layers, lag
+        self.m = torch.nn.ModuleDict()
+        for i, (kind, n) in enumerate(layers):
+            if kind == "stride":
+                self.m[str(i)] = torch.nn.Conv1d(1, 1, 1, n)
+            elif kind == "convt":
+                self.m[str(i)] = torch.nn.ConvTranspose1d(1, 1, 3, padding=n)
+
+    def forward(self, x):
+        for i, (kind, n) in enumerate(self.layers):
+            if kind == "head":
+                x = x[..., n:]
+            elif kind == "tail":
+                x = x[..., :-n]
+            else:
+                x = self.m[str(i)](x)
+        return x[..., :-1] + torch.nn.functional.pad(x[..., :-1 - self.lag], (0, self.lag))
+
+
+_delay_layers = st.lists(st.one_of(st.tuples(st.sampled_from(["head", "tail", "convt"]), st.integers(1, 110)),
+                                   st.tuples(st.just("stride"), st.integers(2, 4))), min_size=1, max_size=3)
+
+
+@settings(max_examples=examples(25), deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(_delay_layers, st.integers(1, 9))
+def test_generated_delays_are_inside_the_horizon(layers, lag):
+    """`models()` crops three frames at most, so its delays never leave the horizon's floor."""
+    torch.manual_seed(0)
+    x = torch.randn(1, 1, 2400)
+    model = _Delays(layers, lag)
+    try:
+        with torch.no_grad():
+            y = model(x)
+    except RuntimeError:
+        assume(False)
+    assume(y.shape[-1] > 4 * lag)          # the branches must be longer than the crops at both probe lengths
+    gm, res, xd = prepare_stream(model, x)
+    _check_state_bytes(res, xd)
+    res.export_steady()
+    with torch.no_grad():
+        ref = gm(xd)
+        for hop in (res.min_hop, xd.shape[-1]):
+            out = res.runner().run(xd, hop=hop)
+            assert out.shape == ref.shape and torch.allclose(out, ref, rtol=1e-9, atol=1e-10), (layers, lag, hop)
