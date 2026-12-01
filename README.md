@@ -7,7 +7,7 @@ and memory that takes. Concatenating the streamed outputs and the final flush gi
 floating-point tolerance. An op it cannot stream is refused with the name of the node.
 
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
-in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto; being written).
+in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto).
 
 ## Environment
 

@@ -4,7 +4,7 @@ The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comm
 
 ## What this is
 
-`streamization` turns an offline `torch.fx.GraphModule` (also a `torch.export` / PT2E-quantized graph) into a chunk-by-chunk streaming model: `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
+`streamization` turns an offline `nn.Module` or `torch.fx.GraphModule` (also a `torch.export` / PT2E-quantized graph) into a chunk-by-chunk streaming model: `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
 
 ## Commands
 
@@ -19,7 +19,7 @@ uv run --group site quarto render docs                                 # build t
 
 - Skill `test-a-feature` says which test layer to run after a change (also coverage, long property search, mutation caveats).
 - Sync with `--inexact`: `denoiser`, `mutmut` and `pytest-cov` are installed by hand.
-- Downloads go in `examples/data/` (gitignored, like `examples/output/`). Don't run `examples/gtcrn_*.py` unprompted (about an hour, large downloads).
+- Downloads go in `examples/data/` (gitignored, like `examples/output/`). Don't run `examples/gtcrn_*.py` or `examples/official_streamers.py` unprompted (about an hour, large downloads).
 
 ## Pipeline, in the order `streamize()` runs it
 
@@ -76,7 +76,7 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 | environment, folders, examples | `README.md` and `README_zh.md` together, same headings and commands |
 | something listed below | update or delete its line |
 
-## Known defects (reproduced 2026-11-22)
+## Known defects (reproduced 2026-12-01)
 
 - `keeping_bytes_max` leaves out the initial state (`F.pad(x, (4, 0))` reports 0 and starts with 16 bytes).
 - A constant RNN `h0` fixes the batch: `init_state` takes another batch size, then `feed` fails.

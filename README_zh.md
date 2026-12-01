@@ -5,7 +5,7 @@ English version: [README.md](README.md)
 `streamization` 把 offline 的 PyTorch 序列模型轉成逐 chunk 執行的模型，並回報因此需要的延遲與記憶體。
 把串流的輸出與最後的 flush 接起來，在浮點容許誤差內就是 offline 的輸出。無法串流的 op 會連同 node 名稱一起被拒絕。
 
-本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置；撰寫中）。
+本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置）。
 
 ## 環境
 
