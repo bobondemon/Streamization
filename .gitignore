@@ -22,3 +22,6 @@ mutants/
 # Quarto
 docs/_site/
 docs/.quarto/
+
+# Claude desktop app: local preview servers
+.claude/launch.json
