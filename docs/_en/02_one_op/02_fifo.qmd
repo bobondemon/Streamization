@@ -1,0 +1,145 @@
+---
+title: "2-2 | Which frames to keep, and what to do at the end"
+---
+
+From [2-1](01_window.qmd) we know what each output frame looks at. Now the data arrives piece by piece.
+When can a frame that has been looked at be dropped? And when the sequence ends, what happens to windows that are not yet complete?
+
+## Intuition: the window never looks back
+
+The window only moves right. So **frames to the left of where the next window starts will never be read again**, and can safely be dropped; everything from that start on is kept for now.
+
+Notice that this sentence says nothing about "keeping the last few frames". How much to keep follows from where the next window starts, not the other way round.
+
+## Definitions
+
+[FIFO]{.term #def-fifo}
+: first in, first out: a buffer where new frames join on the right and old frames leave on the left. The state of a window-like op is a FIFO.
+
+[initial content]{.term #def-initial-content}
+: What sits in the FIFO before streaming starts: the $p_l$ frames that the start of the sequence should be padded with.
+
+[consume]{.term #def-consume}
+: Drop frames from the left of the FIFO. Each output frame returned consumes $s$ frames, not $w$ frames, because neighbouring windows can overlap.
+
+Streaming still follows three rules:
+
+1. At the start, the FIFO holds only the initial content.
+2. Each time a new chunk is appended, return as many frames as can be returned, then consume "frames returned $\times s$" frames.
+3. Only at flush, pad $p_r$ frames on the right and return the rest.
+
+## Three calls, step by step
+
+Keep the conv from 2-1 with $k=4, s=2, p_l=p_r=1$, and cut the 8 frames as 5+3:
+
+```{dot}
+//| label: fig-fifo-calls
+//| fig-cap: "Yellow is the FIFO, blue text is what this call appends, grey text is the frames consumed after computing, and green is the returned output."
+//| fig-width: 7.5
+//| fig-height: 3.8
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.45;
+  node [shape=box, style="rounded,filled", color="#8c959f", fontname="Helvetica", margin="0.15,0.07"];
+  edge [color="#57606a", fontname="Helvetica"];
+
+  s0 [label="FIFO\n0", fillcolor="#fff8c5", width=1.2];
+  s1 [label="FIFO\n4  5", fillcolor="#fff8c5", width=1.2];
+  s2 [label="FIFO\n6  7  8", fillcolor="#fff8c5", width=1.2];
+
+  b1 [label=<feed 1<br/>0  <font color="#0969da">1  2  3  4  5</font><br/><font color="#8c959f">consume 0  1  2  3</font>>, fillcolor="#f6f8fa", width=2.3];
+  b2 [label=<feed 2<br/>4  5  <font color="#0969da">6  7  8</font><br/><font color="#8c959f">consume 4  5</font>>, fillcolor="#f6f8fa", width=2.3];
+  b3 [label=<flush<br/>6  7  8  <font color="#0969da">0</font>>, fillcolor="#f6f8fa", width=2.3];
+
+  y1 [label="returns\n6  14", fillcolor="#dafbe1", width=1.5];
+  y2 [label="returns\n22", fillcolor="#dafbe1", width=1.5];
+  y3 [label="returns\n21", fillcolor="#dafbe1", width=1.5];
+
+  s0 -> b1 -> y1;
+  s1 -> b2 -> y2;
+  s2 -> b3 -> y3;
+  b1 -> s1 [style=dashed, constraint=false];
+  b2 -> s2 [style=dashed, constraint=false];
+  {rank=same; s0; s1; s2}
+  {rank=same; b1; b2; b3}
+  {rank=same; y1; y2; y3}
+}
+```
+
+Joined, that is `6 14 22 21`, the same as offline. But the FIFO's length is 1, 2, 3: **it is not fixed**.
+
+## By hand: why every chunking is right
+
+Assume $w \ge s$ for now. After $T$ frames have arrived, what we have is "the $p_l$ frames padded at the start + the first $T$ frames", and however many windows fit in it is how many frames have been returned:
+
+$$
+m = \max\left(0, \left\lfloor \frac{p_l + T - w}{s} \right\rfloor + 1\right)
+$$
+
+At the end of each call, the FIFO is the $p_l + T - ms$ frames left after dropping the leftmost $ms$ frames of that sequence.
+Both $m$ and the FIFO depend only on the first $T$ frames; the chunk sizes appear nowhere in the formula, which is exactly the "only what arrived, not how it arrived" that [1-2](../01_problem/02_contract.qmd) asks for.
+
+| Returned so far $m$ | Frames received $T$ | FIFO contents |
+|--:|---|---|
+| 0 | 1, 2 | `0 1`, `0 1 2` |
+| 1 | 3, 4 | `2 3`, `2 3 4` |
+| 2 | 5, 6 | `4 5`, `4 5 6` |
+| 3 | 7, 8 | `6 7`, `6 7 8` |
+
+Once returning has started, the FIFO's length always lies between $w-s$ and $w-1$. The window just returned overlaps the next one by $w-s$ frames, so it cannot be shorter; once it holds $w$ frames another frame is returned, so it cannot be longer.
+And the leftmost frame of the FIFO is always where the next window starts, so every computation is the next offline window. After flush pads $p_r$ frames, the total number of frames is the formula from 2-1.
+
+### Jumping farther than it looks: $w < s$
+
+With $k=2, s=3$ and no padding, the windows are `1 2`, `4 5`, `7 8`. After 5 frames have arrived, two windows are complete,
+but returning two frames means consuming 6 frames, and **frame 6 has not even arrived. How can it be dropped?**
+
+One way is to remember one more number, "how many frames we still owe to drop". streamization takes the simpler way: **at feed, replace $w$ in the formula with $\max(w, s)$**, and return only once the frames to be skipped have arrived too.
+So after 5 frames only 1 frame is returned, and the FIFO keeps `4 5`. The price is returning a bit later, and at the end of each call the FIFO keeps at most $\max(w, s)-1$ frames.
+At flush there is no next frame and nothing to "owe", so it goes back to $w$.
+
+## The end: each layer pads its own
+
+What flush pads is what **this op itself** pads offline. How many frames depends on its $p_r$, and which value depends on it too.
+
+| op | Padded value | If padded wrongly |
+|---|---|---|
+| conv, average pool | 0 | |
+| max pool | $-\infty$ | padding 0 instead, with $k=3, s=1$ and `padding=1`, turns `-5 -3 -4` into `0 -3 0`; the right answer is `-3 -3 -3` |
+| `F.pad(x, ..., value=v)` | $v$ | |
+
+The initial content is the same value. This is also why **flush is not zero-padding the end of the whole model's input**.
+Stack two of the Chapter 1 conv layers, and the last frame offline is $21 + 15 + 0 = 36$, because the second layer pads its own 0 on the right.
+If we instead padded two 0s after the very first input, the second layer would see the extra $8 + 0 + 0 = 8$ the first layer computed, and the last frame would become $21 + 15 + 8 = 44$.
+
+## What it looks like in streamization
+
+We saw `emit_window` in `streamization/builder.py` in [1-1](../01_problem/01_boundary.qmd). This time look at the lines skipped then: how many frames to return and how many to consume.
+
+```python
+def emit_window(self, ...):
+    ...
+    buf = self.cat([self.state_in[st.name], x], t)
+    if self.final and spec.pr > 0:
+        buf = self.pad_time(buf, t, rank, 0, spec.pr, v)      # v: the value this op pads
+    L = self.size(buf, t)
+    k_cnt = spec.k_eff if self.final else spec.k_fwd          # k_fwd = max(k_eff, s)
+    n_out = self.max_(0, self.add(self.floordiv(self.sub(L, k_cnt), spec.s), 1))
+    ...
+    consumed = self.mul(n_out, spec.s)
+    ...
+    self.state_out[...] = self.narrow(buf, t, consumed, self.sub(L, consumed))
+```
+
+`self.final` says the copy being written is the one for flush. `n_out` is how many frames this call returns, and the last line keeps what was not consumed as the new FIFO.
+
+## Common misconception: why not always keep the last $k-1$ frames?
+
+That happened to work in Chapter 1, because $s=1, d=1$. If the conv on this page always kept the last 3 frames, chunking 4+4 would still be right;
+but chunking 5+3 would keep `3 4 5`, the next window would start at 3 instead of 4, and the result would be `6 14 18 26 21`: wrong values, and one frame too many.
+**When the stride is above 1, how many frames to keep depends on where the window has jumped to.**
+
+## Takeaway
+
+> Start with your own left padding, drop $s$ frames for every frame returned, and pad your own right padding only at the end.
+
+A window is finite, so a FIFO is finite. What about an op like a running sum, which depends on the whole past? That is the question of [2-3](03_recurrence.qmd).

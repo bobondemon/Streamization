@@ -1,0 +1,134 @@
+---
+title: "4-11 | After the conversion"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stages ⑤ report and ⑥ streaming.** This page covers how to use what `streamize` hands back: who keeps the state, what follows when the weights change, and where the report's numbers come from.
+:::
+
+When `streamize` finishes, you have a result in hand. It holds the two graphs of [4-9](09_builder.qmd), the forward graph for every ordinary feed and the flush graph for the last call; it also holds the spec of every state computed in [4-8](08_state_spec.qmd), and a report.
+But the original model is still there. If its weights change later, does the result need converting again? And the report says the working buffer is 116 bytes; where does that number come from?
+
+## Intuition: the result is tied to the original model
+
+The result of the conversion is not a copy of the model. What the two graphs wrap is the original model's modules, whose current weights are read at every call ([4-10](10_recipe.qmd)). So however the original model's weights change, the stream follows, with no reconversion.
+The result does not keep the state either. The state is the graphs' inputs and outputs, kept by the runner (4-9). A sequence starts from the start states the runner prepares, feeds all the way, and flushes at the end; after the flush the runner resets itself, ready for the next one.
+
+The exceptions are the few things **computed into values** at conversion time. [4-1](01_capture.qmd) showed an example. Reading a buffer during the trace does not give a stand-in, so anything computed from buffers alone, such as `-self.slopes`, is finished on the spot during the trace, and the graph keeps only a frozen copy. If the original model's buffer changes later, the copy does not follow. Some rewrites (such as the transposed conv of a quantized model in Chapter 5) also compute such copies from the weights.
+The tool cannot keep these copies up to date, but it can catch them. At conversion time it records each copy's source and its value then; at the start of every sequence it compares once, and if the source has changed it raises an error asking you to convert again, rather than quietly using the old value.
+
+## Definitions
+
+[`StreamizeResult`]{.term #def-streamize-result}
+: What `streamize` returns. It holds the forward graph and the flush graph, every state's [`StateSpec`](08_state_spec.qmd), the hop, the report, and the list of frozen copies. It has no copy of the weights, and does not keep any state.
+
+[`StaleResultError`]{.term #def-stale-result-error}
+: Raised when, while preparing the start states of a sequence, the source of some frozen copy turns out to have changed; it names the tensor. Then `streamize` has to be run again.
+
+[`Report`]{.term #def-report}
+: The report in the result (`res.analysis`; `print` it to see it). One row per node, plus the [min hop](../03_network/04_steady.qmd#def-min-hop), [receptive field](../03_network/01_coordinates.qmd#def-rf), [lookahead](../03_network/01_coordinates.qmd#def-lookahead), [keeping buffer](../03_network/04_steady.qmd#def-keeping-buffer) and [working buffer](../03_network/04_steady.qmd#def-working-buffer). The working buffer is measured for real; everything else is computed by the analysis.
+
+## Picture: the life of a result
+
+```{mermaid}
+%%| label: fig-lifecycle
+%%| fig-cap: "The frozen copies are checked whenever the runner prepares start states: as soon as the runner is built, and every time it resets after a flush. Weights should change after one sequence's flush and before the next one's first feed, when the state holds nothing computed with the old weights."
+flowchart LR
+  S["streamize"] --> R["StreamizeResult<br/>two graphs, state specs, report"]
+  R --> I["prepare start states<br/>check the frozen copies first"]
+  I --> F["feed<br/>run the forward graph"]
+  F --> F
+  F --> L["flush<br/>run the flush graph"]
+  L -->|"runner resets"| I
+  W["load_state_dict"] -.->|"after one flush, before the next feed"| I
+```
+
+## The report: what is computed and what is measured
+
+After converting the small model of Chapter 3 (`r = x + Conv(k=3)(x)`, `y = r + ConvTranspose(k=4, s=2)(Conv(k=4, s=2)(r))`), the summary of `print(res.analysis)` is:
+
+```text
+min hop = 2 frames, hop = 2; S_out = 1; receptive field = 9 input frames; lookahead = 4 input frames
+keeping buffer = 36 bytes (steady), 45 bytes (max during warm-up)
+working buffer = 116 bytes (peak at node 'mul_2')
+```
+
+The first line comes from the first analysis pass of [4-7](07_analysis.qmd), the second is the sum of the state sizes simulated in 4-8; neither actually runs the model.
+The working buffer is different. It depends on which intermediate results are alive at the same time during a call, and on which tensors share memory ([3-4](../03_network/04_steady.qmd)), so the last step of `streamize` measures it directly. It builds a runner, feeds hop frames per call for a few calls to bring the states into steady state, then runs one more call, recording the memory alive at each step, and takes the maximum.
+
+So the report's numbers are about one particular hop. Pass different hops for the same small model:
+
+| hop | keeping buffer (steady) | working buffer |
+|---|---|---|
+| 2 | 36 bytes | 116 bytes |
+| 4 | 36 bytes | 180 bytes |
+| 8 | 36 bytes | 308 bytes |
+
+The state kept between calls does not change, while the intermediate results held during a call grow with the chunk. If deployment uses a different hop from the one passed at conversion, convert again with the deployment hop to see its working buffer. And what is measured is one call in PyTorch eager; once it is handed to another backend, how memory is allocated is that backend's business (5-3).
+
+## What it looks like in streamization
+
+`StreamizeResult` is in `streamization/temporal.py`. It borrows the original model's tensors, storing only specs and the frozen list:
+
+```python
+@dataclass
+class StreamizeResult:
+    forward_gm: torch.fx.GraphModule
+    flush_gm: torch.fx.GraphModule
+    state_specs: list
+    hop: int
+    ...
+    baked: list            # (node, the original model's tensor, its value at streamize time)
+```
+
+`init_state` prepares the start states, and its first step is comparing against the frozen list:
+
+```python
+def check_baked(self):
+    for node, live, then in self.baked:
+        if not same_values(live, then.to(live.device, live.dtype)):
+            raise StaleResultError(node, "a tensor that streamize() computed with has changed since, ...")
+```
+
+`StreamRunner` in `streamization/runner.py` calls `init_state` when it is built and after every flush:
+
+```python
+def reset(self):
+    self.states = self.result.init_state(self.batch_size, self.device, self.dtype)
+
+def flush(self, last=None):
+    ...
+    out = self.result.flush_gm(last, *self.states)
+    self.reset()
+    return out[0]
+```
+
+The working buffer is measured by `measure_working_buffer` in `streamization/report.py`, which warms up first and then records one call:
+
+```python
+runner = result.runner()
+for _ in range(n_warmup):
+    runner.feed(x)                                   # x is hop frames
+tracker = _LiveTracker(result.forward_gm)            # records the memory of each node's output
+tracker.run(x, *runner.states)
+```
+
+The warm-up has to feed until every node is past warm-up, that is, until the original input has received the $T_\text{warm}$ frames of [4-8](08_state_spec.qmd). `streamize` measures every model once, so if the warm-up would take more than 64 calls, it does not really feed; it allocates states of steady-state size directly and measures once. Only the size of each block of memory matters here, not the values in it.
+
+## Common misconception: change the weights halfway through a sequence, and the output from then on is the new model's
+
+It is not. What is stored in the state was computed with the old weights.
+
+Chain two conv layers with $k=3, p=1$, all weights 1, input `1 2 ... 8`; offline is `9 18 27 36 ...`. With every weight changed to 2, offline is `36 72 108 144 ...`.
+The stream first feeds `1 2 3 4` and returns `9 18`. At this point the second layer's FIFO holds frames 2 and 3 computed by the first layer with the old weights, `6 9`. Now change to all 2s and feed `5 6 7 8`:
+
+- The first layer computes frame 4 with the new weights: $2 \times (3+4+5) = 24$.
+- The second layer's frame 3 is $2 \times (6 + 9 + 24) = 78$, and frame 4 is $2 \times (9 + 24 + 30) = 126$.
+
+Joined, that is `9 18 78 126 180 216 216 144`. Frames 3 and 4 match neither model. To change weights, wait until this sequence has been flushed; then the next sequence computes with the new model from the start.
+
+## Takeaway
+
+> The result borrows the original model's weights, so when the weights change, the stream follows. The exception is a number computed in advance at conversion time and fixed into the graph, such as the 10 from `10 ** (gain_db / 20)`: it does not follow `gain_db`, so at the start of each sequence the tool checks sources like `gain_db`, and if they changed it raises `StaleResultError` and asks you to convert again. The report's working buffer is measured for real at the hop passed in.
+
+At this point, the whole road from a model becoming a graph to a finished stream has been walked. But if the model has an op the tool does not know, the whole road stops at the first station. To teach it a new op, what has to be written? That is the business of [4-12](12_extend.qmd).

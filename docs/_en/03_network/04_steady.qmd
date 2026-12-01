@@ -1,0 +1,218 @@
+---
+title: "3-4 | How much to feed, how much memory"
+---
+
+This page keeps using the small model of Chapter 3 (@fig-steady-model). The two + are where branches meet, and their outputs are called r and y.
+
+```{dot}
+//| label: fig-steady-model
+//| fig-cap: "The small model of Chapter 3. The last line of each node is its cumulative stride S: for every S frames of the original input, this node returns 1 frame."
+//| fig-width: 4.6
+//| fig-height: 4.6
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.5; ranksep=0.25;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=13, margin="0.2,0.06"];
+  edge [color="#57606a", arrowsize=0.7];
+
+  x  [label="input x\nS = 1"];
+  c1 [label="conv k=3, s=1, p=1\nS = 1"];
+  a1 [label="first +, output r\nS = 1", fillcolor="#dafbe1", color="#1a7f37"];
+  c2 [label="conv k=4, s=2, p=1\nS = 2", fillcolor="#fff8c5", color="#bf8700"];
+  ct [label="transposed conv k=4, s=2, p=1\nS = 1"];
+  a2 [label="second +, output y\nS = 1", fillcolor="#dafbe1", color="#1a7f37"];
+
+  x -> c1 -> a1;
+  x -> a1;
+  a1 -> c2 -> ct -> a2;
+  a1 -> a2;
+}
+```
+
+[3-2](02_counts.qmd) worked out that fed 1 frame at a time, y returns `0 0 0 1 0 2 0 2 ...` per call, while fed 4 frames at a time it returns `1 4 4 4`.
+The delay line that [3-3](03_branches.qmd)'s second + keeps for the shortcut is the same: 2 and 3 frames alternately when fed 1 frame at a time, a constant 2 frames when fed 4.
+
+In deployment we want every call to have tensors of the same shape, so memory can be allocated in advance instead of being requested afresh each time. So how many frames should each call feed? And once it has run for a while, how much memory should be provided?
+
+## Intuition: every station must get a whole number of frames
+
+The stride-2 station on the production line returns 1 frame for every 2 it receives. Send it 1 frame at a time and it returns on one call and not the next, and every station after it gets more, then less.
+Send it 2 frames at a time and it returns 1 frame every call, and the whole line moves to the same beat.
+
+So what we are looking for is an amount to send in each time such that **every station** gets the same whole number of frames each time. Looking only at the last station is not enough: if any station in the middle fluctuates, everything after it fluctuates too.
+
+## Definitions
+
+[hop]{.term #def-hop}
+: The number of original input frames fed per call: every new chunk is hop frames long.
+
+[min hop]{.term #def-min-hop}
+: The smallest hop that makes every node, once it has run for a while, return the same whole number of frames every call.
+
+[warm-up]{.term #def-warm-up}
+: The first few calls. Some nodes have not yet filled their first window, return less than later on, and their states are still growing.
+
+[steady state]{.term #def-steady-state}
+: When every call feeds the same hop and the hop is a multiple of the min hop, the state after warm-up. From then on, the frames every node returns per call and the size of every state are the same as on the previous call.
+  If the frames fed per call vary, or the hop is not a multiple of the min hop, there is no steady state.
+
+[keeping buffer]{.term #def-keeping-buffer}
+: The memory that must be kept between calls: all states together.
+
+[working buffer]{.term #def-working-buffer}
+: The most memory taken by tensors existing at the same time during one call.\
+  A call computes node by node in graph order, each node after the nodes it uses. A tensor computed by a node takes memory from the moment it is computed until the last node using it has been computed, and only then can it be freed.
+  So after each node is computed, add up the tensors not yet freed; the largest such value over the whole call is the working buffer. This call's chunk and the state left by the previous call count too.
+
+## min hop: look at every node's $S$
+
+The [cumulative stride](01_coordinates.qmd#def-cumulative-stride) $S$ says that for every $S$ frames the original input advances, this node returns 1 frame. So fed $H$ frames per call, it returns on average $H / S$ frames per call.
+To return the same amount every time, $H / S$ must be an integer. Write $S$ as a reduced fraction $p / q$; $H / S = Hq / p$, so $H$ must be a multiple of $p$.
+
+Every node has to satisfy this, so
+
+$$
+\text{min hop} = \text{the least common multiple of the numerators of every node's } S
+$$
+
+Back to @fig-steady-model: the small model's $S$ are only 1 and 2, so the min hop is 2. Note that the output y has $S = 1$; what demands 2 is the stride-2 conv in the middle (yellow). When $S$ is a fraction, look at the numerator: a node with $S = 3/2$ returns 2 frames for every 3 input frames, and demands 3.
+
+Run 8 calls each, feeding 1, 2 and 3 frames per call (@fig-steady):
+
+```{dot}
+//| label: fig-steady
+//| fig-cap: "For three hops, how many frames y returns per call, and how many frames each of two states holds at the end of the call. Grey text is warm-up; after that, green means the same every call, and yellow means repeating every 2 calls."
+//| fig-width: 7.5
+//| fig-height: 5.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">call </td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>1 frame per call</b></td></tr>
+      <tr><td border="0" align="right">y returns </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#fff8c5">0</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">0</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">FIFO of conv s=2 </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">delay line of second + </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>2 frames per call</b></td></tr>
+      <tr><td border="0" align="right">y returns </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">FIFO of conv s=2 </td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">delay line of second + </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>3 frames per call</b></td></tr>
+      <tr><td border="0" align="right">y returns </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">3</font></td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td></tr>
+      <tr><td border="0" align="right">FIFO of conv s=2 </td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">delay line of second + </td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+    </table>
+  >];
+}
+```
+
+Fed 2 frames at a time, nothing changes from call 3 on. Fed 4 frames at a time it is the same: from call 2 on, each call returns 4 frames and both states hold 2 frames.\
+Fed 1 or 3 frames at a time, two shapes take turns however long it runs. Fed 3 frames at a time, y returns on average 3 frames per call, an integer, but the stride-2 conv returns on average 1.5 frames per call, which can only alternate between 1 and 2, and everything after it alternates too.
+
+Why does it repeat every 2 calls? Fed 3 frames at a time, 2 calls make 6 frames, and 6 is a multiple of the min hop. Taking 2 calls together is the same as feeding 6 frames per call, which is the same every time. Every 2 calls, the stride-2 conv returns exactly 3 more frames and y 6 more, and the states return to the same sizes (the next section explains why).
+It is just that these 3 frames are split over 2 calls, so they can only alternate between 1 and 2.
+In general, when the hop is not a multiple of the min hop, every $\operatorname{lcm}(\text{hop}, \text{min hop}) / \text{hop}$ calls add up to a multiple of the min hop, and the shapes repeat with a **period** of that many calls. The result still equals offline; only the shapes are not fixed.
+
+## Why it always settles down
+
+Feeding $H$ frames per call ($H$ a multiple of the min hop), call $m$ ends at $T = mH$. Write each node's $N(T)$ in the small model with $H = 2$ as an expression in $m$, substituting into the rules of 3-2 ($m \ge 2$):
+
+| node | $N(2m)$ | Slope |
+|---|---|--:|
+| input x | $2m$ | 2 |
+| conv $k=3$, r | $2m - 1$ | 2 |
+| conv $s=2$ | $m - 1$ | 1 |
+| transposed conv, y | $2m - 3$ | 2 |
+
+Every row is "slope $\times\, m$ + constant", and the slope is $H / S$. The key is the stride-2 conv. 3-2 worked it out as $\lfloor (T - 2)/2 \rfloor$, which at $T = 2m$ is $\lfloor (2m - 2)/2 \rfloor$; the coefficient of $m$ is an integer and can be pulled out of the floor whole, giving $m - 1$.
+If $H$ were not a multiple of 2, say $H = 3$, it would be $\lfloor (3m - 2)/2 \rfloor$; the coefficient 1.5 of $m$ cannot be pulled out, and the increase per call alternates between 1 and 2. That is exactly the case the min hop rules out.
+
+As for the condition $m \ge 2$, it is there because the rules also contain $\max(0, \cdot)$. While $T$ is small it takes effect, and the node has not returned a single frame yet; that stretch is the warm-up. Once $T$ is large enough it no longer takes effect, and only then do the expressions above hold.
+
+With this table, two things follow:
+
+- **Frames returned per call are fixed**: call $m + 1$ returns $N(2(m+1)) - N(2m)$ frames, which is the slope, independent of $m$. y returns 2 frames per call.
+- **Every state's size is fixed**: the sizes of FIFOs and delay lines are sums and differences of these $N$, all with the same slope, so they subtract to constants; things like tails and drops are fixed numbers eventually anyway. The FIFO of the stride-2 conv is $p_l + N_\text{input} - sN = 1 + (2m - 1) - 2(m - 1) = 2$; the delay line of the second + is $(2m - 1) - (2m - 3) = 2$.
+
+Both hold for any model, because every op's rule only multiplies by an integer, subtracts a constant, divides by the stride and takes the floor, or takes a minimum at a merge. The branches of a merge have the same $S$ (3-3) and hence the same slope, so their minimum has that slope too.
+
+## Memory: keeping buffer and working buffer
+
+The keeping buffer is all states together, what has to be kept between calls. A state's size changes between calls, and there are three numbers to keep apart:
+
+- **At the start**: what is in place before any call, the [initial content](../02_one_op/02_fifo.qmd#def-initial-content) of 2-2.
+- **Steady state**: when every call feeds the same hop and the hop is a multiple of the min hop, the size at the end of each call after warm-up.
+- **Maximum between calls**: the largest size that can occur at the end of any call, however the input is chunked.
+
+The small model's 6 states, in frames:
+
+| state | At the start | Steady state | Maximum between calls |
+|---|--:|--:|--:|
+| FIFO of conv $k=3$ | 1 | 2 | 2 |
+| delay line of the first + | 0 | 1 | 1 |
+| FIFO of conv $s=2$ | 1 | 2 | 3 |
+| [tail](../02_one_op/04_output.qmd#def-tail) of the transposed conv | 2 | 2 | 2 |
+| [drop](../02_one_op/04_output.qmd#def-drop) of the transposed conv | 1 | 0 | 1 |
+| delay line of the second + | 0 | 2 | 3 |
+
+The maximum is taken over every $T$, because a call can end at any $T$. The 3s in the table occur at odd $T$, which never happens when feeding an even number of frames per call.
+
+Each frame of this model is a single float32, 4 bytes. All together, the keeping buffer is 36 bytes in steady state and at most 45 bytes between calls (the drop stores just a 1-byte count).
+All three numbers are about the time between calls. During a call there are also intermediate results to hold; that is the working buffer below.
+
+### The working buffer is measured
+
+The keeping buffer can be computed from the state sizes; the working buffer also depends on which intermediate results a call has and how long each lives, so streamization measures it directly. It first feeds a few calls to bring the states into steady state, then runs one call per the definition, recording which node computes each tensor and which node uses it last, and takes the maximum over the steps of the total not yet freed. For the small model it measures 116 bytes.
+Only each node's output is measured, not the scratch space an op uses internally; and the order is the graph's current order, so a different valid order could have a different maximum.
+
+What it counts is the memory actually allocated behind a tensor (its storage), not the tensor's own size. This matters, because the new state is a piece cut (a view) from the joined buffer and shares the whole buffer's memory.
+
+Take the stride-2 conv fed 2 frames at a time. As seen in 2-2, each call it does
+
+```python
+buf = cat([last state, newly arrived])    # 2 + 2 = 4 frames, a newly allocated 16 bytes
+...                                       # 4 frames make one window: return 1 frame, consume 2 frames
+new state = last 2 frames of buf          # narrow, no copy: points at the back half of those 16 bytes
+```
+
+The new state itself is 2 frames, 8 bytes, but behind it is the whole 16-byte block. As long as the state is kept for the next call, the front 8 bytes, no longer needed, cannot be freed either.
+This block's size is "last state + newly arrived", so it changes with the hop: fed 4 frames at a time it is 6 frames, 24 bytes. If deployment needs exactly the keeping buffer to stay resident, the states have to be copied into tensors of their own.
+
+## What it looks like in streamization
+
+The min hop is in `analyze` in `streamization/analysis.py`: the least common multiple of the numerators of every node's $S$:
+
+```python
+# min hop
+H = 1
+for name in order:
+    S = infos[name].S
+    if S is not None:
+        H = _lcm(H, S.numerator)
+if hop is None:
+    hop = H
+if hop % H != 0:
+    warnings.warn(f"hop={hop} is not a multiple of the minimal hop {H}: per-call shapes will not be constant")
+```
+
+A hop that is not a multiple of the min hop only gets a warning, because the result is still right. The three sizes come from the arrays simulated in 3-2: `_pass_counts` computes the states' frame counts for $T = 0, 1, \ldots, T_{\max}$, and `_mk_state` takes two numbers from them:
+
+```python
+def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.ndarray, init_frames: int, ...):
+    return StateSpec(...,
+                     init_frames=int(init_frames), ...
+                     steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), ...)
+```
+
+$T_{\max}$ is taken as a multiple of the hop, so `frames[T_steady]` is the size at the end of some call, while `frames.max()` covers every $T$.
+
+## Common misconception: the min hop is the smallest chunk
+
+It is not. Every chunking equals offline; feeding 1, 3 or 5 frames per call is all correct. The min hop only guarantees that every call has the same shapes, and any multiple of the min hop does too.
+Whether to use the min hop depends on the deployment environment: it is only required when fixed shapes are needed (for example, to allocate memory in advance, or because the backend only accepts fixed shapes).
+
+## Takeaway
+
+> Feed multiples of the min hop, and after warm-up the frames every node returns per call and the size of every state are fixed. Between calls the keeping buffer must be kept; during a call the intermediate results come on top of it, and that is the working buffer.
+
+At this point, how long the whole network waits and how much it remembers can all be worked out by hand. [Chapter 4](../04_automation/index.qmd) looks at how streamization works these out automatically from a PyTorch model.

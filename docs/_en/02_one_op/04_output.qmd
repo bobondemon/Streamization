@@ -1,0 +1,170 @@
+---
+title: "2-4 | What to keep when the output grows or shrinks"
+---
+
+The ops of the last three pages have one thing in common: once the inputs an output frame needs have all arrived, its value is settled, and returning it is never a mistake.
+The ops on this page change the length: some stretch the sequence, some cut frames off the start or end, and some make an output frame wait until the contributions of several input frames have all been added.
+And output, **once returned, cannot be taken back**.
+
+## Intuition: two questions before returning anything
+
+Before an output frame is returned, the answer to both of these must be "yes":
+
+1. **Is its value settled?** Will any later input still be added to it?
+2. **Will it stay?** When the sequence ends, will it be cut off?
+
+Return it only if both are "yes". If either is not known yet, remember it for now. So what this page remembers is not input, but **output that cannot be returned yet**.
+
+## Definitions
+
+[upsample]{.term #def-upsample}
+: Copy each frame $f$ times, making the length $f$ times longer. streamization supports only the integer-factor, nearest-neighbour version.
+
+[crop]{.term #def-crop}
+: Cut off the start or end along the time axis: `x[..., c:]` drops the first $c$ frames, `x[..., :-c]` drops the last $c$ frames.
+
+[transposed conv]{.term #def-transposed-conv}
+: `ConvTranspose1d`. Input frame $j$ lays the $k$ values "$x_j$ times the kernel" over output frames $(j-1)s+1$ to $(j-1)s+w$, so each input frame brings $s$ output frames.
+  Here $w$ is, as in 2-1, the [window width](01_window.qmd#def-window-width) $d(k-1)+1$. Without dilation ($d=1$), $w = k$ and the $k$ values cover consecutive cells; with dilation they are $d$ cells apart.
+  Finally, $p$ frames are cut from each end. Here `padding=p` **cuts**, exactly the opposite of a conv's padding. With $L$ input frames there are $(L-1)s + w - 2p$ output frames (with `output_padding` 0).
+
+[overlap-add]{.term #def-overlap-add}
+: When $w > s$, the ranges covered by two neighbouring input frames overlap, and the overlapping positions are added together.
+
+The ops on this page keep three kinds of state:
+
+[tail]{.term #def-tail}
+: Output frames whose values are not fully added up yet.
+
+[hold]{.term #def-hold}
+: Values that are settled but may be cut off at the end, so they are held back rather than returned.
+
+[drop]{.term #def-drop}
+: How many frames at the start still have to be dropped. It is just a count, and goes to zero once they are dropped.
+
+## What each of four ops keeps
+
+| op | What cannot be returned yet | Keeps |
+|---|---|---|
+| upsample | nothing: values are settled once copied, and all of them stay | nothing |
+| `x[..., c:]` | the first $c$ frames, which will be cut | drop $c$ |
+| `x[..., :-c]` | the last $c$ frames, but which frames are last is not known | hold $c$ frames |
+| transposed conv | frames not fully added up; $p$ frames at each end will be cut | tail, drop $p$, sometimes a hold |
+
+Growing does not necessarily mean remembering anything: upsample returns $f$ frames for every frame it receives. Each of the two crops is held up by one of the questions.
+Chunk 1 to 8 as 5+3: `x[..., 2:]` returns `3 4 5` the first time, with drop going from 2 to 0, and `6 7 8` the second time.
+`x[..., :-2]` returns only `1 2 3` the first time and holds `4 5`; the second time it returns `4 5 6` and holds `7 8`; only at flush is it certain that `7 8` are the last two frames, and they are dropped.
+
+## A transposed conv, step by step
+
+Take a transposed conv with $k=4, s=2, p=1$ and no dilation (so $w = k = 4$), all weights 1 and no bias, input `1 2 3 4`, chunked as 2+2:
+
+```{dot}
+//| label: fig-overlap-add
+//| fig-cap: "Each row is what one input frame lays down, and the last row is the sum. Green is returned by feed 1, blue by feed 2 and yellow at flush; the dashed cells are dropped by the cuts at each end."
+//| fig-width: 7.5
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="3" cellpadding="6" color="#d8dee4">
+      <tr><td border="0">x<sub>1</sub> = 1  </td><td>1</td><td>1</td><td>1</td><td>1</td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">x<sub>2</sub> = 2  </td><td border="0"></td><td border="0"></td><td>2</td><td>2</td><td>2</td><td>2</td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">x<sub>3</sub> = 3  </td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td>3</td><td>3</td><td>3</td><td>3</td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">x<sub>4</sub> = 4  </td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td>4</td><td>4</td><td>4</td><td>4</td></tr>
+      <tr><td border="0">sum  </td><td style="dashed"><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">3</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#fff8c5">4</td><td style="dashed"><font color="#8c959f">4</font></td></tr>
+    </table>
+  >];
+}
+```
+
+The offline output is `1 3 3 5 5 7 7 4`. When streaming:
+
+- **Feed 1** receives `1 2`. The next input frame will start covering from cell 5, so the first 4 cells are settled: `1 1 3 3`. Drop the first cell and return `1 3 3`.
+  Cells 5 and 6 so far hold only $x_2$'s `2 2`; that is the tail.
+- **Feed 2** receives `3 4`. Adding the tail to the first two cells of the new contribution `3 3 7 7 4 4` gives `5 5 7 7 4 4`; the first 4 cells are settled, so it returns `5 5 7 7`, and the new tail is `4 4`.
+- **Flush**: there is no next frame, so the tail is final. The last cell has to be cut, and it returns `4`.
+
+Joined, this equals offline. The tail is always $w - s = 4 - 2 = 2$ frames, because each input frame covers $w$ cells: after the first $s$ of them no further input will reach, while the remaining $w - s$ cells wait for the next frame.
+
+### When the tail is too short: hold
+
+If the $p$ frames to be cut on the right are all still inside the tail ($p \le w - s$), they can simply be dropped at flush, as in the example above.
+But with $k=2, s=2, p=1$, $w - s = 0$ and there is no tail: the 2 cells each input frame covers are settled at once, and the cells of neighbouring frames do not overlap.
+The trouble is the 1 cell to be cut on the right. The last cell just laid down could be the last cell of the whole sequence, so 1 frame has to be held every time.
+Input `1 2 3 4`, fed 1 frame at a time:
+
+```{dot}
+//| label: fig-hold
+//| fig-cap: "The first row is the sum before the cut, and each row below is one call. Green is returned this time, yellow is held until the next time, and dashed cells are cut."
+//| fig-width: 7
+//| fig-height: 2.8
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="3" cellpadding="6" color="#d8dee4">
+      <tr><td border="0">sum before cut  </td><td style="dashed"><font color="#8c959f">1</font></td><td>1</td><td>2</td><td>2</td><td>3</td><td>3</td><td>4</td><td style="dashed"><font color="#8c959f">4</font></td></tr>
+      <tr><td border="0">call 1, receives 1  </td><td style="dashed"><font color="#8c959f">1</font></td><td bgcolor="#fff8c5">1</td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">call 2, receives 2  </td><td border="0"></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5">2</td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">call 3, receives 3  </td><td border="0"></td><td border="0"></td><td border="0"></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#fff8c5">3</td><td border="0"></td><td border="0"></td></tr>
+      <tr><td border="0">call 4, receives 4  </td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#fff8c5">4</td></tr>
+      <tr><td border="0">flush  </td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td border="0"></td><td style="dashed"><font color="#8c959f">4</font></td></tr>
+    </table>
+  >];
+}
+```
+
+The yellow cell is always returned one call late: its value was settled long ago, but only when the next input frame comes is it certain that it is not the last cell.
+Call 1 returns nothing (1 cell dropped, 1 cell held); at flush the held `4` is confirmed to be the last cell and is cut. Joined, that is `1 2 2 3 3 4`, the same as offline.
+
+## Bias goes on last
+
+If a transposed conv has a bias $\beta$, offline adds $\beta$ once to each output frame **after** the overlap-add.
+If each chunk computed its own transposed conv with bias and the overlaps were then added, the overlapping cells would get the bias twice. Take the example above with $\beta = 10$:
+
+| How | Output |
+|---|---|
+| offline | `11 13 13 15 15 17 17 14` |
+| all at once | `11 13 13 15 15 17 17 14` |
+| 2+2 | `11 13 13 25 25 17 17 14` |
+| 1 frame at a time | `11 23 23 25 25 27 27 14` |
+
+Fed all at once there is no overlap between chunks, so it matches offline exactly; any other chunking is wrong.
+This is exactly the kind of error [chunk invariance](../01_problem/02_contract.qmd#def-chunk-invariance) catches. So the tail holds partial sums **without the bias**, and the bias is added just before returning.
+
+## What it looks like in streamization
+
+`emit_convt` in `streamization/builder.py` does the overlap-add, keeps the tail, drops, holds, and only then adds the bias, in that order.
+
+```python
+def emit_convt(self, n, info):
+    ...
+    full, bias_mod, bias_args = lookup_recipe(Kind.CONVT, spec, n)(...)   # this call's contribution, no bias
+    ...
+    ext = self.pad_time(tail, t, rank, 0, ns)                              # ns: input frames this call × s
+    head = self.g.call_function(operator.add, (self.narrow(ext, t, 0, Lf), full))   # overlap-add
+    ...
+        e1 = self.narrow(acc, t, 0, ns)                                    # the ns settled frames
+        self.state_out[states["tail"].name] = self.narrow(acc, t, ns, tau)  # the rest is the new tail
+    # drop the first p frames (once)
+    ...
+    # hold back h frames (final: drop the last D)
+    ...
+    self.env[n] = self.g.call_module(bname, (y, *bias_args))               # add the bias last
+```
+
+`tau` is $w - s$. The two crops work the same way: drop is in `emit_crop_head`, hold in `emit_crop_tail`.
+
+## Common misconception: no need to see the future, so it can return at once
+
+Each output frame of `x[..., :-2]` looks only at the same input frame, without any future at all. Yet fed 1 frame at a time, it returns its first value only at frame 3.
+Since it is not known whether the sequence ends right here, frames 1 and 2 could each be among the last two frames that will be cut.
+**What it waits for is not only data, but also "certainty that it will stay".** Chapter 3 counts these two kinds of waiting separately.
+
+## Takeaway
+
+> Before returning, make sure of two things: the value will not change again, and it will not be cut. Output that is not yet certain is the state.
+
+So far, what every op remembers has a fixed bound. But what if an output frame has to look back over a stretch of history before deciding what to look at? That is the question of [2-5](05_history.qmd).

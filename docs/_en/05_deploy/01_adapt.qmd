@@ -1,0 +1,197 @@
+---
+title: "5-1 | What a real model needs changed first"
+---
+
+The models of the first four chapters were written for explanation, and the tool knows every line. Let's try a real model. Demucs is a public speech denoising model whose input and output are 16 kHz waveforms, with trained weights published officially (`dns48`). Hand the official module straight to `streamize`:
+
+```text
+TraceError: symbolically traced variables cannot be used as inputs to control flow
+```
+
+It stops at the first station. Remove the offending lines one by one, and two more errors come up:
+
+```text
+TraceError: Proxy object cannot be iterated. ...
+UnsupportedOpError: node 'std': operates along the time axis (not streamable)
+```
+
+Oddly, the body of the model is 5 conv layers, 1 LSTM layer and 5 transposed conv layers, all things Chapters 2 and 3 can handle. What blocks it is entirely a few lines before and after the body. The three errors have different causes, and are dealt with differently.
+
+## Intuition: split it into core and glue
+
+List the official `forward` from start to end, and ask the same question of every step: **when can it be computed?**
+
+1. Divide by the standard deviation of the whole waveform (normalization).
+2. Pad 0s on the right, up to a length the model accepts.
+3. Upsample twice, ×2 each time, interpolating with a fixed sinc kernel.
+4. 5 encoder layers, the LSTM, 5 decoder layers; each encoder layer's output is added straight to the matching decoder layer (skip).
+5. Downsample twice.
+6. Cut back to the original length.
+7. Multiply back by the standard deviation of step 1.
+
+The answers fall into four kinds:
+
+- **Step 4 can be computed at any time.** Each output looks at a finite future, and although the LSTM looks at an infinite past, its state has a fixed size. This is the tool's home ground.
+- **Steps 3 and 5 can also be computed at any time; only the way they are written is beyond the tool.** The official code gets the length with `*other, time = x.shape`, then interleaves the results with `stack` and a view taking every other element. During tracing, `x.shape` is a stand-in that cannot be unpacked: that is the second error. The computation itself is a stride-2 transposed conv (a conv for downsampling), and rewriting it that way is enough.
+- **Steps 2 and 6 need the total length, but affect only the end.** How many 0s to pad is known only once the sequence ends, but the padded 0s go only at the very end, and the earlier outputs are unaffected. This is the first error: the official code computes this length with `max(length, 1)`, which tracing cannot get through.
+- **Steps 1 and 7 need the whole input for the very first output.** The standard deviation frame 1 is divided by is known only after the last frame has been seen. This is not a matter of how it is written; no way of writing it can stream, and the tool refuses at `std`: the third error.
+
+So the approach is to cut the model in two parts. Steps 3 to 5 are the **core**, wrapped in a new module and handed to the tool; steps 1, 2, 6 and 7 are the **glue**, kept outside and handled by the caller before and after streaming.
+
+Why not let the tool handle the glue too? Steps 2 and 6 it could, but should not: it does not know when the sequence ends, and how much to pad at the end is a rule set by the model's authors. Steps 1 and 7 it simply cannot do. The hand-written streaming version that comes with the official code replaces the whole-sequence standard deviation with a running estimate, and compared with offline its SNR (the energy ratio of signal to error; the larger, the closer) is only 7.7 dB. That changes the model; it is not streaming it, and the tool makes no such approximation ([4-6](../04_automation/06_refuse.qmd)).
+
+## Definitions
+
+[adapter]{.term #def-adapter}
+: A new module that reuses the original model's submodules and weights as they are, only rewriting the constructs the tool cannot read and removing the glue. On the inputs it will be used with, its output equals the original model's (differing at most by floating-point rounding).
+
+[glue]{.term #def-glue}
+: The parts of the original model left outside the adapter, handled by the caller before streaming starts, while it runs, or after it ends.
+
+[valid length]{.term #def-valid-length}
+: An input length for which every op with stride above 1 in the model uses up its input exactly, leaving no extra frames. For `dns48` the valid lengths are $85 + 256k$ samples.
+
+## Picture: core and glue of Demucs
+
+```{dot}
+//| label: fig-core-glue
+//| fig-cap: "The official Demucs forward falls into three kinds. Green is used as it is, blue is rewritten equivalently, and together they are the adapter; orange is glue, kept outside."
+//| fig-width: 7
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.28;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, margin="0.15,0.05", width=3.2];
+  edge [color="#57606a", arrowsize=0.6];
+  n1 [label="① divide by the whole-input std\nthe first output needs everything", fillcolor="#fff1e5", color="#bc4c00"];
+  n2 [label="② pad 0s on the right to a valid length\naffects only the end", fillcolor="#fff1e5", color="#bc4c00"];
+  subgraph cluster_a { label="adapter (DemucsStreamable)"; fontname="Helvetica"; fontsize=13; color="#0969da"; style="rounded";
+    n3 [label="③ upsample ×4\nstack + view rewritten as a transposed conv", fillcolor="#ddf4ff", color="#0969da"];
+    n4 [label="④ encoder → LSTM → decoder\nofficial modules and weights as they are", fillcolor="#dafbe1", color="#1a7f37"];
+    n5 [label="⑤ downsample ÷4\nrewritten as a stride-2 conv", fillcolor="#ddf4ff", color="#0969da"];
+  }
+  n6 [label="⑥ cut back to the original length\naffects only the end", fillcolor="#fff1e5", color="#bc4c00"];
+  n7 [label="⑦ multiply back by the std\nthe first output needs everything", fillcolor="#fff1e5", color="#bc4c00"];
+  n1 -> n2 -> n3 -> n4 -> n5 -> n6 -> n7;
+}
+```
+
+## By hand: padding to a valid length
+
+Use a model small enough to work by hand to see what "affects only the end" means. The core is one conv ($k=2$, $s=2$) followed by one transposed conv ($k=2$, $s=2$), with all weights 1, no bias and no padding. The conv adds neighbouring pairs of frames, and the transposed conv repeats each value twice.
+The valid lengths of this core are even. The "official" `forward` first pads `L % 2` zeros on the right, runs the core, then cuts back to `L` frames. The tool refuses at that `pad`: `node 'pad': uses the dynamic time length from 'mod'`, since how many 0s to pad depends on the total length.
+
+Input `1 2 3 4 5`, $L = 5$:
+
+- Official: pad to `1 2 3 4 5 0`, the conv gives `3 7 5`, the transposed conv `3 3 7 7 5 5`, cut to 5 frames, `3 3 7 7 5`.
+- Running only the core: the conv drops frame 5, which has no partner, giving `3 3 7 7`, one frame short at the end.
+
+Stream the core, feeding 3 frames and then 2 frames:
+
+| Call | Returns | Note |
+|---|---|---|
+| feed `1 2 3` | `3 3` | frame 3 waits for its other half |
+| feed `4 5` | `7 7` | frame 5 is waiting too |
+| feed `0` | `5 5` | the glue: only when the sequence ends is it known that 1 zero must be padded |
+| flush | (nothing) | these two layers have no right padding |
+
+Joined, that is `3 3 7 7 5 5`, cut to 5 frames, the same as the official output. Without the feed `0` row, the result would be `3 3 7 7`, the same as "running only the core": the streaming itself is not wrong; what is wrong is the missing glue.
+The information the glue needs is the total length, and the total length becomes known exactly when it has to act (at the end of the sequence), so when streaming it is simply done then. The standard deviation is different: the information it needs exists only at the end of the sequence, but it has to act at the first frame.
+
+## A second model: GTCRN
+
+GTCRN is also a speech denoising model, but it does not take a waveform. It takes the spectrum after an STFT (a transform turning every 256 samples of the waveform into one spectral frame), of shape (batch, 257 frequencies, $T$, real and imaginary). The official inference code already keeps the STFT and its inverse outside the model, so its glue is ready-made.
+
+Handing the official module to `streamize` gives `RuntimeError: Tensor type unknown to einops`. It uses `einops.rearrange`, a third-party function that does not recognize the tracing stand-in. The adapter (`GTCRNStreamable`) rewrites it once with the official module and parameter names, so the official weight file loads directly, changing only four constructs the tool cannot handle, each one equivalently:
+
+| Official construct | Changed to | When given to the tool alone |
+|---|---|---|
+| `nn.Unfold` along the frequency axis | a depthwise conv with one-hot weights | `unfold is not supported` |
+| `einops.rearrange` | `stack`, `transpose`, `flatten` | einops does not recognize the tracing stand-in |
+| `torch.chunk` into halves | slicing with a fixed half length | `split/chunk/unbind are not supported` |
+| an all-zero initial RNN state built from `x.shape[0]` | not given; `nn.GRU` pads 0 itself | `unknown function zeros` |
+
+None of the four is a streaming problem; they are just constructs the tool has not learned. Rewriting them into ops it already knows is less work than teaching it new ops ([4-12](../04_automation/12_extend.qmd)), and there is no new rule to prove correct.
+
+After the changes, the output is bit-identical to the official one (maximum error 0). The model contains a bidirectional GRU, which sounds unstreamable, but it runs along **frequency**: the time axis is folded into the batch, and every frame is computed on its own, so it streams all the same, with a lookahead of 0. The tool looks at the time axis, not the name ([4-6](../04_automation/06_refuse.qmd)). After conversion the keeping buffer is 70.5 KiB, as big as the cache of the authors' hand-written streaming version.
+
+## Dynamic time axis: when using export
+
+The quantization of [5-2](02_quantize.qmd) is built on [export](../04_automation/01_capture.qmd#def-export). export treats lengths as constants by default. Take a model that first flattens a feature of shape (batch, 3, 4, $T$) into (batch, 12, $T$) and then applies a GRU. Exported at 16 frames, the graph says `reshape(h, [2, -1, 16])`.
+When `streamize` test-runs it at 32 frames, the `reshape` keeps only the total number of elements; the hard-coded 16 does not change, so `-1` comes out as 2 × 12 × 32 / (2 × 16) = 24. The length doubles and so do the channels, 12 becoming 24, and only at the GRU does the shape mismatch raise an error:
+
+```text
+AxisTrackingError: node 'gru': fails when the sequence length changes
+  (RuntimeError: mat1 and mat2 shapes cannot be multiplied (32x24 and 12x24))
+```
+
+The mistake is made at the `reshape`, but the error is raised at the GRU downstream. The fix is to tell export that the time axis has a variable length:
+
+[dynamic time axis]{.term #def-dynamic-time}
+: Marking at export that the time dimension's length can vary. Wherever the graph uses the length, it records a symbol measured from the input (`sym_size`) instead of the number at export time.
+
+## What it looks like in code
+
+The adapter's `forward` keeps only the core. Before the skip addition the official code also has a `skip[..., :x.shape[-1]]`, which cuts nothing at valid lengths, so it was removed too (`model_zoo/pretrained_demucs.py`, `DemucsStreamable.forward`):
+
+```python
+def forward(self, x):
+    for up in self.up:                 # SincUpsample2, one ConvTranspose1d
+        x = up(x)
+    ...                                # encoder and LSTM: the official modules
+    for decode in self.decoder:
+        x = x + skips.pop(-1)
+        x = decode(x)
+    for down in self.down:             # SincDownsample2, one Conv1d
+        x = down(x)
+    return x
+```
+
+The glue is in the caller's hands (`examples/demucs_dns48.py`, `main`). The input is padded to a valid length in advance; `length_step` ([4-3](../04_automation/03_probe.qmd#def-length-step)) makes the second length the tool test-runs a valid length too:
+
+```python
+xn, std = model.normalise(x)           # whole-input std: only offline can have it
+res = streamize(gm, xn, time_dim=-1, length_step=DNS48_PERIOD)
+...
+y_stream = std * torch.cat(outs, -1)
+```
+
+To go through export, use `export_for_streaming` instead of `torch.export.export`. It marks the time axis and the batch as variable, and first deals with a few places where export easily goes wrong: making writes like `+=` visible ([4-2](../04_automation/02_normalize.qmd)), folding parametrizations like weight norm into plain weights, and replacing `max_pool1d` and RNNs with forms whose length export does not fix.
+
+```python
+gm = export_for_streaming(model, x)    # x needs a batch of at least 2: export fixes dims of size 1
+res = streamize(gm, x, time_dim=-1)
+```
+
+Exported this way, the flatten-then-GRU model above converts successfully, differing from offline only by float32 rounding (about $10^{-7}$).
+
+## Common misconception: moving the glue outside solves it
+
+With the glue moved outside, the tool accepts the core, but only the core is solved. Take the 824 recordings of the VoiceBank-DEMAND test set and compare both the tool's stream and the authors' hand-written streaming version with the official offline model (`examples/official_streamers.py`). "Within tolerance" in the table means the maximum error is at most one hundred-thousandth of the output's peak.
+
+| Model | How it streams | SNR worst / median | Bit-identical | Within tolerance |
+|---|---|---|---|---|
+| Demucs | the tool's core, with the whole-input std | 114.0 / 128.5 dB | 0 | 824 |
+| Demucs | official hand-written version, running std estimate | 9.9 / 20.2 dB | 0 | 0 |
+| GTCRN | the tool's | 112.3 / 136.9 dB | 0 | 824 |
+| GTCRN | official hand-written version | 112.0 / 136.7 dB | 0 | 824 |
+
+The first Demucs row looks far better than the official version, but its standard deviation is computed after seeing the whole input, which real streaming cannot have. What that number proves is that the **core** streams the same as the original model, not that the whole of Demucs can stream as it stands. The 7.7 dB earlier is the recording in `examples/`; over these 824, the official version's median is 20.2 dB.
+
+Nor is the standard deviation the official version's only difference. With normalization removed on both sides, the same function is being compared: the tool's median is 120.9 dB, the official version's still only 47.4 dB. The official version fills in outputs not yet available at the resampling seams with approximations, and its errors gather at the end of each 256-sample output block.
+
+GTCRN's glue (the STFT) was outside the model all along, both streams are equally close to offline, and comparing the tool's with the official version gives a median of 141.5 dB. But neither has a single bit-identical recording. When streaming, every conv and GRU processes different lengths from computing the whole input at once, so the order of float32 operations changes, and so does the rounding. What the tool guarantees is a difference of floating-point rounding only ([1-2](../01_problem/02_contract.qmd)), not bit-identity. The model can also amplify this rounding. With normalization removed, Demucs's worst recording is only 83.2 dB; running the same recording in float64, the largest difference between the stream and the core's offline is 4.4e-14, so it is float32 rounding being amplified, not a streaming error.
+
+Glue comes in two kinds. Glue that acts only at the end, like padding to a valid length, is simply done when streaming, and the result equals the original model. Glue that needs the whole input for the first output, like normalization, can only be replaced, for example by a fixed value estimated from training data, or by a running estimate as in the official hand-written version. Replacing it makes a different model, which has to be compared with, and listened against, the original to know how much it differs. The tool guarantees only the part it is given.
+
+## Takeaway
+
+> First split a real model into **core** and **glue**. The core is rewritten equivalently by an adapter until the tool can read it, and compared with the original model; the glue stays outside: glue that acts only at the end is simply done, glue that needs the whole input for the first output can only be replaced, and replacing it changes the model.
+
+Before the core is handed to the tool, deployment often needs one more thing: quantizing it to int8. What a quantized stream should be compared with is the business of [5-2](02_quantize.qmd).
+
+## References
+
+- **Demucs**: A. Défossez, G. Synnaeve, Y. Adi, "Real Time Speech Enhancement in the Waveform Domain", Interspeech 2020.
+  Paper [arXiv:2006.12847](https://arxiv.org/abs/2006.12847); code and weights [facebookresearch/denoiser](https://github.com/facebookresearch/denoiser).
+- **GTCRN**: X. Rong, T. Sun, X. Zhang, Y. Hu, C. Zhu, J. Lu, "GTCRN: A Speech Enhancement Model Requiring Ultralow Computational Resources", ICASSP 2024.
+  Paper [IEEE Xplore](https://ieeexplore.ieee.org/document/10448310) (no arXiv version); code and weights [Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn).

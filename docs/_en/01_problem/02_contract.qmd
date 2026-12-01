@@ -1,0 +1,259 @@
+---
+title: "1-2 | What counts as getting it right"
+---
+
+The [hand-written version in 1-1](01_boundary.qmd#def-handwritten) is a streaming program that does without streamization: its own loop keeps the state and pads the 0.
+It returned `3 6 9 12 15 18 21 15`, exactly the offline output.
+So is that getting it right?
+
+Don't relax too soon. Let's look at a **wrong version that passes the test**.
+From here on, "which chunks a sequence is split into" is called a [chunking]{.term #def-chunking}. For example, 8 frames can be chunked as 4+4, or as 5+1+2.
+
+## A version that looks right
+
+At the end of each call, the 1-1 hand-written version keeps the last 2 frames as the state. What if that one line had a slip? From here on, the program with this line changed is the **buggy version**:
+
+```python
+state = buf[..., -2:]      # 1-1 hand-written: keep the last 2 frames of "old state + new chunk"
+state = chunk[..., -2:]    # buggy: keep the last 2 frames of "the new chunk" only
+```
+
+Just one variable differs, and it reads perfectly reasonably. Test it on the same 1 to 8:
+
+```{dot}
+//| label: fig-chunkings
+//| fig-cap: "Four chunkings of the same 8-frame sequence, adjacent chunks in different colours. On the right is the buggy version's result: the first three all come out right."
+//| fig-width: 7.5
+//| fig-height: 3.2
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="0" cellpadding="6" color="#8c959f">
+      <tr>
+        <td border="0" width="80">4+4</td>
+        <td bgcolor="#ddf4ff" width="30">1</td><td bgcolor="#ddf4ff" width="30">2</td><td bgcolor="#ddf4ff" width="30">3</td><td bgcolor="#ddf4ff" width="30">4</td>
+        <td bgcolor="#fff8c5" width="30">5</td><td bgcolor="#fff8c5" width="30">6</td><td bgcolor="#fff8c5" width="30">7</td><td bgcolor="#fff8c5" width="30">8</td>
+        <td border="0" width="70"><font color="#1a7f37">same</font></td>
+      </tr>
+      <tr><td border="0" height="8" colspan="10"></td></tr>
+      <tr>
+        <td border="0">2+2+2+2</td>
+        <td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">4</td>
+        <td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td><td bgcolor="#fff8c5">7</td><td bgcolor="#fff8c5">8</td>
+        <td border="0"><font color="#1a7f37">same</font></td>
+      </tr>
+      <tr><td border="0" height="8" colspan="10"></td></tr>
+      <tr>
+        <td border="0">3+3+2</td>
+        <td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#fff8c5">4</td>
+        <td bgcolor="#fff8c5">5</td><td bgcolor="#fff8c5">6</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td>
+        <td border="0"><font color="#1a7f37">same</font></td>
+      </tr>
+      <tr><td border="0" height="8" colspan="10"></td></tr>
+      <tr>
+        <td border="0">5+1+2</td>
+        <td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td>
+        <td bgcolor="#ddf4ff">5</td><td bgcolor="#fff8c5">6</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td>
+        <td border="0"><font color="#cf222e">wrong</font></td>
+      </tr>
+    </table>
+  >];
+}
+```
+
+Three chunkings pass, and only the fourth gives it away. Work 5+1+2 through step by step:
+
+| New frames | Joined with the state | Returns | Buggy keeps | Should keep |
+|---|---|---|---|---|
+| 1 2 3 4 5 | 0 1 2 3 4 5 | 3 6 9 12 | 4 5 | 4 5 |
+| 6 | 4 5 6 | 15 | **6** | 5 6 |
+| 7 8 | 6 7 8 | 21 (**18 is missing**) | 7 8 | 7 8 |
+| flush pads 0 | 7 8 0 | 15 | | |
+
+Joined, that is `3 6 9 12 15 21 15`: **18 has vanished**.
+
+In the words of 1-1, $y_6 = x_5 + x_6 + x_7$ is still **waiting** for $x_7$, so $x_5, x_6$ must be **remembered**.
+But the second chunk holds only the 1 frame $x_6$, and keeping frames from it alone throws $x_5$ away.
+The first three chunkings were fine only because every chunk happened to have at least 2 frames. (If the last chunk has only 1 frame, as in 4+3+1, even the flush cannot gather 3 frames, and it raises an error outright.)
+
+## Intuition: only what arrived, not how it arrived
+
+Which idea does the buggy version get wrong? Let different chunkings all deliver exactly the first 6 frames, and compare the state at that point:
+
+```{dot}
+//| label: fig-same-state
+//| fig-cap: "Three chunkings that have all delivered frames 1 to 6. The state of the 1-1 hand-written version is the same for all; the buggy version's state changes with the chunking."
+//| fig-width: 7.5
+//| fig-height: 2.8
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.7;
+  node [shape=box, style="rounded,filled", color="#8c959f", fillcolor="#f6f8fa", fontname="Helvetica", margin="0.15,0.07", width=1.8];
+  edge [color="#57606a", arrowsize=0.7];
+
+  ok [label="1-1 hand-written state\n5  6", fillcolor="#dafbe1"];
+  a [label="all at once\n1 2 3 4 5 6"];
+  b [label="as 4+2\n1 2 3 4 | 5 6"];
+  c [label="as 5+1\n1 2 3 4 5 | 6"];
+  w1 [label="buggy state\n5  6", fillcolor="#fff8c5"];
+  w2 [label="buggy state\n6", fillcolor="#ffebe9"];
+
+  ok -> a [dir=back]; ok -> b [dir=back]; ok -> c [dir=back];
+  a -> w1; b -> w1; c -> w2;
+  {rank=same; a; b; c}
+}
+```
+
+Once frame 6 has arrived, what the future needs is $x_5, x_6$, and that has nothing to do with how many deliveries they came in. So a streaming model should obey one rule:
+
+> The state, and all the output returned so far, depend only on **which frames have arrived**, not on **how they arrived**.
+
+Does the 1-1 hand-written version manage that? We can prove that, however the input is chunked, after $T$ frames have arrived the following two things always hold.
+
+- The state is the last 2 frames of "the leading 0 + the first $T$ frames" (before any frame arrives, it is just that 0).
+- What has been returned so far is the first $T-1$ offline frames, $y_1, \dots, y_{T-1}$ (before any frame arrives, nothing has been returned).
+
+This clearly holds at the start. Suppose it holds before some call, and this call brings $c$ more frames:
+
+1. The state joined with these $c$ frames is exactly every input needed up to $y_{T+c-1}$, so every newly returned value equals the offline one.
+2. Keeping the last 2 frames of the joined result gives, again, the last 2 frames of "the leading 0 + the first $T+c$ frames".
+
+Both statements hold again after the call, and nowhere did the argument **use the value of $c$**. 1 frame, 5 frames, even 0 frames all work.
+At the end, the flush pads the 0 and returns the one remaining $y_T$, and the whole sequence equals the offline output.
+
+That is the answer, for this conv layer, to the overview's third question, "why should this equal offline".
+The buggy version breaks at step 2: keeping 2 frames from the new chunk alone cannot be done when $c < 2$.
+
+## Definitions
+
+From here on, two outputs being "the same" always means **the same length, with every value differing only by rounding**.
+
+[chunk invariance]{.term #def-chunk-invariance}
+: For any input, the joined outputs (flush included) of **the streaming model itself** under different chunkings are the same as each other; **there is no comparison with offline**.
+  The chunkings here include feeding the whole sequence at once, 1 frame at a time and chunks of varying lengths,
+  as well as an [empty chunk]{.term #def-empty-chunk}, a chunk with no frames at all, for example when no data has arrived by this call.
+
+[exact]{.term #def-exact}
+: For any input and any chunking, the joined streaming output is the same **as the offline output**.
+  That is, two things hold at once: the model has chunk invariance, and feeding it the whole sequence at once gives the offline output.
+
+[tolerance]{.term #def-tolerance}
+: The range within which a check is willing to call a difference rounding and treat the values as equal.
+
+Chunk invariance alone is not enough. For example, change two lines of the 1-1 hand-written version so that it **forgets to wait for the future**:
+
+```python
+# change 1: pad two 0s at the start (the hand-written version pads one)
+state, ys = torch.zeros(1, 1, 2), []
+for chunk in x.split(4, dim=-1):
+    ...                              # not a single line of the loop changes
+# change 2: delete the flush line below: no 0 padded at the end, nothing returned
+# ys.append(F.conv1d(F.pad(state, (0, 1)), w))
+```
+
+Every frame now computes $x_{n-2} + x_{n-1} + x_n$, with no waiting for the future at all. However it is chunked, the output is `1 3 6 9 12 15 18 21`.
+It has chunk invariance, yet it is one frame out of step with the offline `3 6 9 12 15 18 21 15`, so it is not exact.
+
+Exact does not demand real time. Storing the whole sequence and computing it all at once at flush is also exact, just useless.
+So **exactness is the passing grade**; given a pass, how long to wait and how much to remember are what we haggle over later.
+And streamization's principle is to refuse an op it cannot convert exactly, rather than hand you a version that is roughly right.
+
+## How close counts as the same
+
+If it has to be the same, why not demand every bit be identical? The proof above assumed computation without error, but in floating point even the order of additions changes the result.
+`(0.1 + 0.2) + 0.3` gives `0.6000000000000001`, while `0.1 + (0.2 + 0.3)` is `0.6`.
+Computing 256 frames at once and computing 1 frame at a time need not add in the same order underneath, so differences in the last few bits are normal.
+So we use the standard of `torch.allclose`: with $\hat{y}$ the streaming output and $y$ the offline output, every value must satisfy:
+
+$$
+|\hat{y} - y| \le \text{atol} + \text{rtol} \cdot |y|
+$$
+
+`atol` is a fixed allowance; `rtol` is an allowance that scales with the size of the value.
+Working by hand with the $10^{-6}$ and $10^{-5}$ this project uses for float32 checks (not `torch.allclose`'s own defaults), $y = 12$ allows a difference of only $0.000121$, and the value that 1-1 computed as 7 of course fails.
+
+So how do you tell whether a tiny difference is rounding or a real error? A handy method is to **run it again in float64**.
+Below is a conv layer with 4 channels and random weights and input (seed 0), 256 frames, fed 1 frame at a time, with the largest difference from offline:
+
+| How it runs | float32 | float64 | What it is |
+|---|--:|--:|---|
+| with `streamize` | 4e-07 | 2e-16 | rounding: it shrinks as precision goes up |
+| cut and run | 2e+00 | 2e+00 | an error: just as wrong at any precision |
+
+A deliberate approximation (say, treating the future as 0 to wait one frame less) falls in the second row too: by the standard of exactness, **an approximation and an error are the same kind of thing**.
+An approximation can be good design, but it is a different model, to be decided at training time, not something that quietly happens during conversion.
+
+## What it looks like in streamization
+
+The versions so far were demonstrations we wrote ourselves. Now switch to the streaming model that `streamize` produces from the original conv. Like the 1-1 hand-written version,
+it keeps its state from "old state + new chunk", so it does not have that bug.
+The runner's `run` feeds in the given chunking and flushes automatically at the end. Of the four chunkings below, the buggy version passes only `[8]`, while the `streamize` version has to pass all four:
+
+```python
+import torch
+from streamization import streamize
+
+x = torch.arange(1., 9.).view(1, 1, 8)
+model = torch.nn.Conv1d(1, 1, 3, padding=1, bias=False).eval()
+model.weight.data.fill_(1.)                       # all three weights are 1
+
+result = streamize(model, x, time_dim=-1)
+for sizes in ([8], [5, 1, 2], [4, 3, 1], [4, 0, 4]):   # 0 is an empty chunk
+    y = result.runner().run(x, chunk_sizes=sizes)
+    print(sizes, y.shape[-1], torch.allclose(y, model(x), rtol=1e-5, atol=1e-6))
+```
+
+```text
+[8] 8 True
+[5, 1, 2] 8 True
+[4, 3, 1] 8 True
+[4, 0, 4] 8 True
+```
+
+`verify_equivalence` in `streamization/runner.py` turns the definition of exact into a check you can run. Only the three `assert`s matter:
+
+```python
+def verify_equivalence(gm, result, x, ...):
+    ref = gm(x)                                    # gm is the offline model
+    ...
+            assert scale >= min_scale              # the answer must not be too small (see the next section)
+    ...
+    for ... in cases:                              # try different chunkings
+        out = StreamRunner(result).run(x, ...)
+        ...
+        for a, b in ...:                           # a is offline, b is streaming
+            assert a.shape == b.shape              # same length
+            ...
+            assert torch.allclose(a, b, ...)       # values within tolerance
+```
+
+The repo's tests call it in float64, with a stricter tolerance and randomly generated chunkings.
+
+But tests can only catch errors; they cannot prove there are none. 8 frames alone have $2^7 = 128$ chunkings without empty chunks, and the buggy version passes 13 of them.
+Each extra frame doubles the number of chunkings, so they can never all be tried.
+So besides testing, we also have to explain from first principles, as above, why each op works. That is the job of Chapters 2 and 3.
+
+## Common misconception: allclose being True means they are the same
+
+`scale` is the largest absolute value in the offline output. Why must it not be too small? Suppose the offline outputs all happen to be tiny:
+
+```python
+import torch
+
+offline = torch.tensor([3., 6., 9., 12.]) * 1e-8
+print(torch.allclose(torch.zeros(4), offline, rtol=1e-5, atol=1e-6))
+```
+
+```text
+True
+```
+
+A stream that returns nothing but 0 would pass! Every value falls inside the fixed allowance `atol`.
+**A test that even all zeros can pass proves nothing.** Before trusting a True, make sure it could have been False.
+
+## Takeaway
+
+> Exact = the same however you cut (chunk invariance), and what it equals is **the offline answer**.
+
+That is the end of Chapter 1. We know what goes wrong at a cut and how to fix it, and we have a standard for right and wrong.
+But the hand calculation only handled one conv layer with kernel size 3. For other ops, how many frames should we wait for, how many should we remember? That is the question of Chapter 2.

@@ -1,0 +1,66 @@
+<!-- Language switcher, shared by the Chinese (docs/) and English (docs/_en/) Quarto projects.
+     This is a copy of docs/lang-switch.html: change both together. -->
+<style>
+  .navbar a.lang-switch {
+    border: 2px solid currentColor;
+    border-radius: 999px;
+    padding: .15rem .9rem !important;
+    margin-left: .5rem;
+    font-weight: 700;
+    background: rgba(255, 255, 255, .18);
+  }
+  .navbar a.lang-switch:hover { background: rgba(255, 255, 255, .35); }
+  .sidebar-tools-main a.lang-switch { font-weight: 700; font-size: .9rem; }
+  /* narrow screens fold the navbar into a menu, so a floating button keeps the switch in sight */
+  .lang-float { display: none; }
+  @media (max-width: 991.98px) {
+    .lang-float {
+      display: block; position: fixed; right: 14px; bottom: 14px; z-index: 1050;
+      padding: .45rem 1rem; border-radius: 999px; font-weight: 700; font-size: .95rem;
+      background: #2780e3; color: #fff !important; text-decoration: none;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+    }
+  }
+  .navbar-brand-container { max-width: 70%; }
+  .navbar-title { font-size: .95rem; white-space: normal; line-height: 1.2; }
+</style>
+<script>
+  // The site root is found from where site_libs/ is; the same page then lives at <root>X and <root>en/X.
+  document.addEventListener("DOMContentLoaded", function () {
+    try {
+      var probe = document.querySelector('script[src*="site_libs/"], link[href*="site_libs/"]');
+      if (!probe) return;
+      var u = new URL(probe.getAttribute("src") || probe.getAttribute("href"), location.href);
+      var root = u.href.slice(0, u.href.indexOf("site_libs/"));
+      var isEn = document.documentElement.lang.toLowerCase().indexOf("en") === 0;
+      var rel = location.href.slice(root.length).split("#")[0].split("?")[0];
+      if (rel === "") rel = "index.html";
+      var zhRoot = isEn ? root.replace(/en\/$/, "") : root;
+      var enRoot = isEn ? root : root + "en/";
+      var zhUrl = zhRoot + rel, enUrl = enRoot + rel;
+      var remember = function () { try { localStorage.setItem("lang", isEn ? "zh" : "en"); } catch (e) {} };
+      document.querySelectorAll(".lang-mark").forEach(function (m) {
+        var a = m.closest("a");
+        if (a) { a.classList.add("lang-switch"); if (a.parentElement) a.parentElement.classList.add("lang-switch-item"); }
+      });
+      // the sidebar's translate icon is a plain tool link (its text becomes the tooltip), so find it by the icon
+      document.querySelectorAll("a.quarto-navigation-tool .bi-translate").forEach(function (i) {
+        i.closest("a").classList.add("lang-switch");
+      });
+      document.querySelectorAll("a.lang-switch").forEach(function (a) {
+        a.setAttribute("href", isEn ? zhUrl : enUrl);
+        a.addEventListener("click", remember);
+      });
+      var fl = document.createElement("a");
+      fl.className = "lang-float"; fl.href = isEn ? zhUrl : enUrl;
+      fl.textContent = isEn ? "🌐 中文" : "🌐 English";
+      fl.addEventListener("click", remember);
+      document.body.appendChild(fl);
+      [["zh-Hant", zhUrl], ["en", enUrl]].forEach(function (p) {
+        var l = document.createElement("link");
+        l.rel = "alternate"; l.hreflang = p[0]; l.href = p[1];
+        document.head.appendChild(l);
+      });
+    } catch (e) {}
+  });
+</script>

@@ -1,0 +1,151 @@
+---
+title: "4-10 | How each op computes on the joined buffer"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ④ build the graphs.** [4-9](09_builder.qmd) covered where the state lives and how one node is expanded; this page covers the "compute" step in the middle of that expansion: how each kind of op computes on the joined buffer, and why the original module must not be touched.
+:::
+
+[4-9](09_builder.qmd) expanded a conv layer with $k=4, s=2, p=1$ into a small run: join the state in front of the new frames, temporarily pad to 4 frames if there are fewer, compute the conv, then cut into what is returned this time and the new state. In the middle step the conv's padding became 0, because the 0 padded on the left is already in the FIFO and the right one waits until flush.
+
+But that conv's padding in the original model is 1. Where does a conv with padding 0 come from? And for a max pool or a transposed conv, how is this step computed? The builder cannot possibly know every kind of op.
+
+## Intuition: the builder handles time, the recipe handles computing
+
+Most of the run that 4-9 expanded has nothing to do with what the op is. Joining the state, working out how many frames to return, temporarily padding when too short, cutting out the output and the new state, padding the right side at flush: all of that looks only at the spec's $k$, $s$, $p_l$, $p_r$. The same procedure works for conv, pool and pad alike.
+
+The only step that really depends on the op is the one in the middle: take the joined, padded buffer and compute this op once. So the tool splits the expansion in two halves:
+
+- The **builder** handles everything to do with time. It prepares the buffer and hands it over; when it gets the full output back, it decides itself which part to cut out and which to keep.
+- The **recipe** only computes. It gets a buffer already joined, computes it once as the original op would, and returns the full output. It cannot see the state, and does not care how many frames are returned this time.
+
+What the conv's recipe has to compute is "the same conv layer without padding on the time axis". It does not change the original module but **wraps** it. The new module holds on to the original layer, borrowing its weights, stride and dilation on every call; only the time axis's padding becomes 0.
+
+## What if it were designed otherwise
+
+**Let each op handle its own state?** Then every kind of op would have to write its own joining, padding, cutting, right padding at flush, and details like never consuming more than the buffer when $k < s$. If one op missed one of them, that op would compute wrongly under some chunkings.
+Split into the two halves, **builder** and **recipe**, conv, pool, pad and unfold share the same `emit_window`, and the rules of time are written once and verified once. When a user teaches the tool a new op ([4-12](12_extend.qmd)), the recipe only needs the few lines that compute, so it cannot get the FIFO wrong.
+Everything that differs at flush is in the builder too, so the same recipe runs once while building the forward graph and once for the flush graph, and no built-in recipe needs to know which one is being built.
+
+**Change the original module's padding to 0?** The original module is part of the user's model. Change it, and the stream is right, but the offline model in the user's hands now pads less too, quietly computing a different result.
+
+**Copy it and change the copy?** The user's model is fine, but now there are two sets of weights. Change the weights later with `load_state_dict`, and the original model changes while the stream keeps using the old copy.
+
+**So we chose to wrap.** The new module stores the original module itself, not a copy. Not one field of the original module is changed, and its current weights are read at every call, so however the weights change, the stream follows.
+
+## Definitions
+
+[recipe]{.term #def-recipe}
+: The rule for "how to compute" an op when streaming. The builder hands it the joined, padded buffer; it adds nodes computing this op to the new graph and returns the full output. It sees no state and cuts no output. Like a [handler](05_handler.qmd#def-handler) it is registered in the [registry](05_handler.qmd#def-registry), looked up by Kind plus the type name the handler leaves in the spec.
+
+[`EmitCtx`]{.term #def-emitctx}
+: What the builder hands the recipe: the prepared buffer (`ec.x`), this node's [`TemporalSpec`](04_spec.qmd#def-temporal-spec) (including the `recipe_args` the handler left for the recipe), the original module, and methods for adding nodes to the new graph and installing modules. It contains no state or `StateSpec`, nor the shared dictionary where modules are stored.
+
+[wrapper]{.term #def-wrapper}
+: The thin module a recipe uses to wrap the original module, such as the conv's `StreamConv`. It stores the original module and borrows its weights and other settings when called, changing only the padding on the time axis to 0.
+
+## Picture: what the builder and the recipe each handle
+
+Look at the middle conv layer of Chapter 3's small model (`c2`, $k=4, s=2, p=1$). In the forward graph it expands into the run below, and only the cell in the middle is added by the recipe:
+
+```{dot}
+//| label: fig-split
+//| fig-cap: "The one node in the orange box is added by the recipe; everything else in the grey box is added by the builder. The recipe gets the padded buffer `ec.x` and hands back the full output, and the builder decides which part to cut. The `c2__stream` it adds is a wrapper, and the dashed line means it borrows the weights of the original model's `c2` rather than copying them."
+//| fig-width: 7
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.3; compound=true;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=13, color="#8c959f", margin="0.12,0.05"];
+  edge [color="#8c959f", arrowsize=0.6, fontname="Helvetica", fontsize=11, fontcolor="#57606a"];
+  subgraph cluster_b { label="builder"; fontname="Helvetica"; fontsize=13; color="#8c959f";
+    sin [label="state input\ns2_c2_fifo"];
+    xin [label="this call's r", shape=plaintext];
+    cat [label="cat\njoined in front of the new frames"];
+    pad [label="if fewer than 4 frames\ntemporarily pad to 4"];
+    len [label="compute lengths\nhow many to return, to consume"];
+    out [label="narrow, front part\nreturned this time"];
+    sout [label="narrow, back part\nthe new s2_c2_fifo"];
+    subgraph cluster_r { label="recipe"; fontname="Helvetica"; fontsize=13; color="#bc4c00"; style="rounded";
+      conv [label="c2__stream\ntime-axis padding 0", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    }
+  }
+  orig [label="c2 of the original model\nweights, stride, padding=1", style="rounded,dashed"];
+  sin -> cat; xin -> cat; cat -> pad;
+  pad -> conv [label=" ec.x"];
+  conv -> out [label=" full output"];
+  cat -> len; len -> out; len -> sout; cat -> sout;
+  conv -> orig [style=dashed, arrowhead=none, label=" borrows"];
+}
+```
+
+## Common misconception: each graph has its own modules, so the weights are stored twice
+
+Print the modules in the two graphs, and their names do differ:
+
+```
+forward_gm: c1__stream, c2__stream, ct__stream, ct__bias
+flush_gm:   c1__stream_1, c2__stream_1, ct__stream_1, ct__bias_1
+```
+
+The recipe runs once while building each graph and wraps a new wrapper each time, so there are two wrappers of `c2`. But a wrapper holds no weights, only the original module. `forward_gm.c2__stream.m`, `flush_gm.c2__stream_1.m` and the original model's `c2` are one and the same object, and the parameters the two graphs use together are exactly the original model's 6 tensors.
+
+The names gain `_1` because the two graphs' modules live in the same dictionary (the `root` of 4-9), where equal names would overwrite each other. That is why `EmitCtx` does not let the recipe touch this dictionary directly; it only provides `new_module`, which appends a number automatically when a name collides.
+
+## What it looks like in streamization
+
+When a handler fills in a spec (`TemporalSpec`), it leaves a note for the recipe in `recipe_args`. For the small model's `c2` it is
+
+```python
+{'type': 'conv_module', 'nd': 1, 'target': 'c2'}
+```
+
+The builder looks up the recipe by Kind plus `type`, and hands it the padded buffer. In `emit_window` in `streamization/builder.py`, only this line in the middle depends on the op:
+
+```python
+buf = self.cat([self.state_in[st.name], x], t)
+...                                                  # right padding at flush, lengths, temporary padding
+y_full = self.emit_window_compute(n, spec, pb)       # handed to the recipe
+self.env[n] = self.narrow(y_full, t, 0, n_out)
+...                                                  # cut out the new state
+```
+
+The `emit_window_compute` in that line is where the two halves meet. It looks up the recipe by Kind and `type`, wraps the padded buffer `pb` in an `EmitCtx`, and hands it over:
+
+```python
+def emit_window_compute(self, n, spec, pb):
+    recipe = lookup_recipe(Kind.WINDOW, spec, n)
+    return recipe(self._emit_ctx(n, spec, pb))
+```
+
+The conv's recipe is in `streamization/registry/recipes/builtin.py`; all it does is wrap and add one node:
+
+```python
+def conv_module(ec: EmitCtx):
+    c = ec.recipe_args
+    m = ec.submodule(c["target"])
+    name = ec.new_module(f"{c['target']}__stream", StreamConv(m, c["nd"], ec.ki))
+    return ec.call_module(name, (ec.x,))
+```
+
+The wrapper is in `streamization/wrappers.py`. `zero_time` changes only the time dimension's padding to 0, leaving the others alone. A 2D conv padding 1 on both (frequency, time), for example, becomes `(1, 0)`, still padding 1 on frequency:
+
+```python
+class StreamConv(nn.Module):
+    def __init__(self, m, nd, ki):
+        self.m = m                                   # the original module, not a copy
+        self.pad = zero_time(m.padding, nd, ki)
+        ...
+    def forward(self, x):
+        m = self.m                                   # weights read at every call
+        return _CONV[self.nd](x, m.weight, m.bias, m.stride, self.pad, m.dilation, m.groups)
+```
+
+The transposed conv's recipe returns one more thing. Its wrapper `StreamConvT` computes the result without bias, and the bias is wrapped separately as an `AddBias` handed back to the builder. Since the bias must be added only after the overlap-add, once it is certain to be returned ([2-4](../02_one_op/04_output.qmd)), and when to return is the builder's business.
+
+Not every Kind has a recipe. Pointwise and the like are copied as they are; RNNs, scans, crops and the delay lines of merges are written out entirely by the builder, because what they compute is the state itself. Only three Kinds use recipes: `WINDOW`, `CONVT` and `UPSAMPLE`.
+
+## Takeaway
+
+> The builder handles everything to do with time, and the recipe only takes the joined buffer and computes the op once. The recipe wraps the original module without changing or copying it, so the user's model stays as it was, and when the weights change the stream follows.
+
+The two graphs are built, and the conversion ends here. With the result in hand, who keeps the state? When weights change, what follows and what does not? And where do the memory figures in the report come from? That is the business of [4-11](11_runtime.qmd).

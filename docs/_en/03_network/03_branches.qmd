@@ -1,0 +1,182 @@
+---
+title: "3-3 | How the early branch waits"
+---
+
+[3-2](02_counts.qmd) said that a merge returns the minimum of the branches' frame counts. Take the simplest example, z = x + conv(x), where the conv has $k = 5$ and `padding=2`, so its frame $j$ has to read up to frame $j + 2$ of x.
+
+Feed 1 frame at a time. After 5 frames, the x branch already has frames 1 to 5, while the conv can compute only frames 1 to 3, so z can return only 3 frames.
+What about frames 4 and 5 of x? Drop them, and later there is nothing to add. Adding only what is new this call does not work either: on the call that brings frame 5, x's new frame is frame 5 while the conv's new frame is frame 3, and adding them adds frames from different times.
+
+Besides, x reads frame $j$ and the conv reads frames $j - 2$ to $j + 2$, so both branches read ranges centred on frame $j$. They are aligned; why wait at all?
+
+## Intuition: a merge is like a zip
+
+The teeth on the two sides of a zip have to lock one to one. A tooth that comes out first on one side must wait for its partner on the other side before they lock; until then it can only line up beside it.
+
+A merge is the same. Frame $j$ of z needs frame $j$ of x and frame $j$ of the conv together, so x, which arrives first, lines up first.
+It lines up in a FIFO that only stores frames and computes nothing.
+
+## Definitions
+
+[branch]{.term #def-branch}
+: The graph forks at some node into two or more paths that meet again at some later node; each of those paths is a branch. In z = x + conv(x), for example, x going straight to + is one branch, and going through the conv to + is another. Both + of this chapter's small model are like this too.
+
+[merge]{.term #def-merge}
+: The node where the branches meet, such as +, ×, or a cat along channels. Its frame $j$ uses frame $j$ of every branch.
+
+[delay line]{.term #def-delay-line}
+: A [FIFO](../02_one_op/02_fifo.qmd#def-fifo) the merge keeps for a branch that arrives early, holding frames this branch has returned but the other branches have not caught up with.
+
+[centre-aligned]{.term #def-centre-aligned}
+: The midpoint $(a + b)/2$ of a node's $[a, b]$ is its centre. When all branches of a merge have the same centre, they are called centre-aligned. Only the last section uses this.
+
+By definition, the number of frames a delay line stores is
+
+$$
+\text{this branch's } N(T) - \text{the merge's } N(T)
+$$
+
+For the slowest branch this number is always 0, and it needs no delay line.
+
+## The second + call by call
+
+The z at the start is very regular: x is always 2 frames ahead of the conv, and the delay line always stores the latest 2 frames of x.\
+So turn to this chapter's small model instead, whose second + (y = r + transposed conv) has two branches returning frames at different rhythms, which shows better how a delay line works (@fig-second-merge).
+
+```{dot}
+//| label: fig-second-merge
+//| fig-cap: "The second + of this chapter's small model. Both branches start from r (the output of the first +): blue is the shortcut coming straight over, orange is the long way through two convs."
+//| fig-width: 6.5
+//| fig-height: 1.3
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.4;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=14, margin="0.14,0.07"];
+  edge [fontname="Helvetica", fontsize=13, arrowsize=0.8];
+
+  r  [label="r = x + conv(x)", fillcolor="#fff8c5", color="#bf8700"];
+  c2 [label="conv\nk=4, s=2, p=1", fillcolor="#fff1e5", color="#bc4c00"];
+  ct [label="transposed conv\nk=4, s=2, p=1", fillcolor="#fff1e5", color="#bc4c00"];
+  a2 [label="+", shape=circle, fillcolor="#dafbe1", color="#1a7f37"];
+  y  [label="y", fillcolor="#f6f8fa", color="#8c959f"];
+
+  r -> c2 -> ct -> a2 [color="#bc4c00", penwidth=1.8];
+  r -> a2 [color="#0969da", penwidth=1.8, label="shortcut", fontcolor="#0969da"];
+  a2 -> y [color="#8c959f"];
+}
+```
+
+Feeding 1 frame at a time, list $T = 1$ to 10 (@fig-sync). The first three rows are the $N(T)$ worked out in 3-2; the last row is which frames of r the delay line holds at the end of each call.
+
+```{dot}
+//| label: fig-sync
+//| fig-cap: "The two branches of the second + and its delay line when fed 1 frame at a time. Green means the node returned new frames in this call; yellow is the frame numbers of r held in the delay line."
+//| fig-width: 7.5
+//| fig-height: 2.2
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">T </td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td><td border="0"><b>9</b></td><td border="0"><b>10</b></td></tr>
+      <tr><td border="0" align="right">r </td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#dafbe1">5</td><td bgcolor="#dafbe1">6</td><td bgcolor="#dafbe1">7</td><td bgcolor="#dafbe1">8</td><td bgcolor="#dafbe1">9</td></tr>
+      <tr><td border="0" align="right">transposed conv </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">y </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">delay line </td><td><font color="#8c959f">–</font></td><td bgcolor="#fff8c5">1</td><td bgcolor="#fff8c5">1, 2</td><td bgcolor="#fff8c5">2, 3</td><td bgcolor="#fff8c5">2, 3, 4</td><td bgcolor="#fff8c5">4, 5</td><td bgcolor="#fff8c5">4, 5, 6</td><td bgcolor="#fff8c5">6, 7</td><td bgcolor="#fff8c5">6, 7, 8</td><td bgcolor="#fff8c5">8, 9</td></tr>
+    </table>
+  >];
+}
+```
+
+The transposed conv is the slow branch, so it has no delay line. r's delay line holds the frames r has returned but y has not used yet: frames "y's $N(T)$ + 1" to "r's $N(T)$" of r.
+
+On every call the merge does three things:
+
+1. Each branch puts its delay line in front of the frames newly arrived this call. A branch without a delay line has only the new frames.
+2. Take the minimum length $m$ over the branches, and from each take the first $m$ frames to compute the original op (here, +).
+3. The remaining frames stay behind as the new delay line.
+
+Walk through the call from $T = 5$ to 6. r's delay line has frames 2, 3, 4, and frame 5 is new this call, so joined it is `2 3 4 5`.
+The transposed conv goes from 1 frame to 3 frames this call, so its new frames are frames 2 and 3. So $m = 2$, y returns the sums of frames 2 and 3 of r and of the transposed conv, and r's remaining `4 5` stay in the delay line, matching the $T = 6$ column of @fig-sync.
+
+### Why taking by position lines up
+
+Above, we just took "the first $m$ frames" by position, without looking at frame numbers. It lines up because at the start of each call, the first frame of every joined branch is the frame the merge returns next.
+
+- The slow branch has 0 extra frames, so the first frame it receives this call follows right after what the merge has already returned.
+- For the early branch, the delay line holds exactly the frames the merge has not used yet, with the new frames appended after them.
+
+After the first $m$ frames are taken, the first remaining frame is again the one the merge returns next, so this still holds at the start of the next call.
+And the delay line's contents depend only on $T$, not on how the first $T$ frames were chunked. Fed 4 frames at a time, only the columns $T = 4, 8$ matter: the delay line is `2 3`, `6 7`, then `10 11`, `14 15`.
+
+## By hand: how big the delay line is
+
+The size of a delay line is the difference of the two branches' $N(T)$, all of which 3-2 already worked out.
+
+- **The first +** (r = x + conv $k=3$): x is $T$, the conv is $T - 1$. x's delay line always stores 1 frame, the x frame that arrived last.
+- **The second +** (y = r + transposed conv): r is $T - 1$; for $T \ge 4$ the transposed conv is $T - 3$ for even $T$ and $T - 4$ for odd $T$. So r's delay line stores 2 frames for even $T$ and 3 frames for odd $T$.
+
+When the number of frames per call is a multiple of 2, every call ends at an even $T$ and the delay line is always 2 frames, except possibly fewer at the very start (fed 2 frames at a time, the first call leaves 1 frame). Fed 1 frame at a time it alternates between 2 and 3 frames, so memory has to be provided for 3 frames.
+
+Could it be estimated straight from $[S, a, b]$? If every branch returned as soon as the last input it needs arrives, the early branch would lead by $(b_\text{slow} - b_\text{fast})/S$ frames.
+For the first + that is $(1 - 0)/1 = 1$, correct. For the second + it is $(4 - 1)/1 = 3$, correct only for odd $T$, because, as 3-2 said, the transposed conv returns its odd frames 1 frame before $b$.
+Lookahead is not emission delay, and it can be off in either direction, so streamization does not estimate from $b$; it subtracts the $N(T)$ at every $T$ directly.
+
+### Different rates cannot merge
+
+[3-1](01_coordinates.qmd) said all branches of a merge must have the same $S$ (cumulative stride). The counts show it too. If x and a stride-2 conv were added, x's $N(T)$ is $T$ and the conv's is about $T/2$; their difference grows with $T$, and the delay line would be endlessly long.
+In practice the offline model itself does not even run, because the two sides have different lengths (16 frames and 8 frames), and streamization names the node when it test-runs the model.
+
+## What it looks like in streamization
+
+At a merge, `_pass_counts` in `streamization/analysis.py` subtracts the merge's $N(T)$ from each branch's. If a branch is ahead at any $T$, it gets a delay line, whose maximum number of frames is also read from this array:
+
+```python
+elif k is Kind.SYNC:
+    N = np.minimum.reduce([i.counts for i, _ in ins])
+    info.counts = N
+    for i, t in ins:
+        surplus = i.counts - N           # one number per T
+        ...
+        if surplus.max() > 0:
+            ...
+            states.append(_mk_state(..., "sync", ..., surplus, ...))
+```
+
+When streaming, `emit_sync` in `streamization/builder.py` does the three things above:
+
+```python
+def emit_sync(self, n: Node, info: NodeInfo):
+    ...
+    for a in n.all_input_nodes:            # each branch
+        ...
+        st = by_src.get(a.name)            # its delay line, or None
+        x = self.lookup(dec.q if dec is not None else a)      # what arrived this call
+        buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
+        bufs.append((st, a, t, buf, self.size(buf, t), dec))
+    m = None
+    for *_, L, _ in bufs:
+        m = L if m is None else self.min_(m, L)
+    for st, a, t, buf, L, dec in bufs:
+        # the first m frames are computed, the rest become the new delay line
+        local[a] = self._decode(dec, self.narrow(buf, t, 0, m))
+        if st is not None:
+            self.state_out[st.name] = self.narrow(buf, t, m, self.sub(L, m))
+    self.env[n] = self._copy_with(n, local)   # the original op, e.g. +
+```
+
+`dec` and `_decode` handle quantized models (Chapter 5); for an ordinary model `dec` is `None` and `_decode` returns its input unchanged. $m$ is not a constant, and is even 0 at the start, so `self.min_` computes it at every call.
+
+## Common misconception: once the centres are aligned, there is no waiting
+
+[The Distill article](https://distill.pub/2019/computing-receptive-fields/) asks that the branches of a merge be centre-aligned, so that the ranges they read stack up around the same point. But that is about where the ranges sit offline, not about when they arrive when streaming.
+
+- **Aligned, and still waiting**: in the z = x + conv(x) at the start, x is $[0, 0]$ and the conv is $[-2, 2]$, both centred at 0, yet 2 frames have to be stored. Both + of this chapter's small model are aligned too, yet they need delay lines of 1 frame and of 2 to 3 frames.
+- **Not aligned, and no waiting**: `x + conv(F.pad(x, (2, 0)))`, with a conv of $k = 3$ and no padding. x is $[0, 0]$, centre 0; the conv branch is $[-2, 0]$, centre $-1$. Not aligned, but both branches have $N(T) = T$, no delay line is needed, fed 1 frame at a time it returns 1 frame, and it equals offline.
+
+A model with misaligned centres is still a well-defined function and still streams exactly; streamization does not refuse it. Whether to wait, and for how many frames, depends only on the branches' $N(T)$.
+
+## Takeaway
+
+> A merge returns at the pace of its slowest branch, and the extra frames of an early branch go into a delay line; how many frames it stores comes from subtracting the $N(T)$, not from the centres.
+
+The second +'s delay line alternates between 2 and 3 frames when fed 1 frame at a time, and stays at 2 when fed 4 frames. How much should each call feed so that every state's size settles down? That is the question of [3-4](04_steady.qmd).

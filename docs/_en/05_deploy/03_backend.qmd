@@ -1,0 +1,178 @@
+---
+title: "5-3 | Handing it to a backend"
+---
+
+The int8 GTCRN of [5-2](02_quantize.qmd) streams in PyTorch. On a phone, it is run by ExecuTorch with XNNPACK, a [backend](index.qmd#def-backend) that takes only graphs converted in advance.
+Using 20 recordings of the VoiceBank-DEMAND test set (the first 32 frames of each), compare the stream with the offline model on the same backend:
+
+| How the stream runs | Bit-identical to the offline model on the backend |
+|---|---|
+| first call in PyTorch, the rest on the backend | 3 of 20 recordings |
+| every call on the backend | all 20 |
+
+The only difference is where the first call runs, and the result goes from 3 recordings to 20. This page answers two things: how `forward_gm` becomes a graph a backend accepts, and why every call must be handed to the backend.
+
+## Intuition: once it settles, every call is the same
+
+Backends prefer graphs whose shapes are the same on every call. ExecuTorch, for example, plans where every intermediate result lives in memory according to the shapes at the time it exports the deployment file (`.pte`), so one graph corresponds to one set of shapes. But `forward_gm` computes its lengths at every call. The first few calls are [warm-up](../03_network/04_steady.qmd#def-warm-up): the FIFOs are still growing, and the number of frames returned is still changing.
+[3-4](../03_network/04_steady.qmd) said that if every call feeds the same [hop](../03_network/04_steady.qmd#def-hop) and the hop is a multiple of the min hop, then after warm-up it enters [steady state](../03_network/04_steady.qmd#def-steady-state), where every node has the same shapes on every call as on the previous one. So:
+
+- The calls after warm-up can be frozen into **one** graph of fixed shapes.
+- Each warm-up call has different shapes, but there are finitely many, so each can be **frozen into one of its own**.
+
+The second thing is rounding. As 5-2 said, PyTorch's q/dq graph computes in float between q/dq pairs. A backend instead replaces the whole of dequantize → conv → quantize with integer operations, rounding in different places, so results can differ by one step.
+So the stream's reference changes once more, to **the offline model on the same backend**. And every call has to run on the backend: if even one runs in PyTorch, that call's output may be off by a step, and the state carries it into later calls.
+
+## Definitions
+
+[steady graph]{.term #def-steady-graph}
+: The graph obtained by fixing `forward_gm` at one hop, one batch size and the state after warm-up. Lengths computed at call time become constants, `narrow`s and `pad`s that do nothing are removed, and states that are always empty in steady state are no longer inputs.
+
+[warm-up graph]{.term #def-warmup-graph}
+: The graph fixed for one particular warm-up call. There are as many as there are warm-up calls.
+
+[lowering]{.term #def-lowering}
+: Handing an exported graph of fixed shapes to the backend's toolchain, which turns it into the backend's own program. Pieces the backend recognizes, such as dequantize → conv → quantize, are replaced by its integer kernels.
+
+::: {.callout-note}
+## More on what lowering does
+This page uses only the result of lowering. How it is done on ExecuTorch + XNNPACK, including how the partitioner finds the subgraphs XNNPACK can take and hands them over to XNNPACK whole (called a delegate), what q/dq become once inside the delegate, and how the `.pte` plans memory by shape, is explained step by step in another course, [End-to-End PT2E, M08: XNNPACK / ExecuTorch](https://bobondemon.github.io/pt2e_quantize_and_deploy/en/m08_xnnpack_executorch/00_overview.html), which uses exactly the backend of this page.
+:::
+
+[sub-pixel rewrite]{.term #def-subpixel}
+: Splitting a [transposed conv](../02_one_op/04_output.qmd#def-transposed-conv) of stride $s$ into $s$ ordinary convs, each computing one phase of the output (frames $0, s, 2s, \dots$ are one phase, frames $1, s+1, \dots$ another), then interleaving them. The result equals the original transposed conv.
+
+## Picture: from the quantized graph to the backend
+
+```{mermaid}
+%%| label: fig-backend-flow
+%%| fig-cap: "The flow of handing it to a backend. Boxes are things produced (graphs or programs); capsules are functions or steps. Every feed is run by the backend, warm-up included; only flush stays in PyTorch."
+flowchart TD
+    Q["quantized graph (5-2)"]
+    P1(["streamize"])
+    F["forward_gm<br/>lengths computed at every call"]
+    FL["flush_gm<br/>runs in PyTorch"]
+    P2(["export_steady(hop, batch_size,<br/>static_warmup=True)"])
+    W[".warmup<br/>W warm-up graphs<br/>one each for calls 1 to W"]
+    S[".gm<br/>one steady graph<br/>used from call W+1 on<br/>hop a multiple of the min hop"]
+    P3(["lowering"])
+    B["backend programs<br/>W warm-up + 1 steady"]
+    P4(["SteadyRunner<br/>every feed exactly hop frames"])
+
+    Q --> P1
+    P1 --> F
+    P1 --> FL
+    F --> P2
+    P2 --> W
+    P2 --> S
+    W --> P3
+    S --> P3
+    P3 --> B
+    B -->|"feed"| P4
+    FL -.->|"flush"| P4
+
+    classDef proc fill:#ddf4ff,stroke:#0969da,color:#1f2328
+    classDef thing fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    class P1,P2,P3,P4 proc
+    class Q,F,FL,W,S,B thing
+```
+
+## By hand: the steady graph of one conv
+
+One conv layer ($k=5$, $p=2$, no bias), fed 2 frames at a time. The FIFO starts with the 2 frames of left padding:
+
+| Call | State in | Returns | State kept |
+|---|---|---|---|
+| 1 | 2 frames | 0 frames (not 5 frames yet) | 4 frames |
+| 2 | 4 frames | 2 frames | 4 frames |
+| 3 on | 4 frames | 2 frames | 4 frames |
+
+Warm-up is just call 1. From call 2 on, every call is "a 4-frame state joined to a 2-frame input, return 2 frames, keep 4 frames". `forward_gm` has 16 nodes, including the `sub` and `max` that compute lengths, a `pad` that pads 0 frames and a `narrow` that keeps every frame. Fixed, it is down to 7 nodes (the `gm.code` that `export_steady` produces):
+
+```python
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    conv1d = torch.conv1d(cat, weight, None, (1,), (0,), (1,), 1)
+    narrow_1 = cat.narrow(2, 2, 4)              # keep the last 4 frames as the new state
+    return (conv1d, narrow_1)
+```
+
+The removed `pad` and `narrow` did nothing, but in the quantized graph they sit right between dequantize, conv and quantize, blocking the pattern the backend has to recognize. Only with them removed can the backend switch to integer operations.
+The int8 TCN of `examples/pt2e_xnnpack.py` goes from 201 nodes to 93; 6 of its 10 states are empty in steady state, leaving only 4 as inputs.
+
+## Why every call must run on the backend
+
+The same int8 TCN, fed 4 frames at a time, 200 frames in all. Its warm-up is a single call, and its receptive field is 31 frames:
+
+| Comparison | Result |
+|---|---|
+| offline on the backend vs PyTorch's q/dq offline | 5.1% of the values differ, by at most one step |
+| stream (call 1 in PyTorch) vs offline on the backend | 5 of 200 frames differ (frames 2, 6, 10, 18, 26) |
+| stream (every call on the backend) vs offline on the backend | all 200 frames identical |
+
+When call 1 runs in PyTorch, a few of its output values differ from the backend by one step, and they go into the FIFO. A FIFO remembers only the last few frames, so these values are pushed out at the latest one receptive field after warm-up (frame 35), and later frames match the backend again.
+GTCRN has a GRU, whose hidden state carries that step along indefinitely, which is why, in the table at the start, only 3 of 20 recordings stay identical when the first call runs in PyTorch.
+
+`static_warmup` defaults to `False`, in which case `SteadyRunner` runs the warm-up calls with `forward_gm` in PyTorch: the situation of call 1 in PyTorch above. Set to `True`, the same `export_steady` also makes a warm-up graph for each warm-up call, lowered together, and the stream runs entirely on the backend from the first call. The one exception is [flush](../01_problem/index.qmd#def-flush), which still runs in PyTorch. TCN and GTCRN have no lookahead and their flush returns no frames, so they are unaffected; for a model with lookahead, the last few frames may differ from the backend by one step.
+
+## The sub-pixel rewrite: so transposed convs can be handed over too
+
+A transposed conv's state is its [tail](../02_one_op/04_output.qmd#def-tail), holding half-summed outputs. That addition happens after the transposed conv and before quantize, blocking the dequantize → conv → quantize pattern, and the tail itself can only be stored as float.
+The sub-pixel rewrite replaces it with ordinary convs. Work it by hand with $k=4$, $s=2$, weights `1 2 3 4` and input `1 2 3`; each output depends only on the latest 2 input frames:
+
+- The even phase $y_{2t} = 1 \cdot x_t + 3 \cdot x_{t-1}$ is a conv with weights `3 1`, giving `1 5 9 9`.
+- The odd phase $y_{2t+1} = 2 \cdot x_t + 4 \cdot x_{t-1}$ is a conv with weights `4 2`, giving `2 8 14 12`.
+- Interleaved, that is `1 2 5 8 9 14 9 12`, the same as the original transposed conv.
+
+Streaming 1 frame at a time, both forms return `1 2`, `5 8`, `9 14` on each call, and flush returns `9 12`. What differs is the state: the original tail stores 2 half-summed floats (8 bytes); after the rewrite, a FIFO holding the previous input frame is enough (4 bytes), and after quantization it can be stored as int8.
+
+When to rewrite matters too. The encoder-decoder of `examples/pt2e_xnnpack.py` has two transposed conv layers:
+
+| Approach | Convs the backend can switch | Bit-identical on the backend to the original quantized model |
+|---|---|---|
+| no rewrite | 2 of 4, tails stored as float | not compared |
+| rewrite before `prepare_pt2e` | all 4 | no: the quantizer picks a separate scale for each phase |
+| rewrite after `convert_pt2e` | all 4 | yes: offline identical, stream identical from frame 25 on (this example's warm-up runs in PyTorch) |
+
+Rewriting after `convert_pt2e` reuses the same int8 weights and scales, so the integer arithmetic is the same as the original quantized model's. `streamize` does this by default for quantized transposed convs (`subpixel_convtranspose=None`).
+
+## What it looks like in code
+
+`lower` and `main` in `examples/gtcrn_xnnpack.py`. Lowering uses ExecuTorch's toolchain:
+
+```python
+def lower(ep):
+    lo = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])
+    program = Runtime.get().load_program(lo.to_executorch().buffer)
+    method = program.load_method("forward")
+    ...
+```
+
+The steady graph and the warm-up graphs are each exported and lowered, then handed to `SteadyRunner`:
+
+```python
+res = streamize(q, example_input(), time_dim=2)
+st = res.export_steady(hop=1, batch_size=1, static_warmup=True)
+stream_prog, ... = lower(st.export())               # steady graph
+warm_progs = [lower(w.export())[0] for w in st.warmup]
+...
+run = SteadyRunner(res, st, program=stream_prog, warmup_programs=warm_progs)
+y = torch.cat([run.feed(x[:, :, i:i + 1]) for i in range(T)], dim=2)
+```
+
+When the hop is not a multiple of the min hop, `export_steady` refuses, because then every call's shapes change periodically and there is no steady state. Once handed to `SteadyRunner`, every feed must be exactly hop frames.
+
+## Common misconception: a stream on the backend just needs comparing with PyTorch's quantized offline
+
+5-2 said a quantized stream must be compared with the quantized offline. But on a backend, PyTorch's quantized offline is yet another model.
+Running in PyTorch, every piece is dequantize → a float op (such as a conv) → quantize, accumulating in float and rounding to int8 only at quantize.
+After lowering, the backend recognizes the piece and replaces it whole with its own integer kernel, doing integer multiply-adds directly on int8 and converting back to int8 its own way. Which kernel it uses and where it rounds depend on the backend platform, so the same value may round to a different step. For the TCN, 5.1% of the values differ by one step between the two.
+One known cause is the bias: in the q/dq graph the bias is float, while XNNPACK quantizes it to int32 when lowering. For this and other possible sources, see [Numerical Differences from the Q/DQ Graph](https://bobondemon.github.io/pt2e_quantize_and_deploy/en/m08_xnnpack_executorch/00_overview.html#numerical-differences-from-the-qdq-graph) in the M08 overview.
+
+Compare a stream on the backend with PyTorch's offline, and one-step differences show up everywhere, with no way to tell backend rounding from streaming errors. Only with the offline model lowered to the same backend can bit-identity be compared: the TCN above has all 200 frames identical, GTCRN all 20 recordings.
+
+## Takeaway
+
+> After warm-up every call has the same shapes, so `forward_gm` can be frozen into one steady graph, and each warm-up call into one of its own. The backend rounds differently from PyTorch, so the stream must be compared with **the offline model on the same backend**, and every call has to run on the backend.
+
+With that, Chapter 5 has gone all the way from an official model to a stream on the device. Each step changed the reference once: 5-1 compared the core, 5-2 the quantized offline, 5-3 the offline on the backend.

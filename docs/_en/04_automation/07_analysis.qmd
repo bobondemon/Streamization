@@ -1,0 +1,192 @@
+---
+title: "4-7 | First analysis pass: coordinates"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ③ analysis.** This page covers the first pass of the analysis, which computes every node's $[S, a, b]$; the second pass, which simulates frame counts and decides state sizes, is the business of [4-8](08_state_spec.qmd).
+:::
+
+At the end of [4-6](06_refuse.qmd), every node has a spec that has passed the checks. But a spec describes only the op itself: `WINDOW`, $w=4, s=2, p_l=1$, for example, says which frames of **its own input** its frame $j$ reads.
+[3-1](../03_network/01_coordinates.qmd) worked out by hand how to convert those answers all the way back to the original input, giving every node's [$[S, a, b]$](../03_network/01_coordinates.qmd#def-sab). Now the program has to do it by itself.
+
+Working by hand we looked at the picture and naturally knew which to compute first. What about a program? Every node's rule needs the previous node's result; how does it know what to compute first? After one round, might some nodes still need recomputing?
+
+## Intuition: one walk in graph order is enough
+
+When the stand-in of [4-1](01_capture.qmd) ran `forward`, it recorded the ops as nodes in the order they ran. An op can only run once its inputs have been computed, so every node a node uses comes before it in the graph.
+Walking down in that order, when we reach a node, its inputs already have their $[S, a, b]$, and one rule gives its own, without waiting for any node further down.
+
+Could there be a cycle, an RNN's output feeding back into itself, say? No. The recurrence of [2-3](../02_one_op/03_recurrence.qmd) happens **inside one node**: a GRU layer is a single node in the graph, and its effect on time is already in its own rule ($a$ becomes $-\infty$). The graph itself has no cycles, so in one walk every node is computed exactly once, with nothing to go back and change.
+
+Each step has little to do, too. The rules of 3-1 look only at the Kind and a few numbers in the spec, which is exactly why [4-4](04_spec.qmd) sorted ops into 11 Kinds. So this pass is a single loop, choosing one rule per node by its Kind.
+
+## What if it were designed otherwise
+
+**Measure instead of compute?** Another approach would be to measure directly, for example take the gradient of one output frame and see which input frames have nonzero gradients. But what is measured follows the weights.
+For a $k=3$ conv whose weights happen to be `[0, 1, 0]`, the gradient of output frame 5 is nonzero only at input frame 5, so the measured RF is 1 frame. After conversion, a `load_state_dict` with other weights is all it takes for the frames on either side to matter, yet the stream has left no room for them.
+The $[S, a, b]$ computed from the spec is independent of the weights and the input values; this conv is always $[1, -1, 1]$. That is also why 3-1 chose the theoretical RF.
+
+**Store it as a float?** $S$ can be a fraction: a stride-2 conv followed by a stride-3 transposed conv gives $S = 2/3$. The [min hop](../03_network/04_steady.qmd#def-min-hop) of 3-4 takes the numerator of every $S$, so $S$ must be an exact fraction.
+Stored as a float, $2/3$ becomes $0.666\ldots$, and turning that back into numerator and denominator gives `(6004799503160661, 9007199254740992)`, a numerator 16 digits long. So $S$, $a$, $b$ are stored as Python `Fraction`s from the start, and only then is this example's min hop 2.
+
+## Definitions
+
+[analysis]{.term #def-analysis}
+: Stage ③ of the pipeline. It chains every node's spec together and works out the numbers for the whole network. It walks the graph from start to end twice, each walk called a [pass]{.term #def-pass}: the first computes $[S, a, b]$, the second (4-8) simulates frame counts and decides the states.
+
+[`NodeInfo`]{.term #def-nodeinfo}
+: A record per node, filled in step by step as the pipeline goes on. Stage ② fills in the shapes measured by the [probes](03_probe.qmd#def-probe), the time axis and the spec; the first pass fills in $S$, $a$, $b$, noting on the way the [wait bound](08_state_spec.qmd#def-wait-bound) $d$ that 4-8 needs; the second pass fills in the frame counts at every $T$ and this node's states.
+
+[`AlignmentError`]{.term #def-alignment-error}
+: The branches of a merge have different $S$, so the frame rates on the two sides do not match. The message has the same format as [`UnsupportedOpError`](06_refuse.qmd#def-unsupported-op-error), naming the merge node.
+
+## Picture: node after node
+
+Walk through the small model of Chapter 3. It is
+
+```python
+r = x + Conv(k=3, s=1, p=1)(x)
+y = r + ConvTranspose(k=4, s=2, p=1)( Conv(k=4, s=2, p=1)(r) )
+```
+
+After `symbolic_trace` it has 6 nodes (not counting output), with the names and order below. Beside each node are its Kind and the $[S, a, b]$ this pass computes.
+
+```{dot}
+//| label: fig-pass-rf
+//| fig-cap: "The first pass walks in numbered order. When it reaches a node, every arrow into it comes from a lower-numbered node, so the inputs' $[S, a, b]$ are already computed."
+//| fig-width: 5
+//| fig-height: 6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.5; ranksep=0.35;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=14, color="#8c959f", margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x     [label="1  x\nplaceholder\n[1, 0, 0]", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  c1    [label="2  c1\nWINDOW  w=3 s=1 pl=1\n[1, -1, 1]"];
+  add   [label="3  add\nSYNC\n[1, -1, 1]"];
+  c2    [label="4  c2\nWINDOW  w=4 s=2 pl=1\n[2, -2, 3]"];
+  ct    [label="5  ct\nCONVT  w=4 s=2 p=1\n[1, -4, 4]"];
+  add_1 [label="6  add_1\nSYNC\n[1, -4, 4]", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  x -> c1; x -> add; c1 -> add; add -> c2; c2 -> ct; add -> add_1; ct -> add_1;
+}
+```
+
+## By hand: following the loop
+
+| Order | node | Inputs | Kind | Rule (3-1) | $[S, a, b]$ |
+|--:|---|---|---|---|---|
+| 1 | x | | placeholder | the original input | $[1, 0, 0]$ |
+| 2 | c1 | x | `WINDOW` | $S' = sS$, $a' = a - p_l S$, $b' = b + (w-1-p_l)S$ | $[1, -1, 1]$ |
+| 3 | add | x, c1 | `SYNC` | $S$ must match; smaller $a$, larger $b$ | $[1, -1, 1]$ |
+| 4 | c2 | add | `WINDOW` | as c1 | $[2, -2, 3]$ |
+| 5 | ct | c2 | `CONVT` | $S' = S/s$, $a' = a + \frac{p-w+1}{s}S$, $b' = b + \frac{p}{s}S$ | $[1, -4, 4]$ |
+| 6 | add_1 | add, ct | `SYNC` | as add | $[1, -4, 4]$ |
+
+Each row uses only its "Inputs" column, and those nodes are all in rows further up. The numbers match the hand calculation of 3-1, and so does what the tool actually prints:
+
+```python
+an = analyze(gm, classify_graph(gm, x, time_dim=-1))     # x is 16 frames
+for n in an.order:
+    i = an.infos[n]
+    print(f"{n:10s} {i.spec.kind.name:10s} S={i.S} a={i.a} b={i.b}")
+```
+
+```text
+x          POINTWISE  S=1 a=0 b=0
+c1         WINDOW     S=1 a=-1 b=1
+add        SYNC       S=1 a=-1 b=1
+c2         WINDOW     S=2 a=-2 b=3
+ct         CONVT      S=1 a=-4 b=4
+add_1      SYNC       S=1 a=-4 b=4
+output     LAYOUT     S=None a=None b=None
+```
+
+The placeholder's Kind prints as `POINTWISE`; its spec is additionally marked "I am the input", and the first pass gives $[1, 0, 0]$ directly when it sees that mark. output only hands the result over and gets no $[S, a, b]$; nodes without a time axis (such as weights) are the same: they stay `None`, and do not count as a branch at a merge.
+
+Once this pass is done, some numbers can be read off right away, without waiting for the second pass. The min hop needs only every node's $S$: here the numerators are 1 and 2, whose lcm is 2. The output's RF is $4 - (-4) + 1 = 9$ frames and its lookahead 4 frames, the same as in 3-1 and 3-4.
+
+## Rates that do not match: only this pass can see it
+
+3-3 said that when the two branches of a merge have different $S$, the gap keeps growing with $T$ and the delay line cannot be bounded. Usually the offline model itself does not even run: the two sides have different lengths, and the probe's trial run raises an error. But the lengths can happen to be equal.
+
+```python
+y = Conv(k=1, s=2)(x) + Conv(k=5)(x)
+```
+
+The left side returns 1 frame for every 2; the right side has no padding and is 4 frames short. With an 8-frame example input both sides are 4 frames and offline runs; with 10 frames one side is 5 and the other 6, and offline itself raises an error.
+
+```{dot}
+//| label: fig-rate-mismatch
+//| fig-cap: "The two branches have the same length at 8 frames, but for each output frame, the left side advances 2 frames of the original input and the right side only 1."
+//| fig-width: 4.5
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.6; ranksep=0.35;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=14, color="#8c959f", margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x [label="x\n8 frames, S=1", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  a [label="Conv(k=1, s=2)\n4 frames, S=2"];
+  b [label="Conv(k=5)\n4 frames, S=1"];
+  y [label="+\nAlignmentError", color="#cf222e"];
+  x -> a; x -> b; a -> y; b -> y;
+}
+```
+
+Stage ② cannot stop it. When the probe of 4-3 tries other lengths, 9 frames again happens to give 5 frames on both sides, so 9 frames is used for the second trial run (with a warning that "the model only runs for some sequence lengths"). The length checks of both convs pass, and the + is an ordinary `SYNC`.
+The problem is not in any single node but in the stride accumulated by the two branches **from the original input to here**, which only the first pass, knowing the whole path, can see:
+
+```text
+AlignmentError: node 'add': inputs have different frame rates (a: S=2, b: S=1)
+```
+
+A model that runs only at a few lengths could never stream anyway; the error message names the merge node and the $S$ of both sides, so the user can go back and check which branch's stride or padding is wrong.
+
+## Common misconception: $a = -\infty$ means it cannot stream
+
+After an RNN or a scan, $a$ stays $-\infty$ all the way down, and the RF prints as `inf`. That only says output frame $j$ **depends on** input frame 1, not that frame 1 has to be **stored**. With a 4-channel input passing a GRU of hidden size 4 and then a $k=3$ conv, the last two lines of the report are
+
+```text
+min hop = 1 frames, hop = 1; S_out = 1; receptive field = inf input frames; lookahead = 1 input frames
+keeping buffer = 48 bytes (steady), 48 bytes (max during warm-up)
+```
+
+An infinite RF, yet a keeping buffer of only 48 bytes: the GRU's hidden state, 4 floats (16 bytes), plus the conv's FIFO, 2 frames of 4 channels each (32 bytes). As 2-3 said, the past can be squeezed into a summary.
+What truly cannot stream is $b = +\infty$, waiting until the end; such ops were refused in 4-6 and never reach this pass. The first pass works out "what it looks at"; how much to store is the second pass's business.
+
+## What it looks like in streamization
+
+`analyze` in `streamization/analysis.py` first calls `_pass_rf` in graph order, then computes the min hop from $S$:
+
+```python
+order = [n.name for n in gm.graph.nodes]     # fx node order: inputs always come first
+...
+for name in order:
+    _pass_rf(nodes[name], infos[name], infos)
+
+H = 1
+for name in order:
+    S = infos[name].S
+    if S is not None:                         # nodes without a time axis don't count
+        H = _lcm(H, S.numerator)
+```
+
+`_pass_rf` branches on the Kind, each branch being a rule of 3-1 (4-4 showed the `WINDOW` branch). Mismatched rates are found in the `SYNC` branch:
+
+```python
+if spec.extra.get("placeholder"):
+    info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
+    return
+ins = _time_inputs(node, infos)              # inputs carrying time; each node counted once
+...
+if k is Kind.SYNC:
+    for other, _ in ins[1:]:
+        if other.S != S:
+            raise AlignmentError(node.name, f"inputs have different frame rates ...")
+```
+
+`_time_inputs` removes duplicate inputs, so `x * x` is not compared as two branches.
+
+## Takeaway
+
+> The graph's nodes are already ordered "inputs first", so one walk in order, applying one rule per node by its Kind, gives every $[S, a, b]$; when the branches of a merge have different $S$, this pass also raises an error naming it.
+
+But $[S, a, b]$ only says which stretch of the original input each output frame looks at, not how many frames each node has returned after $T$ frames or how much state to keep. That takes the simulation of the second pass, which is the business of [4-8](08_state_spec.qmd).

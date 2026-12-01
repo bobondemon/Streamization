@@ -1,0 +1,58 @@
+---
+title: "Chapter 5 overview | What is left before the device"
+---
+
+[Chapter 4](../04_automation/index.qmd) delivered two graphs and a report: fed piece by piece in PyTorch, the joined output equals offline.
+But so far the models have been small ones written for explanation, the numbers have been float32, and they have run in PyTorch on a laptop. To put one on earbuds or a phone, what is still missing?
+
+## From paper to product
+
+Imagine a denoising model that its authors published in a paper, with official code and trained weights. To put it on a phone, you run into three things in turn:
+
+- **The official code was not written for streaming.** It often does things before and after the model that need the whole input, such as dividing by the standard deviation of the whole audio, or padding the length to a multiple of some number. When streaming, the total length is not yet known, so none of these can be done.
+- **The device does not compute in float32.** To save memory and power, weights and intermediate results are often switched to 8-bit integers. The numbers get coarser; then "equal to offline" means equal to which offline?
+- **The device does not run PyTorch.** The model is run by a different library, which prefers graphs whose shapes are the same on every call, yet `forward_gm` has different shapes on each of its warm-up calls.
+
+The second and third each have a name:
+
+[quantization]{.term #def-quantization}
+: Replacing float32 weights and intermediate results with integers of fewer bits, such as int8, gaining a smaller model and cheaper computation at the cost of rounding every number to the nearest step.
+
+[backend]{.term #def-backend}
+: The library that actually runs the model on the device, such as ExecuTorch with XNNPACK on a phone CPU. It does not run Python; it takes only graphs converted in advance.
+
+None of the three is a problem of streaming itself, but if any of them is handled badly, the agreement of Chapter 1 (the joined stream equals offline) quietly stops holding somewhere.
+Look at two public speech denoising models in `examples/`, Demucs and GTCRN:
+
+- The official Demucs code comes with a hand-written streaming version, which replaces the whole-sequence standard deviation with a running estimate. Compared with offline, its SNR (the energy ratio of signal to error; the larger, the closer) is only 7.7 dB, so the output already differs a lot. The tool does not make such approximations, so that part has to be moved outside the model first, for you to decide how to handle.
+- Streaming the quantized GTCRN and comparing with the quantized offline model, 335 of 824 test recordings are bit-identical, the rest differ only slightly, and the speech quality scores are the same. Where they differ, and whether it counts as wrong, requires first understanding where quantized computation rounds.
+- Hand the same all-int8 GTCRN to XNNPACK: if the first call runs in PyTorch and only later ones in the backend, only 3 of 20 recordings are bit-identical to the offline model on the backend; if every call runs in the backend, all 20 are identical.
+
+## Map of this chapter
+
+```{mermaid}
+%%| label: fig-deploy-map
+%%| fig-cap: "From the official model to the device. Quantization can be skipped; with or without it, the middle step is the streamize of Chapter 4."
+flowchart TD
+    O["official model<br/>float32, computes the whole input at once"]
+    C["streamable core<br/>a graph with a variable-length time axis"]
+    Q["quantized core<br/>int8"]
+    S["forward_gm + flush_gm<br/>(Chapter 4)"]
+    D["graphs with fixed shapes per call<br/>handed to the backend"]
+
+    O -->|"5-1 what needs the whole input stays outside"| C
+    C -->|"5-2 calibrate, quantize"| Q
+    C -->|"streamize"| S
+    Q -->|"streamize"| S
+    S -->|"5-3 fixed shapes after warm-up"| D
+```
+
+| Section | Question it answers | Why it matters |
+|---|---|---|
+| [5-1 What a real model needs changed first](01_adapt.qmd) | Which parts of the official code cannot stream? What kind of core must be cut out before it can be handed to the tool? | Without cutting, the tool only refuses; cut wrongly, and what is compared is no longer the original model |
+| [5-2 Is it still the same after quantization?](02_quantize.qmd) | What should a quantized model's stream be compared with? Can the state be stored as int8 too? | Compare with the wrong thing, and the error of quantization itself is taken for a streaming error, or a streaming error is hidden |
+| [5-3 Handing it to a backend](03_backend.qmd) | How does `forward_gm` become a fixed-shape graph a backend accepts? When is it bit-identical to offline? | The backend rounds differently from PyTorch, so mixing them across calls does not line up |
+
+The three pages follow the order of deployment. If you do not plan to quantize, 5-2 can be skipped, and 5-3 still applies.
+
+This chapter uses real models, and some numbers come from results actually run in `examples/`, no longer workable by hand. The concepts are still those of the first four chapters; there is just the world outside the model as well.

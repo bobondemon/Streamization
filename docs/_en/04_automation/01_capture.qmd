@@ -1,0 +1,228 @@
+---
+title: "4-1 | Turning the model into a graph"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ① capture and tidy.** This page covers capturing; tidying is left for 4-2.
+:::
+
+The graphs in Chapter 3 were all drawn by us while looking at the model. The module below, for example, is the first half of Chapter 3's small model, r = x + conv(x):
+
+```python
+class Block(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv1d(1, 1, 3, padding=1)
+
+    def forward(self, x):
+        return x + self.conv(x)
+```
+
+A person sees at a glance that there is one conv and one +, and that x splits into two paths that meet at the +.
+But all `streamize` gets is a Python object. Its `forward` can be any Python code, with loops and helper functions, and the name `self.conv` could stand for anything. How does the tool get that picture?
+
+## Intuition: send a stand-in to run it once
+
+Instead of reading the code, let the code run once by itself. Only what is fed in is not a real tensor but a stand-in.
+
+The stand-in does no computing. Whenever it is used in an operation, it writes an entry in a ledger, "who took what and did what", and hands back a new stand-in for the result.
+When `forward` finishes, the ledger is the graph. Python business like loops and function calls is carried out by Python itself as usual; the ledger records only the operations that actually touch a stand-in.
+
+Why must there be a graph at all? Because every later stage has to do three things with the model:
+
+- List the ops one by one and ask what each does to time (②).
+- Know whose output feeds whom, and where branches meet (the merges of [3-3](../03_network/03_branches.qmd)).
+- Produce a new model (④): insert and replace operations at the original places, then turn it back into runnable code.
+
+A graph is data, and all three are just reading and writing data.
+
+## Definitions
+
+[tracing]{.term #def-tracing}
+: Running `forward` once with a stand-in and recording, in order, the operations that touch it as a graph. In PyTorch the stand-in is called a Proxy.
+
+[GraphModule]{.term #def-graphmodule}
+: The module PyTorch uses to hold a graph. It contains a graph and the original model's parameters; it can be called like the original model (its `forward` is generated from the graph), and it can be regenerated after the graph is changed.
+
+[symbolic trace]{.term #def-symbolic-trace} and [export]{.term #def-export}
+: PyTorch's two kinds of tracing. symbolic trace (`torch.fx.symbolic_trace`) records at the level of modules and Python functions.
+  export (`torch.export.export`) breaks everything down to PyTorch's lowest-level operations (ATen ops, such as `aten.conv1d`), and the quantization flow of Chapter 5 is built on it. `streamize` accepts both.
+
+Every node in a graph is one of these kinds:
+
+| Node kind | Stands for | Example in Block |
+|---|---|---|
+| `placeholder` | one input of `forward` | `x` |
+| `get_attr` | reading one parameter or constant of the model | (Block has none; after export, the weights are) |
+| `call_module` | calling a submodule recorded whole as one step | `self.conv(x)` |
+| `call_function` / `call_method` | calling a function, or a method of a tensor | `x + ...` (`operator.add`) |
+| `output` | what `forward` returns | `return` |
+
+## Picture: code and graph
+
+```{dot}
+//| label: fig-code-graph
+//| fig-cap: "Block's forward and the graph traced from it. The same colour is the same thing: the input x, the conv and the +. x is used twice, so in the graph it splits into two branches."
+//| fig-width: 7
+//| fig-height: 2.4
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.55;
+  node [fontname="Helvetica", fontsize=14];
+  edge [arrowsize=0.8, color="#57606a"];
+
+  code [shape=plaintext, label=<
+    <table border="1" color="#d8dee4" cellborder="0" cellspacing="0" cellpadding="6">
+      <tr><td align="left" colspan="2"><font face="Courier">def forward(self, <font color="#0969da">x</font>):</font></td></tr>
+      <tr><td width="28"></td><td align="left"><font face="Courier">return x <font color="#1a7f37">+</font> <font color="#bc4c00">self.conv(x)</font></font></td></tr>
+    </table>
+  >];
+
+  x    [label="x\nplaceholder", shape=box, style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  conv [label="conv\ncall_module", shape=box, style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+  add  [label="add\ncall_function", shape=box, style="rounded,filled", fillcolor="#dafbe1", color="#1a7f37"];
+  out  [label="output", shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f"];
+
+  code -> x [style=invis];
+  x -> conv -> add -> out;
+  x -> add;
+}
+```
+
+## By hand: following the stand-in
+
+Hand Block to the tracer, and this is what happens at each step:
+
+| Step | What Python is doing | Node the ledger records |
+|---|---|---|
+| 1 | the tracer makes a stand-in for `forward`'s parameter `x` | `placeholder` x |
+| 2 | calls `self.conv(x)`. conv is a built-in PyTorch module, so the tracer does not go in; it records it whole as one step and hands back the stand-in conv | `call_module` conv, taking x |
+| 3 | computes `x + conv`; the stand-in's `__add__` is called and hands back the stand-in add | `call_function` add, taking x and conv |
+| 4 | `return add` | `output`, taking add |
+
+Note step 2. Block is a module we wrote ourselves, and the tracer walks into its `forward`; `nn.Conv1d` is built in, and the tracer does not go in. For a module of your own to be recorded whole as one step takes extra setup; that is a matter for [4-12](12_extend.qmd).
+
+Actually printing `gm.graph` gives 4 nodes, as in the table. `num_users=2` says x is used twice; those are the two branches:
+
+```text
+%x : [num_users=2] = placeholder[target=x]
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%x, %conv), kwargs = {})
+return add
+```
+
+The `forward` the GraphModule generates from this graph looks just like one we would write by hand:
+
+```python
+def forward(self, x):
+    conv = self.conv(x)
+    add = x + conv;  x = conv = None
+    return add
+```
+
+With export instead, the same Block's conv is broken down into ATen's `aten.conv1d`, and the weight and bias become nodes of the graph too (`ep.module().graph`, with the check nodes that export adds left out):
+
+```text
+%conv_weight : [num_users=1] = get_attr[target=conv.weight]
+%conv_bias : [num_users=1] = get_attr[target=conv.bias]
+%x : [num_users=3] = placeholder[target=x]
+...
+%conv1d : [num_users=1] = call_function[target=torch.ops.aten.conv1d.default](args = (%x, %conv_weight, %conv_bias, [1], [1]), kwargs = {})
+%add : [num_users=1] = call_function[target=torch.ops.aten.add.Tensor](args = (%x, %conv1d), kwargs = {})
+```
+
+The two graphs are written differently but mean the same thing. Removing what export adds is part of the tidying in 4-2.
+
+## What the stand-in cannot see
+
+The stand-in has no value, and in symbolic trace even its shape is a stand-in, not a real number. So there are some constructs it cannot handle, or handles in ways worth knowing in advance:
+
+- **Choosing a path by the data's value.** `if x.sum() > 0:` needs the value of x, which the stand-in does not have, and symbolic trace raises `TraceError: symbolically traced variables cannot be used as inputs to control flow` outright.
+- **Loops.** If a loop's count or condition uses a stand-in at all (value or shape), the trace fails. `for i in range(x.shape[-1])`, for example, raises `TypeError: '_Proxy' object cannot be interpreted as an integer`.
+  Only loops whose count the model decides by itself (such as `for c in self.convs` or `for _ in range(3)`) run through as usual: 3 convs unroll into 3 `call_module` nodes. A graph has no loops.
+- **Length.** In `x[..., : x.shape[-1] - 1]` under symbolic trace, `x.shape[-1]` is a stand-in too, so the graph records the expression "length − 1", which stays right for any length.
+  export, however, treats the length as a constant by default: if `x` has length `8`, it records `aten.slice(x, 2, 0, 7)`. Run it with another length and it raises `Guard failed: x.size()[2] == 8`; `streamize` refuses it too, saying it is a fixed-length prefix that cannot stream.
+  A stream is bound to meet chunks of all lengths, so the time axis has to be made dynamic at export; Chapter 5 shows how.
+
+## Common misconception: the graph is the text of forward
+
+It is not. The graph records the operations that touched a stand-in during "this one run". Computations that never touched a stand-in were finished on the spot during the trace, and only their results remain in the graph.
+
+The easiest trap is buffers. The same buffer, written two ways, traces differently:
+
+```python
+class Slope(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("slopes", torch.ones(1, 1, 1))
+
+    def forward(self, x):
+        return x * self.slopes            # version A
+        # return x * (-self.slopes)       # version B
+```
+
+Version A uses `slopes` directly with x. In the graph it is a `get_attr` pointing at the buffer itself:
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%slopes : [num_users=1] = get_attr[target=slopes]
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%x, %slopes), kwargs = {})
+return mul
+```
+
+Version B only adds a minus sign. In symbolic trace, reading a buffer does not give a stand-in, so `-self.slopes` touches no stand-in and is computed on the spot during the trace; the graph keeps only a computed copy, `_tensor_constant0`:
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%_tensor_constant0 : [num_users=1] = get_attr[target=_tensor_constant0]
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%x, %_tensor_constant0), kwargs = {})
+return mul
+```
+
+Change `slopes` to 3 after the conversion and stream: version A still equals offline, because the graph reads the buffer itself.
+Version B's `_tensor_constant0` no longer has anything to do with the buffer and will not follow it; left alone, the stream would quietly use the old value.
+So streamization notes such copies computed from buffers at trace time, and if their source changes after the conversion, it raises `StaleResultError` and refuses to go on, asking you to `streamize` again ([4-11](11_runtime.qmd)).
+The buffer itself can be changed; only such computed copies are frozen.
+
+## What it looks like in streamization
+
+`streamize` in `streamization/__init__.py` decides at the very start how to get the graph:
+
+```python
+if isinstance(model, torch.export.ExportedProgram):
+    model = exported_module(model)       # an export result: take its GraphModule
+baked: list = []                         # buffers whose values were frozen into copies
+given = model if isinstance(model, fx.GraphModule) else symbolic_trace(model, baked)
+```
+
+On the last line, something that is already a GraphModule (one you traced yourself, or export's `ep.module()`) is used as is; only an `nn.Module` goes through `symbolic_trace`.
+`symbolic_trace` is in `streamization/tracing.py`. It is PyTorch's symbolic trace with just two additions:
+
+```python
+def symbolic_trace(model, baked=None):
+    tracer = _Tracer()                        # only the stand-in's class is swapped
+    ...
+        values = _FrozenValues(model)         # watches operations run directly during the trace
+        try:
+            with values:
+                graph = tracer.trace(model)
+        finally:
+            values.restore()                  # buffer values restored to before the trace
+        if baked is not None:
+            baked += values.frozen.values()
+    return fx.GraphModule(tracer.root, graph, type(model).__name__)
+```
+
+The first is `_FrozenValues`. It watches the operations that touch no stand-in and are run directly during the trace, and does two things:
+
+- Notes which buffers are frozen into copies, like version B in the previous section, so that later it can check whether they have changed.
+- Blocks in-place writes to buffers. A `self.n += 1` in `forward`, for example, really runs once on your buffer during the trace, yet the graph has no such write, while the model writes again on every call.
+  So it refuses such writes (`UnsupportedOpError: node 'n': writes in place into module state ...`), and whether it succeeds or fails, it restores the buffers' values to what they were before the trace.
+
+The second is hidden in the swapped stand-in class `_Proxy`, which also recognizes constructs like `+=`. PyTorch's original stand-in does not, and `a += b` quietly becomes `a + b`, so the write vanishes from the graph.
+Why that matters is the subject of 4-2. It is also why, with an `nn.Module` in hand, it is better to give it straight to `streamize` than to trace it yourself first.
+
+## Takeaway
+
+> The tool does not read the code; it sends a stand-in to run `forward` once, and the operations recorded are the graph. Every later stage works on this graph, and not a line of the original model changes.
+
+But the graph the stand-in records does not always tell the truth; `+=` is one example. Tidying the graph into something that can be trusted is the business of 4-2.

@@ -1,0 +1,146 @@
+---
+title: "2-3 | An endless past in a little memory"
+---
+
+The window width in [2-2](02_fifo.qmd) is fixed, so the FIFO has a bound. A running sum (`cumsum`) is different. Output frame $j$ is the sum of frames 1 to $j$,
+which is a window stretching from the start of the sequence all the way to now. Done the 2-2 way, the longer the stream runs, the longer the FIFO gets, and not a single frame can ever be dropped.
+
+## Intuition: bookkeeping does not need every receipt
+
+To know how much you spent this month, you don't keep every receipt; you keep a running total. When a new expense comes in, add it to the total, and the receipt can go.
+
+So the question becomes: **is there a fixed-size summary that, with one new frame added, gives the new summary, and from which alone the output can be computed?**
+If there is, it can stream however long the past; only if there is not must the whole past really be kept.
+
+## Definitions
+
+[recurrence]{.term #def-recurrence}
+: Starting from a fixed $s_0$, each step computes the new result from only the previous step's result and this frame's input: $s_j = f(s_{j-1}, x_j)$.
+
+[hidden state]{.term #def-hidden-state}
+: The $s$ handed down step by step in a recurrence; the summary above. Its size is fixed and does not grow with the sequence.
+  An [RNN]{.term #def-rnn} (recurrent neural network, GRU and LSTM included) replaces $f$ with a learned function; its hidden state is `h` (an LSTM also has a `c`).
+
+[scan]{.term #def-scan}
+: A recurrence whose output is the hidden state itself. Examples are cumsum's $s_j = s_{j-1} + x_j$
+  and the decaying sum $s_j = \lambda s_{j-1} + x_j$ ($0 \le \lambda \le 1$; an old frame's weight is multiplied by $\lambda$ with every frame that passes),
+  from which an [exponential moving average (EMA)]{.term #def-ema} is built. An RNN need not be one: an LSTM outputs `h` but has to remember both `h` and `c`.
+
+The rules for streaming are even shorter than in 2-2:
+
+1. At the start, the state is $s_0$ (0 for cumsum).
+2. Each time a new chunk is appended, continue the recurrence from the state left last time, return every frame, and keep the last $s$.
+3. Flush pads nothing, since there is no right padding and no waiting for the future.
+
+## Three calls, step by step
+
+Again input 1 to 8 chunked as 5+3, this time with cumsum:
+
+```{dot}
+//| label: fig-scan-calls
+//| fig-cap: "The recurrence unrolled into a chain; each arrow carries that frame's input. A dashed box is one feed, and the link crossing between boxes is the state. Flush has no new frame and returns nothing."
+//| fig-width: 7.5
+//| fig-height: 1.5
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.25; ranksep=0.35;
+  node [shape=circle, style=filled, fillcolor="#dafbe1", color="#8c959f", fontname="Helvetica", width=0.5, fixedsize=true];
+  edge [color="#57606a", fontname="Helvetica", fontcolor="#0969da"];
+
+  s0 [label="0", style="dashed,filled", fillcolor="#fff8c5"];
+  subgraph cluster_1 { label="feed 1"; style=dashed; color="#8c959f"; fontname="Helvetica";
+    s1 [label="1"]; s2 [label="3"]; s3 [label="6"]; s4 [label="10"]; s5 [label="15"]; }
+  subgraph cluster_2 { label="feed 2"; style=dashed; color="#8c959f"; fontname="Helvetica";
+    s6 [label="21"]; s7 [label="28"]; s8 [label="36"]; }
+
+  s0 -> s1 [label="+1"]; s1 -> s2 [label="+2"]; s2 -> s3 [label="+3"]; s3 -> s4 [label="+4"]; s4 -> s5 [label="+5"];
+  s5 -> s6 [label=<+6<br/><font color="#9a6700">state 15</font>>, penwidth=2, color="#9a6700"];
+  s6 -> s7 [label="+7"]; s7 -> s8 [label="+8"];
+}
+```
+
+Joined, that is `1 3 6 10 15 21 28 36`, the same as offline. Unlike 2-2, the state is always just 1 frame: `15` after the first call, `36` after the second.
+
+## By hand: why every chunking is right
+
+After $T$ frames have arrived, the state is $s_T$. It depends only on the first $T$ frames, and again the chunk sizes appear nowhere; this is the same argument as in 2-2.
+The next call continues from $s_T$, taking exactly the next offline step, so every output frame equals the offline one.
+(The streaming version first sums inside the chunk and then adds the state, in a different order from offline, so the results differ only by [rounding](../01_problem/02_contract.qmd#def-tolerance).)
+
+### Empty chunks: no frame received, so the state must not move
+
+An [empty chunk](../01_problem/02_contract.qmd#def-empty-chunk) has no frames, so in principle there is nothing to do.
+In practice, though, not every op accepts a zero-length input; PyTorch's RNN, for example, raises `Expected sequence length to be larger than 0`.
+So streamization first pads an empty chunk into **one frame of 0**, then discards that frame's output. The output is fine, but what about the state?
+
+| op | What the extra frame of 0 does to the state |
+|---|---|
+| cumsum | $s + 0 = s$: unchanged, by luck |
+| decaying sum, $\lambda = 0.5$ | $0.5 \times 2 + 0 = 1$: the state is halved |
+| GRU | `h` changes, because the learned $f$ fed a 0 does not give `h` back unchanged |
+
+Try the decaying sum on input `4 0 0 8`; offline is `4 2 1 8.5`. Chunked as 2+0+2, if that frame of 0 is allowed to advance the state, the second piece continues from 1 instead of 2, giving `4 2 | | 0.5 8.25`.
+**A frame of 0 is still a frame**, so only cumsum can take the new state as it is; every other op must first check whether any frame was actually received this time.
+
+## Which have a summary and which do not
+
+| op | Frame $j$ needs | Summary |
+|---|---|---|
+| `cumsum` | frames 1 to $j$ | the total, 1 frame |
+| mean so far | frames 1 to $j$ | the total and the frame count |
+| EMA | frames 1 to $j$ | 1 to 2 decaying sums |
+| unidirectional RNN | frames 1 to $j$ | `h` (and `c`) |
+| whole-sequence mean `x.mean(-1)` | **all**, future included | no use; the tool refuses |
+| bidirectional RNN | **all**, future included | no use; the tool refuses |
+
+The first four rows all have an endless past, yet all of them stream; the trouble with the last two is not the past but **the future**. The past can be squeezed into a summary; frames that have not arrived cannot.
+The second and third rows have ready-made `CumulativeMean` and `ExponentialMovingAverage` in `streamization.ops`, built from a cumsum or a decaying sum plus a few [pointwise](01_window.qmd#def-pointwise) operations.
+
+## What it looks like in streamization
+
+`emit_scan` in `streamization/builder.py` handles cumsum, and the decaying sum goes to `_emit_decay_scan`:
+
+```python
+def emit_scan(self, n, info):
+    ...
+    acc = self.state_in[info.states[0].name]                         # the s left last time
+    nfr = self.size(x, t)
+    x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))  # an empty chunk becomes one frame of 0
+    ...
+    run = self.g.call_function(torch.cumsum, (x1, t), ...)
+    full = self.g.call_function(operator.add, (run, acc))
+    self.state_out[...] = self.narrow(full, t, self.sub(self.max_(nfr, 1), 1), 1)
+    self.env[n] = self.narrow(full, t, 0, nfr)                       # return only frames really received
+
+def _emit_decay_scan(self, n, info, x1, acc, nfr):
+    ...
+    d = self.g.call_function(operator.sub, (last, acc))              # last: the new s
+    self.state_out[...] = self.g.call_function(
+        operator.add, (acc, self.g.call_function(operator.mul, (d, self.gt0(nfr)))))
+```
+
+Why not simply write `torch.cumsum(x1, t)`, instead of the detour through `self.g.call_function`?
+Here is a short answer for readers who wonder; the full explanation is in 4-9 of Chapter 4.
+In short, as [1-1](../01_problem/01_boundary.qmd) mentioned, the tool does not compute numbers on the spot; at conversion time it **writes the steps into a model**.
+`emit_scan` runs only during conversion (once each for the feed and flush copies), when there is no data at all yet. `x`, `acc` and `nfr` are not numbers but placeholders for "the chunk that will come later", "the state at that time" and "the frame count at that time".
+Calling `torch.cumsum` now would have nothing to add up. `self.g` is the streaming model being written, and `self.g.call_function(torch.cumsum, (x1, t))` means "record a step in the model: cumsum `x1` along the time axis";
+it returns a placeholder for this step's result, which the next line goes on to use. Only at feed or flush time does the model run the recorded steps and actually compute numbers.
+Even an addition like `run + acc` has to be recorded as a step, which is why it is written as `operator.add`.
+`self.cat`, `self.narrow` and `self.pad_time`, seen in 1-1 and 2-2, work the same way; they just wrap it one level further, so `call_function` is out of sight.
+
+cumsum's new state is simply the last output frame, and for an empty chunk that frame happens to be `acc + 0`. The decaying sum is written `acc + (new - old) * (nfr > 0)`, so it switches to the new value only if a frame was received.
+`emit_rnn` protects `h` the same way.
+
+## Common misconception: just build EMA out of cumsum
+
+The decaying sum can be rewritten as $s_j = \lambda^{j} \sum_{i \le j} \lambda^{-i} x_i$, which looks like a cumsum plus a few multiplications, with no need for another op.
+On a few hundred frames of training data it does compute correctly, but $\lambda^{-i}$ grows exponentially.
+With $\lambda = 0.9$ and an input of all 1s, float32 hits `inf` at frame 821 (under 9 seconds at 10 ms per frame), and even float64 only lasts until frame 6715.
+
+**A stream has no length limit**, so a formulation that is "good enough" offline is not necessarily good enough. That is why streamization provides an op, `linear_scan`, that computes the recurrence directly.
+The highest power it uses along the way is $\lambda^{64}$, with no negative powers, so numbers only get smaller; at worst they become 0, never `inf`.
+
+## Takeaway
+
+> However long the past, it can stream as long as there is a fixed-size summary updated one frame at a time; with no frame received, the summary must not move.
+
+So far, a value once returned never changes again. What if an op makes the output longer, and values already computed still need something added to them later? That is the question of [2-4](04_output.qmd).

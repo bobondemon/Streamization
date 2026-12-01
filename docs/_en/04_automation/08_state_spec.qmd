@@ -1,0 +1,232 @@
+---
+title: "4-8 | Second analysis pass: how big the state is"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ③ analysis.** This page covers the second pass of the analysis, which simulates how many frames each node returns and decides which states there are and how big each is. The analysis ends here, and its result goes to [4-9](09_builder.qmd) for building the graphs.
+:::
+
+The first pass of [4-7](07_analysis.qmd) computed every node's $[S, a, b]$. But as [3-2](../03_network/02_counts.qmd) said, $[S, a, b]$ only answers "what it looks at", not "when it gets it".
+The later numbers of Chapter 3, including whether a merge needs a delay line ([3-3](../03_network/03_branches.qmd)) and how many frames each state holds at the start, in steady state and at most ([3-4](../03_network/04_steady.qmd)), were all computed from "how many frames each node has returned after $T$ frames", that is, from [$N(T)$](../03_network/02_counts.qmd#def-nt).
+
+By hand, we tried a few chunkings. Which should a program try? An input of 16 frames can already be chunked in $2^{15} = 32768$ ways, and slightly longer sequences have countless more. The maximum state has to cover **any** chunking; surely they cannot all be run?
+
+## Intuition: state size depends only on how many frames have arrived
+
+They need not all be run. As 3-2 said, $N(T)$ depends only on $T$, not on how the first $T$ frames were chunked, because every node returns as soon as it has received enough.
+And the number of frames each state holds at the end of a call is always some sum or difference of $N$s. A window's FIFO is $p_l + N_\text{input} - sN$ (3-4), for example, and a merge's delay line is $N_\text{branch} - N_\text{merge}$ (3-3).
+So state sizes also depend only on $T$. Of the 32768 chunkings, the $T$ at the end of a call has only 17 possible values, 0 to 16, and computing each $T$ once covers them all.
+
+The algorithm is the same as the first pass, walking in graph order. Each node takes the previous node's $N(T)$, applies the counting rule of 3-2 to get its own, and on the way records the size of each of its states at every $T$. This only counts; it touches no tensor, and each node is a few operations on integer arrays.
+
+## What if it were designed otherwise
+
+**Infer from $[S, a, b]$?** 3-3 tried estimating the delay line from the difference of $b$; for the second + it estimated 3 frames, right only when $T$ is odd. 3-2 also showed that `x[..., :-5]` has $b = 0$ yet waits 5 frames. Counts cannot be inferred from $[S, a, b]$.
+
+**Actually cut and run?** Even for just 16 frames, that means running the real model 32768 times. Simulating counts in the second pass takes only 17 sets of integers.
+
+## Definitions
+
+[frame-count simulation]{.term #def-count-simulation}
+: For $T = 0, 1, \ldots, T_{\max}$, computing in graph order every node's $N(T)$ and how many frames each state holds at the end of each call. The result is one integer array of length $T_{\max} + 1$ per node and per state.
+
+[simulation range]{.term #def-sim-range} $T_{\max}$
+: How far the arrays have to go. They must reach past the end of [warm-up](../03_network/04_steady.qmd#def-warm-up), until every size that will occur has occurred; see "How far to simulate" below.
+
+[wait bound]{.term #def-wait-bound} $d$
+: One number per node, in frames of the original input. It guarantees that once the original input has received $T$ frames, this node has returned at least $(T - d)/S$ frames: wait $d$ extra frames first, and from then on at least 1 frame comes out for every $S$ received. $[S, a, b]$ answers "what it looks at"; $d$ answers "how long at most until there is always something to return".
+
+[`StateSpec`]{.term #def-statespec}
+: The spec of one state, one per state. It records which node owns it, what role it plays, its shape (with the batch and time dimensions left open as `'B'`, `'T'`), its dtype, the value it starts with, and the **three sizes** of [3-4](../03_network/04_steady.qmd): how many frames it holds at the start, in steady state, and at most between calls.
+
+[state role]{.term #def-state-role}
+: The role a state plays in its op. Every role has appeared before:
+
+| role | Who has it | What it stores | Frames kept at the end of a call | Where we met it |
+|---|---|---|---|---|
+| `fifo` | `WINDOW` | input frames still to be used | $p_l + N_\text{input} - sN$ | [2-2](../02_one_op/02_fifo.qmd) |
+| `sync` | `SYNC` | the extra frames of an early branch | $N_\text{branch} - N_\text{merge}$ | [3-3](../03_network/03_branches.qmd) |
+| `tail` | `CONVT` | the tail not yet fully added | always $\max(w - s, 0)$ | [2-4](../02_one_op/04_output.qmd) |
+| `drop` | `CONVT`, `CROP_HEAD` | how many frames are still to drop (a count) | $\max(0, c - N_\text{input})$ | [2-4](../02_one_op/04_output.qmd) |
+| `hold` | `CONVT`, `CROP_TAIL` | the held frames | $\min(N_\text{input}, c)$ | [2-4](../02_one_op/04_output.qmd) |
+| `acc` | `SCAN` | the running value of the last frame | always 1 | [2-3](../02_one_op/03_recurrence.qmd) |
+| `h`, `c` | `RNN` | the hidden state | no time axis; fixed size | [2-3](../02_one_op/03_recurrence.qmd) |
+
+$c$ is the number of frames dropped or held. `CONVT`'s `drop` and `hold` follow the same rules, except that they count frames after the $s$-fold expansion, and the $c$ of `drop` is the padding $p$ (2-4). `drop` stores a count, and that column is how many frames it still has to drop. A `sync` is opened only when some $T$ really has extra frames, so how many states there are is also decided by this pass.
+
+## Picture: the small model's states and three sizes
+
+First a review of the three sizes from 3-4, all in frames:
+
+- **At the start**: how many frames the state holds before any call.
+- **Steady state**: when every call feeds the same hop (a multiple of the min hop), how many frames are kept at the end of each call after warm-up.
+- **Maximum between calls**: however the input is chunked, the most frames kept at the end of any call.
+
+Again the small model of Chapter 3: 6 nodes with 6 states in all:
+
+```{dot}
+//| label: fig-states
+//| fig-cap: "The small model's 6 states, written beside the nodes that own them. The two yellow ones are expanded in @fig-three-sizes."
+//| fig-width: 5.5
+//| fig-height: 4.4
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.5; ranksep=0.3;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=13, margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x   [label="input x"];
+  c1  [label="conv k=3, s=1, p=1\nfifo"];
+  a1  [label="first +, output r\nsync (the x branch)"];
+  c2  [label="conv k=4, s=2, p=1\nfifo", fillcolor="#fff8c5", color="#bf8700"];
+  ct  [label="transposed conv k=4, s=2, p=1\ntail, drop"];
+  a2  [label="second +, output y\nsync (the r branch)", fillcolor="#fff8c5", color="#bf8700"];
+  x -> c1 -> a1; x -> a1; a1 -> c2 -> ct -> a2; a1 -> a2;
+}
+```
+
+List the FIFO of the stride-2 conv and the delay line of the second + from $T = 0$ to 12; the three sizes are read from these two arrays:
+
+```{dot}
+//| label: fig-three-sizes
+//| fig-cap: "How many frames two states hold at the end of each call. 'start' is before any call; green marks the T at which calls end with hop = 2, which after warm-up are all the steady-state 2; yellow is the maximum 3, which occurs only at odd T. The last column is the end of the simulation range."
+//| fig-width: 7.5
+//| fig-height: 1.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">T </td><td border="0"><b>start</b></td><td border="0"><b>0</b></td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td><td border="0"><b>9</b></td><td border="0"><b>10</b></td><td border="0"><b>11</b></td><td border="0"><b>12</b></td><td border="0">…</td><td border="0"><b>64</b></td></tr>
+      <tr><td border="0" align="right">fifo of conv s=2 </td><td bgcolor="#ddf4ff">1</td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td border="0">…</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">sync of second + </td><td bgcolor="#ddf4ff">0</td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td border="0">…</td><td bgcolor="#dafbe1">2</td></tr>
+    </table>
+  >];
+}
+```
+
+## By hand: where each of the three sizes comes from, and who uses it
+
+3-4 listed the three sizes of every state in the small model. Here we look at how the tool gets them, and who uses them:
+
+- **At the start** is not cell 0 of the arrays in @fig-three-sizes. The arrays record the end of each call, while the start is before any call, decided directly by the spec: a FIFO holds $p_l$ padded values, a tail holds $\max(w - s, 0)$ frames of 0, a drop counts from $p$.
+  It is the only one of the three numbers actually used when streaming: when the runner starts, it calls `init_state()`, which allocates the first state from it.
+- **Steady state** is the cell of the array at $T_{\max}$. $T_{\max}$ is taken as a multiple of the hop, so this is the size at the end of some call; as long as warm-up is over by then, every later call is the same. In the figure both are 2.
+- **Maximum** is the maximum of the whole array. Every $T$ can be where a call ends under some chunking, so it covers any chunking. In the figure both are 3, at odd $T$, which feeding an even number of frames per call never meets.
+
+Steady state and maximum go only into the report, for deciding how much memory to allocate in deployment. Streaming itself does not look at them; each call keeps whatever it cuts off.
+
+The start can also be bigger than both others. `F.pad(x, (4, 0))` starts with 4 frames of 0, returns them all on the first call, and holds 0 frames from then on. The report's maximum currently does not include the start, so this example prints 0 bytes when the first call actually needs 16 bytes.
+
+## How far to simulate
+
+The arrays have to end somewhere. If $T_{\max}$ is too short, the steady-state cell may still be inside warm-up, and the maximum may not have occurred yet. So first we need to know when warm-up ends.
+
+The counting rules contain "treat a negative result as 0", that is, $\max(0, \cdot)$. While too few frames have been received, the node cannot return a single frame, and this $\max(0, \cdot)$ is in effect. Warm-up is the stretch during which some node's $\max(0, \cdot)$ is still in effect.
+Once none of them is, the counting rules reduce to adding and subtracting constants and integer-dividing by strides: with min hop more input frames, each node returns a fixed number more, and every state's size repeats every min hop frames (3-4).
+
+The [wait bound](#def-wait-bound) $d$ marks exactly this point. Once the original input has received more than $d$ frames, $(T - d)/S$ is positive, the node is certainly returning, and its $\max(0, \cdot)$ is no longer in effect. So from
+
+$$
+T_\text{warm} = \max_\text{all nodes} d
+$$
+
+on, every node is past warm-up. Simulate one more min hop, and every size that will occur has occurred; after that it only repeats.
+
+Like $[S, a, b]$, $d$ is passed down in graph order, each node adding to its input's $d$ the frames it waits for, converted into frames of the original input:
+
+- pointwise copies it; a merge takes the largest over its branches.
+- A window adds $(k' - 1 - p_l) \cdot S_\text{input}$, where $k' = \max(k_\text{eff}, s)$ is the width from [2-2](../02_one_op/02_fifo.qmd): when $k < s$ it reads only $k$ frames but returns only once $s$ frames are there.
+- A head or tail crop adds $c \cdot S$. The frames a tail crop [holds](../02_one_op/04_output.qmd#def-hold) are never read, so $b$ cannot see them, but $d$ can.
+- A transposed conv adds the $p$ frames cut and the frames held, times its output's $S$.
+
+Plugging in the small model (the graph of @fig-states):
+
+| node | $S$ | $b$ | $d$ |
+|---|---|---|---|
+| conv $k=3$ | 1 | 1 | 1 |
+| first +, output r | 1 | 1 | 1 |
+| conv $k=4, s=2$ | 2 | 3 | $1 + (4 - 1 - 1) \cdot 1 = 3$ |
+| transposed conv | 1 | 4 | $3 + 1 \cdot 1 = 4$ |
+| second +, output y | 1 | 4 | 4 |
+
+So $T_\text{warm} = 4$. In the small model every node's $d$ happens to equal its $b$; below we will see that the two need not agree.
+
+The hop below is the one the user gives in `streamize(..., hop=...)`, the min hop if none is given. It only says how many frames per call the analysis assumes, and does not restrict how the input is chunked when streaming. The tool takes
+
+$$
+T_{\max} = \max\big(T_\text{warm} + \text{min hop} + \text{hop},\; 4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)
+$$
+
+rounded up to a multiple of the hop. The first term covers warm-up and one min hop, with one call's worth of margin. The other three are the earlier estimates, kept as lower bounds so the numbers of models that were already long enough do not change. span is the largest $b - a$ over all nodes ($b$ alone after a recurrence, where $a = -\infty$).
+For the small model, the hop and the min hop are both 2 and span is 8, so the four terms are $4 + 2 + 2 = 8$, $4 \cdot 2 = 8$, $2 \cdot 8 + 2 \cdot 2 = 20$ and 64, and the largest is 64. So the small model's $T_{\max}$ is still decided by the floor of 64.
+
+### Why not estimate with span: the wait of a crop
+
+3-2 said that lookahead is not emission delay: a crop waits even though it does not look at the future. span looks only at $[S, a, b]$ and cannot see this kind of wait:
+
+```python
+y = x[..., :-100] + F.pad(x[..., :-101], (0, 1))
+```
+
+The first branch is a `CROP_TAIL`; the second is a `CROP_TAIL` followed by a pad with $w = 1$. Every node's $[S, a, b]$ is $[1, 0, 0]$, so span is 0. But the first branch returns only once frame 101 has arrived, the second only at frame 102.
+Going by span alone, $T_{\max}$ would be 64. Up to 64 both branches return 0 frames at every step, so the simulation cannot see that they will differ by 1 frame, opens no delay line, and the stream goes wrong; the two holds would also stop at 64 frames.
+
+$d$ can see this wait. The two crops have $d$ of 100 and 101, the pad adds nothing, and the merge takes the larger, 101, so $T_\text{warm} = 101$ and $T_{\max} = 101 + 1 + 1 = 103$.
+With the range covering warm-up, the simulation sees the first branch one frame ahead of the second and opens a 1-frame delay line, and the two holds are 100 and 101 frames. The resulting stream, fed 1 frame at a time, equals offline exactly.
+
+## Common misconception: simulating only 64 frames means streaming only 64 frames
+
+No. The simulation is for seeing how state sizes change, not for limiting the sequence length. 3-4 proved that after warm-up, feeding hop frames per call, every state is the same size as on the previous call; so as long as the simulation range covers warm-up, everything after it, however long, just repeats the same pattern.
+Streaming a million frames is just as exact. Conversely, things go wrong only when the range does not cover warm-up, as in the crop example above when going by span; so $T_{\max}$ has to follow $d$, rather than being fixed at 64.
+
+## What it looks like in streamization
+
+$d$ is computed along the way in the first pass ([4-7](07_analysis.qmd)). In the same branch that computes $[S, a, b]$, `_pass_rf` in `streamization/analysis.py` adds the frames this node waits for, for example:
+
+```python
+elif k is Kind.WINDOW:
+    ...
+    info.delay += (spec.k_fwd - 1 - spec.pl) * S     # k < s reads k frames but waits for s
+...
+elif k is Kind.CROP_TAIL:
+    info.S, info.a, info.b = S, a, b
+    info.delay += spec.crop * S                      # held frames are not read, so b cannot see them
+```
+
+`analyze` then uses it to decide the simulation range (`H` is the min hop), and calls `_pass_counts` in order:
+
+```python
+T_warm = math.ceil(max([i.delay for i in infos.values() if i.delay is not None] + [0]))
+spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
+         for i in infos.values() if i.a is not None and i.b is not None]
+span = max(spans + [0.0])
+T_max = int(max(T_warm + H + hop, 4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
+T_max = ((T_max + hop - 1) // hop) * hop      # a multiple of the hop
+T = np.arange(T_max + 1, dtype=np.int64)      # 0, 1, ..., T_max
+...
+for name in order:
+    _pass_counts(nodes[name], infos[name], infos, T, T_steady, states, batch)
+```
+
+Each branch of `_pass_counts` first computes this node's $N(T)$, then the frame counts of its states at every $T$. The `WINDOW` branch is the `fifo` row of the table above; the `SYNC` branch opens a delay line only when some $T$ really has extra frames:
+
+```python
+elif k is Kind.WINDOW:
+    N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)
+    frames = spec.pl + N_in - spec.s * N                 # FIFO size at the end of each T
+    states.append(_mk_state(sname("fifo"), ..., frames, spec.pl, spec.pad_value, ...))   # p_l padded values at the start
+elif k is Kind.SYNC:
+    N = np.minimum.reduce([i.counts for i, _ in ins])
+    for i, t in ins:
+        surplus = i.counts - N
+        if surplus.max() > 0:                            # never ahead within the range: none opened
+            info.needs_sync = True
+            states.append(_mk_state(sname("sync", f"_{i.name}"), ..., surplus, 0, 0.0, ...))
+```
+
+`_mk_state` takes `frames[T_steady]` and `frames.max()` from the array and fills them into the `StateSpec` (seen in 3-4). The builder of [4-9](09_builder.qmd) looks at `needs_sync` to decide whether to join a delay line, so the simulation range affects not only the report but also what the graph looks like.
+
+## Takeaway
+
+> State sizes depend only on how many frames have arrived, so simulating every $T$ from 0 to $T_{\max}$ covers any chunking. The simulation decides which states there are, and gives their three sizes: *at the start*, *steady state* and *maximum*. $T_{\max}$ follows each node's wait bound $d$, so it always covers warm-up.
+
+The analysis ends here: every node knows what it does to time, and every state knows what it looks like. Next, they have to become a graph that really runs; that is the business of [4-9](09_builder.qmd).
