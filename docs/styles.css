@@ -26,3 +26,7 @@ main .cell-output-display svg:not(.mermaid-js) {    /* Mermaid's own max-width i
     min-width: 5em;
   }
 }
+
+/* appendix: keep the "出處" column on one line so the page numbers (2-1, 第 1 章概覽) do not break */
+.appendix-table td:last-child,
+.appendix-table th:last-child { white-space: nowrap; }
