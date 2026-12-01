@@ -1,6 +1,6 @@
 [project]
 name = "streamization"
-version = "0.1.0"
+version = "1.0.0"
 description = "Turn an offline PyTorch model (nn.Module, fx.GraphModule or torch.export program) into a streaming (chunk-by-chunk) GraphModule with receptive-field / buffer analysis."
 requires-python = ">=3.10"
 dependencies = ["torch>=2.1", "numpy"]
