@@ -171,3 +171,58 @@ flowchart TD
 | 量化串流與 offline 一定逐 bit 相同 | 有條件, 見 5-3 |
 | min hop 是最小 chunk | 任意 chunk 都行; min hop 只讓 shape 固定 |
 | flush 等於在網路輸入補零 | 每層各補自己的右 padding |
+
+## 英文版 `_en/`
+
+`_en/` 是獨立的 Quarto 專案 (`_en/_quarto.yml`), 和中文版逐頁對應, 網站上放在 `en/` 底下. 資料夾名稱開頭的底線不能拿掉, Quarto 會略過底線開頭的資料夾; 沒有底線的話, `quarto preview docs` 點英文版時會用中文版的設定 render 英文頁, 側欄和網站標題變成中文. 中文版是原稿, 改了中文頁就同步改英文的同一頁.
+
+- 檔名、行數、`#def-` anchor、圖的 label 和中文版相同, 交叉連結因此兩邊都通. 側欄標題寫在 `_en/_quarto.yml`, 要和頁面的 title 一致.
+- 程式碼註解、圖裡的文字、圖說都翻; 程式識別字、錯誤訊息、程式的輸出不翻.
+- 文風: 平實、精確的技術英文, 保留原文口語的語氣 (反問、「先別急著回答」這類). 不增刪內容, 不「改進」原文的主張.
+- 改完跑 `python3 docs/check_cjk.py`, 不能印出任何一行 (只允許切換語言的「中文」).
+- 建置: `quarto render docs` 之後 `quarto render docs/_en`, 再把 `docs/_en/_site` 搬到 `docs/_site/en`. `lang-switch.html` 靠 `site_libs/` 的位置找網站根目錄, 把每一頁對到另一個語言的同一頁.
+
+名詞對照 (固定用法):
+
+| 中文 | English |
+|---|---|
+| 切口 | cut |
+| 切法 | chunking |
+| 空 chunk | empty chunk |
+| 精確 | exact |
+| 容許誤差 | tolerance |
+| 手寫版 / 寫錯版 | hand-written version / buggy version |
+| 吐 (frame) | return |
+| 視窗 / 視窗寬度 | window / window width |
+| 左右 padding | left and right padding |
+| 初始內容 / 消耗 | initial content / consume |
+| 遞迴 | recurrence |
+| 尾巴 / 暫扣 / 待丟 | tail / hold / drop |
+| 重疊相加 | overlap-add |
+| 視窗 attention | window attention |
+| 絕對位置編碼 / 相對位置 bias | absolute position encoding / relative position bias |
+| 累積 stride | cumulative stride |
+| 錨點 | anchor |
+| 出 frame 延遲 | emission delay |
+| 分支 / 合流 | branch / merge |
+| 中心對齊 | centre-aligned |
+| 原地寫入 | in-place write |
+| 正規化 / 等價改寫 | normalization / equivalent rewrite |
+| 替身 | stand-in |
+| 趟 | pass |
+| frame 數模擬 / 模擬範圍 / 等待上限 | frame-count simulation / simulation range / wait bound |
+| 長度一致性檢查 | length consistency check |
+| 註冊 | register |
+| 凍結的副本 | frozen copy |
+| 膠水 / 核心 | glue / core |
+| 合法長度 | valid length |
+| 動態時間軸 | dynamic time axis |
+| 量化參數 / 校準 | quantization parameters / calibration |
+| 整數 state | integer state |
+| 逐 bit 相同 | bit-identical |
+| 一格 (量化) | one step |
+| sub-pixel 改寫 | sub-pixel rewrite |
+| 常見誤解 / 一句話帶走 | Common misconception / Takeaway |
+| 直覺 / 定義 / 手算 | Intuition / Definitions / By hand |
+| 不這樣設計會怎樣 | What if it were designed otherwise |
+| 在 streamization 裡長這樣 | What it looks like in streamization |

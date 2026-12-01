@@ -1,0 +1,140 @@
+---
+title: "Streamization: an offline model in, a streaming model out"
+---
+
+When a model is trained on a GPU, it usually takes in a whole stretch of data at once: give it 6 seconds of audio and it computes 6 seconds of results in one go.
+That is natural, and easy to write.
+
+But if you want to run it on earbuds or a phone for real-time processing, two problems show up right away:
+
+- **Latency**: do we really wait for the user to finish 6 seconds of speech before computing the first result?
+- **Memory**: 6 seconds of 16 kHz audio is 96000 samples. Computed in one go, every intermediate result is just as long.
+
+So in practice the model is changed to compute a little whenever a little arrives. The trouble is that this usually means **rewriting the model by hand**.
+Which step has to remember a bit more, how much it has to remember, how to wrap up at the end: get any of it slightly wrong and the result no longer matches the trained model,
+and often nothing raises an error. The quality just quietly gets worse.
+
+Streamization automates this hand rewriting, and requires the result to be **the same** as the original model.
+
+## A few words first {#sec-terms}
+
+This book assumes you have written models in PyTorch. Every other term is defined before it is used. Let's start with the most basic ones:
+
+[Model]{.term #def-model}
+: A sequence of computations. Each computation (say, one convolution or one addition) is called an [op]{.term #def-op}.
+
+[Time axis]{.term #def-time}
+: The dimension of the data that stands for order. One step along it is called a [frame]{.term #def-frame}, and many frames in a row make a [sequence]{.term #def-seq}.
+  For audio, a frame can be one sample or one spectrum slice, depending on what the model takes as input.
+
+[Offline]{.term #def-offline}
+: The whole sequence is fed to the model at once, and all of the output comes back at once.
+
+[Chunk]{.term #def-chunk}
+: A short contiguous piece of a sequence, for example 4 frames.
+
+[Streaming]{.term #def-streaming}
+: Feed one chunk at a time, output what it gives as soon as it is computed, then wait for the next chunk.
+
+With these words, the goal fits in one picture:
+
+```{dot}
+//| label: fig-offline-streaming
+//| fig-cap: "Two ways to run the same model. We require the joined outputs below to equal the output above."
+//| fig-width: 7.5
+//| fig-height: 3.4
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.25; ranksep=0.5;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", margin="0.2,0.08"];
+  edge [color="#57606a"];
+
+  x [label="whole sequence", width=1.5];
+  off [label="offline model", fillcolor="#ddf4ff", width=1.7];
+  y [label="all outputs", width=1.5];
+  x -> off -> y;
+
+  c [label="chunk 1\nchunk 2\nchunk 3", width=1.5];
+  st [label="streaming model", fillcolor="#dafbe1", width=1.7];
+  o [label="output 1\noutput 2\noutput 3", width=1.5];
+  c -> st -> o;
+
+  y -> o [dir=both, style=dashed, constraint=false, label="  must match", fontname="Helvetica"];
+  {rank=same; x; c}
+  {rank=same; off; st}
+  {rank=same; y; o}
+}
+```
+
+## What this repo does
+
+Give it an offline model and an example input, and it hands back two things:
+
+1. **A streaming model**: feed it piece by piece, and the joined outputs equal the offline output (up to floating-point error), however you cut the input.
+2. **A report**: it answers the two questions any deployment will ask, how long to wait and how much to remember.
+
+And for an op it does not know how to handle? It **refuses outright**, and tells you which one.
+Better an error than a model that looks like it runs but computes the wrong thing.
+
+## What is in the repo
+
+```{dot}
+//| label: fig-repo
+//| fig-cap: "Map of the repo. The library is in the middle, the models fed to it on the left, and what it produces and the checks on the right."
+//| fig-width: 7.5
+//| fig-height: 2.6
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.35; ranksep=0.55;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", margin="0.2,0.08"];
+  edge [color="#57606a", fontname="Helvetica"];
+
+  user [label="your offline model", width=2];
+  zoo [label="model_zoo/\nall kinds of test models", width=2];
+  lib [label="streamization/\nautomatic conversion", fillcolor="#ddf4ff", width=2];
+  out [label="streaming model + report", fillcolor="#dafbe1", width=2];
+  tests [label="tests/\ncompare with offline", width=2];
+  ex [label="examples/\ndemo models and data", width=2];
+
+  user -> lib -> out;
+  zoo -> lib;
+  ex -> lib;
+  out -> tests;
+}
+```
+
+| Folder | What is in it | When to look |
+|---|---|---|
+| `streamization/` | The library itself; the entry point is `streamize()` | You want to know how it does it |
+| `streamization/ops/` | Ready-made ops that already stream; drop them into your model | When designing a new model |
+| `model_zoo/` | A hundred-odd test models, including some designed to be refused | You want a model written like yours |
+| `tests/` | Checks that streaming equals offline | After changing the library |
+| `examples/` | From toy models to real speech enhancement models | You want to see it run first |
+| `docs/` | This book | Now |
+
+## How the book is laid out
+
+Five chapters, each answering one question. The order is to think the concepts through first, and only then see how the tool automates them:
+
+```{mermaid}
+%%| label: fig-book
+%%| fig-cap: "The storyline of the book."
+flowchart TD
+    P1["<b>1 The problem</b><br/>Why not just cut it up and run?"]
+    P2["<b>2 One op</b><br/>What does one op have to remember?"]
+    P3["<b>3 The whole model</b><br/>What happens when ops are chained?"]
+    P4["<b>4 Automation</b><br/>How does the tool do it for you?"]
+    P5["<b>5 Deployment</b><br/>What is left before the device?"]
+    P1 --> P2 --> P3 --> P4 --> P5
+```
+
+| Who you are | Suggested path |
+|---|---|
+| You just want to try it | [Chapter 1 overview](01_problem/index.qmd), which has a shortest example |
+| You design models and want to know where latency and memory come from | Chapters 1 → 2 → 3 |
+| You want to change this library, or teach it a new op | Chapters 1 to 4 in order |
+| You need to put a model on a device | Chapters 1 → 2 → 3 → 5 |
+| You only want to look up a term or a formula | [Appendix](appendix.qmd) |
+
+::: {.callout-note}
+All five chapters and the [appendix](appendix.qmd) are written. If you forget a term or formula halfway through, look it up in the appendix; every entry links back to where it comes from.
+For installing the environment, see `README.md` at the root of the repo.
+:::

@@ -1,0 +1,157 @@
+---
+title: "4-12 | Teaching it a new op"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Extending, touching pipeline stages ①, ② and ④.** This page uses one example to tie together three things covered separately before: making tracing treat a custom module as one block (①), writing a handler that says what it does to time (②), and writing a recipe that says how it computes (④).
+:::
+
+When a model contains an op the tool does not know, the conversion stops in the first two stages. [4-5](05_handler.qmd) showed the simplest case: if the op is pointwise, one line of `register_pointwise` is enough. But what about an op that is not pointwise?
+
+Take a common construct: a layer averaging the latest $k$ frames, computed frame by frame with a loop:
+
+```python
+class MovingAvg(nn.Module):
+    def __init__(self, k):
+        super().__init__()
+        self.k = k                                   # number of frames in the window
+
+    def forward(self, x):
+        out = torch.zeros_like(x)
+        for t in range(x.shape[-1]):
+            out[..., t] = x[..., max(0, t - self.k + 1): t + 1].sum(-1) / self.k
+        return out
+```
+
+Running `streamize` on a model that uses it fails at the very first station: `TypeError: '_Proxy' object cannot be interpreted as an integer`. As [4-1](01_capture.qmd) said, if a loop's count uses a stand-in, tracing cannot get through.
+Yet what this layer does to time is simple. It is a window of width $k$, stride 1, looking only at the past. How do we tell the tool that?
+
+## Intuition: supply the three things the tool is missing
+
+The tool uses an op in three places:
+
+1. **Tracing** has to record it as one node in the graph. Here, that means not walking into its `forward`, treating the whole module as one block.
+2. A **handler** has to say what it does to time. Here, a window with $k=3$ and $s=1$, padding $k-1$ zeros on the left and none on the right.
+3. A **recipe** has to say how to compute once it has the joined buffer. Here, one `avg_pool1d` over the buffer, without padding.
+
+Everything else, such as which frames to remember, when to return, what flush pads, the tool works out by itself from the spec the handler fills in (4-7 to 4-9). The user only has to say clearly "what it is" and "how to compute it".
+
+Note that the handler's "pad $k-1$ zeros on the left" is not arbitrary. The loop's `max(0, t - k + 1)` takes fewer frames at the start yet still divides by $k$, which amounts to treating the missing frames as 0. That is exactly the [initial content of the FIFO](../02_one_op/02_fifo.qmd#def-initial-content) from 2-2. What writing a handler takes careful thought about is how the op treats the two ends of the sequence.
+
+## What if it were designed otherwise
+
+**Don't rush to register.** By default tracing walks into a custom module and breaks it into the ops inside. If those are all ops the tool knows, nothing needs doing. Write the same average with a running sum instead, `cumsum` after an `F.pad`, then subtract two slices, and the tool converts it directly, equal to offline: it recognizes the pad, the running sum, two crops and the merge inside.
+Only when there is something inside it cannot recognize, or tracing cannot get through, does the whole module need to be treated as one block. Then the tool cannot see inside, and you have to say what it does.
+
+**Why are the handler and the recipe registered separately?** They are used in different stages. The handler is looked up in stage ②, when there is no buffer yet; the recipe is called only in stage ④. As 4-10 said, the recipe only computes, so you write not a single line of the rules of time: joining, cutting, flushing.
+
+**Why does the registrant have the last word?** User registrations come first, overriding even built-in refusals (4-5). That lets you handle cases the tool did not anticipate, at the price that the tool does not check whether what you said is right. So after registering, always compare a few chunkings with `verify_equivalence`.
+
+## Definitions
+
+[register]{.term #def-register}
+: Enter a handler or a recipe into the [registry](05_handler.qmd#def-registry). A handler is keyed by the op itself (a module class, a function or a method name); a recipe by the Kind plus the `type` the handler writes in `recipe_args`. User registrations default to the highest-priority level.
+
+[`scoped`]{.term #def-scoped}
+: A `with` block. Registrations inside it are all undone on leaving. Registration is otherwise global and permanent; using this in experiments or tests keeps them from affecting later conversions.
+
+[leaf module]{.term #def-leaf-module}
+: A module that tracing does not walk into, recording it whole as one `call_module` node. PyTorch's built-in modules like `nn.Conv1d` are leaves by default; custom modules are not.
+
+## Picture: three things, each hooked into one station
+
+```{dot}
+//| label: fig-three-things
+//| fig-cap: "The three things the user writes (top) each hook into one station of the pipeline (bottom). The rules of analysis and building need no change, and verify_equivalence checks the result at the end."
+//| fig-width: 7
+//| fig-height: 3.2
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.25; ranksep=0.45; ordering=out;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=12, color="#8c959f", margin="0.1,0.05"];
+  edge [color="#8c959f", arrowsize=0.6];
+  subgraph cluster_u { label="written by the user"; fontname="Helvetica"; fontsize=13; color="#bc4c00"; style="rounded";
+    T [label="your own Tracer\nMovingAvg is a leaf", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    H [label="@handler_for(MovingAvg)\nWINDOW, k=3, pl=2, pr=0", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+    R [label="@recipe_for(WINDOW, \"moving_avg\")\navg_pool1d on the buffer", style="rounded,filled", fillcolor="#fff1e5", color="#bc4c00"];
+  }
+  subgraph cluster_p { label="pipeline, unchanged"; fontname="Helvetica"; fontsize=13; color="#8c959f";
+    P1 [label="① capture\none avg node"];
+    P2 [label="② understand each op\nTemporalSpec"];
+    P3 [label="③ analysis\nFIFO holds 2 frames"];
+    P4 [label="④ build the graphs\ncat, avg_pool1d, narrow"];
+    {rank=same; P1; P2; P3; P4;}
+    P1 -> P2 -> P3 -> P4;
+  }
+  V [label="verify_equivalence\ncompare a few chunkings with offline", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  {rank=same; T; H; R;}
+  T -> H -> R [style=invis];
+  T -> P1; H -> P2; R -> P4;
+  P4 -> V;
+}
+```
+
+## By hand: stream once after registering
+
+$k=3$, input `1 2 ... 8`. Offline pads two 0s at the start, and the output is `1/3 1 2 3 4 5 6 7`.
+The handler says 2 zeros are padded on the left, so the tool opens a FIFO that starts as `0 0`. Feeding 4 frames at a time:
+
+| Call | Joined buffer | Recipe computes | Returns | State kept |
+|---|---|---|---|---|
+| start | | | | `0 0` |
+| feed `1 2 3 4` | `0 0 1 2 3 4` | 4 windows | `1/3 1 2 3` | `3 4` |
+| feed `5 6 7 8` | `3 4 5 6 7 8` | 4 windows | `4 5 6 7` | `7 8` |
+| flush | `7 8` | 0 windows | (nothing) | |
+
+There is no right padding, so flush has nothing to return. Joined, it equals offline, and `verify_equivalence` measures an error of 0 on a random input of 40 frames.
+The report is worked out by the tool too: min hop 1, lookahead 0, receptive field 3 frames, and a keeping buffer of the FIFO's 2 float32s, 8 bytes.
+
+## What it looks like in streamization
+
+**First, the leaf.** `streamize` has no parameter for naming leaves, so trace it yourself and pass in the `GraphModule`. Write an `fx.Tracer` subclass that says `MovingAvg` is a leaf:
+
+```python
+class Leaf(fx.Tracer):
+    def is_leaf_module(self, mod, qualname):
+        return isinstance(mod, MovingAvg) or super().is_leaf_module(mod, qualname)
+
+gm = fx.GraphModule(model, Leaf().trace(model))
+```
+
+Now the graph has a node `avg = self.avg(x)`. Before registering, the conversion stops on it: `node 'avg': unknown module type MovingAvg`.
+A graph you trace yourself lacks the two records of 4-1, the frozen copies and the writes of `+=`. If the model uses either construct, watch out for them yourself.
+
+**Second, the handler.** Imported from `streamization.registry`, it fills in a fresh spec with `window_spec`:
+
+```python
+@handler_for(MovingAvg)
+def moving_avg_spec(ctx):
+    a, t = single_time_input(ctx)          # the input carrying time, and its time axis
+    if a is None:
+        return const_spec(ctx)             # the input has no time axis
+    k = ctx.module.k
+    #                      t, k, s, d,    pl, pr, pad value, ki, recipe_args
+    return window_spec(ctx, t, k, 1, 1, k - 1, 0, 0.0,  0, {"type": "moving_avg", "k": k})
+```
+
+`ki` is which dimension of the kernel is time, 0 for a one-dimensional op. `recipe_args` is the note left for the recipe, and `type` decides which recipe is looked up.
+
+**Third, the recipe.** The `ec.x` it gets (`ec` is an `EmitCtx`) is already joined to the FIFO and padded, so no padding here:
+
+```python
+@recipe_for(Kind.WINDOW, "moving_avg")
+def moving_avg_emit(ec):
+    return ec.call_function(F.avg_pool1d, (ec.x, ec.recipe_args["k"], 1))
+```
+
+Finally, convert and check. In tests or experiments, wrap the registrations in `with scoped():` so they are undone on leaving the block; a result already built still runs afterwards, because recipes are used only when building the graphs:
+
+```python
+res = streamize(gm, example, time_dim=-1)
+verify_equivalence(gm, res, torch.randn(1, 1, 40))
+```
+
+## Takeaway
+
+> Teaching the tool a new op takes three things: tracing that **treats it as a leaf**, a **handler** that says what it does to time, and a **recipe** that says how to compute on the joined buffer. The tool works out the rules of time itself, but it believes what you tell it, so always compare with `verify_equivalence` at the end.
+
+`verify_equivalence` compares the stream with offline. But if both sides are wrong in the same place, it cannot tell. How do the tool's own tests guard against that kind of error? That is the business of [4-13](13_trust.qmd).

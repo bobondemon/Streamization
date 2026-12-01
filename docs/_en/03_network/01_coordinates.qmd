@@ -1,0 +1,244 @@
+---
+title: "3-1 | Which stretch of the input one output frame sees"
+---
+
+[2-1](../02_one_op/01_window.qmd) answered which input frames output frame $j$ of one op reads. But those are **its own inputs**. Placed after a stride-2 conv, its "frame 3" is no longer frame 3 of the original input.
+To know which stretch of the original input one output frame of the whole model needs, each layer's answer has to be converted, all the way down, back into the numbering of the original input.
+
+## Intuition: looking down is a pyramid
+
+Look down from one output frame: it reads a few frames of the layer above, each of those reads a few frames of the layer above that, and the range widens layer by layer.
+How much wider is not just a matter of the kernel. After a stride of 2, "one frame" of the layer above corresponds to 2 frames of the original input, so looking 1 frame further to the side means looking 2 frames further in the original input.
+
+So every layer has to keep track of two things: how many frames of the original input one of its frames corresponds to, and which stretch of the original input its frame $j$ looks at. Both are converted to the original input's numbering, so the next layer can carry on from there.
+
+## Definitions
+
+First, the numbering. As in the previous two chapters, frames are counted from 1: the first one is frame 1. The repo's code counts from 0; the difference only shows up in the anchor below.
+
+[graph]{.term #def-graph}
+: The model drawn as a picture: each op is a [node]{.term #def-node}, the input and the output are nodes too, and arrows show where data flows. The picture of the small model in the [Chapter 3 overview](index.qmd) is a graph.
+
+[cumulative stride]{.term #def-cumulative-stride} $S$
+: For every 1 frame the **output** of this node advances, how many frames the original input advances. If the ops passed on the way from the original input to this node have strides $s_1, \ldots, s_n$ in order,
+
+  $$
+  S = s_1 s_2 \cdots s_n = \prod_{i=1}^{n} s_i
+  $$
+
+  A pointwise op has $s_i = 1$; a transposed conv makes the output denser, so its $s_i$ is replaced by $1/s_i$, and $S$ can be a fraction. The original input itself has $S = 1$.
+
+[anchor]{.term #def-anchor}
+: The position in the original input that frame $j$ of this node's output corresponds to. Output frame 1 corresponds to input frame 1; each frame the output advances, the input advances $S$ frames, so the anchor of output frame $j$ is input frame $(j-1)S + 1$.
+  For example, with $S = 2$ the anchors of output frames 1, 2, 3 are input frames 1, 3, 5.
+
+[$[S, a, b]$]{.term #def-sab}
+: Frame $j$ of this node's output reads frames $(j-1)S + 1 + a$ to $(j-1)S + 1 + b$ of the original input: $-a$ frames before the anchor to $b$ frames after it. The original input itself is $[1, 0, 0]$.
+
+[RF (receptive field)]{.term #def-rf}
+: $b - a + 1$: how many original input frames one output frame reads in all.
+
+[lookahead]{.term #def-lookahead}
+: $\max(b, 0)$. To compute output frame $j$, the original input has to have reached frame $(j-1)S + 1 + b$, $b$ frames past the anchor. If $b$ is negative there is no waiting.
+
+## Working down layer by layer
+
+Start from the original input's $[1, 0, 0]$ and carry it down node by node in graph order. Each kind of op has a rule that turns the previous node's $[S, a, b]$ into its own.
+
+### Window: plug in the two ends
+
+Suppose the previous node already has $[S, a, b]$: its output frame $i$ reads original input frames $(i-1)S + 1 + a$ to $(i-1)S + 1 + b$.
+After it comes a window op with parameters $w, s, p_l$. By 2-1, the new output frame $j$ reads frames
+
+$$
+\begin{aligned}
+\text{leftmost}\; i &= (j-1)s + 1 - p_l \\
+\text{rightmost}\; i &= (j-1)s + w - p_l
+\end{aligned}
+$$
+
+of the previous node. Plug the leftmost $i$ into the left end and the rightmost $i$ into the right end, and you get the two ends of the original input it reads.
+To keep it short, let $m = j - 1$ and the new anchor $A' = m(sS) + 1$, and rearrange into "$A'$ plus an offset":
+
+$$
+\begin{aligned}
+\text{left end} &= (ms - p_l)\,S + 1 + a \\
+&= A' + (a - p_l S) \\[4pt]
+\text{right end} &= (ms + w - 1 - p_l)\,S + 1 + b \\
+&= A' + \big(b + (w - 1 - p_l) S\big)
+\end{aligned}
+$$
+
+Compared with the definition of $[S, a, b]$, the three new numbers can be read off directly (every $S$ on the right is the value before the update):
+
+$$
+\begin{aligned}
+S' &= s S \\
+a' &= a - p_l S \\
+b' &= b + (w - 1 - p_l) S
+\end{aligned}
+$$
+
+All three formulas do the same thing: multiply this layer's quantities (in frames of the previous node) by $S$, converting them into frames of the original input.
+
+- $S' = sS$: each step of this layer jumps $s$ frames, and one frame of the previous node is $S$ frames of the original input.
+- $a' = a - p_l S$: the left padding makes the window reach $p_l$ frames further left of the anchor, which is $p_l S$ frames of the original input.
+- $b' = b + (w - 1 - p_l) S$: the window is $w - 1$ frames wide from its left end; minus the $p_l$ frames the padding pushes it left, the right end is $w - 1 - p_l$ frames past the anchor.
+
+Subtracting the two gives $\text{RF}' = \text{RF} + (w - 1) S$: the padding drops out, since it changes which frames are read, not how many.
+The right padding $p_r$ does not appear at all, because it only decides how many extra frames are returned at the end, not which inputs one output frame reads.
+
+### Other ops
+
+- **pointwise**: unchanged.
+- **transposed conv**: $S' = S/s$, $a' = a + \frac{p - w + 1}{s} S$, $b' = b + \frac{p}{s} S$. The derivation is the same as for a window, except the offsets can be fractions; the section "Fractional rates" below looks at that.
+- **branches merging** (such as +): both branches must have the same $S$, otherwise their frame $j$ is not even at the same time, and the tool raises an error. The ranges are united: $a' = \min(a_1, a_2)$, $b' = \max(b_1, b_2)$.
+- **recurrence** (the scan of 2-3, RNNs): everything from frame 1 on matters, so $a' = -\infty$; $S$ and $b$ are unchanged.
+
+## Applied to this chapter's small model
+
+In graph order, apply one rule per node:
+
+- **input x**: $[1, 0, 0]$.
+- **conv** $k=3, s=1, p=1$ (so $w = 3, p_l = 1$), after x: $S = 1 \cdot 1 = 1$, $a = 0 - 1 \cdot 1 = -1$, $b = 0 + (3 - 1 - 1) \cdot 1 = 1$.
+- **r = x + conv**, branches merging: both sides have $S = 1$; $a = \min(0, -1) = -1$, $b = \max(0, 1) = 1$.
+- **conv** $k=4, s=2, p=1$, after r: $S = 1 \cdot 2 = 2$, $a = -1 - 1 \cdot 1 = -2$, $b = 1 + (4 - 1 - 1) \cdot 1 = 3$.
+- **transposed conv** $k=4, s=2, p=1$, after the previous conv: $S = 2 / 2 = 1$, $a = -2 + \frac{1 - 4 + 1}{2} \cdot 2 = -4$, $b = 3 + \frac{1}{2} \cdot 2 = 4$.
+- **y = r + transposed conv**, branches merging: both sides have $S = 1$; $a = \min(-1, -4) = -4$, $b = \max(1, 4) = 4$.
+
+| node | $S$ | $a$ | $b$ | RF |
+|---|--:|--:|--:|--:|
+| input x | 1 | 0 | 0 | 1 |
+| conv $k=3$ | 1 | $-1$ | 1 | 3 |
+| r | 1 | $-1$ | 1 | 3 |
+| conv $k=4, s=2$ | 2 | $-2$ | 3 | 6 |
+| transposed conv | 1 | $-4$ | 4 | 9 |
+| y | 1 | $-4$ | 4 | 9 |
+
+The whole model's RF is 9 frames, and its lookahead is 4 frames.
+
+Look down from two output frames (@fig-pyramid). Panel (a) is frame 5 of the stride-2 conv: its anchor is input frame $(5 - 1) \cdot 2 + 1 = 9$, and by $[2, -2, 3]$ it reads frames 7 to 12.
+It reads frames 8 to 11 of r; r is x plus the conv $k=3$, so the conv $k=3$ needs frames 8 to 11 too, each of which looks 1 frame further either way, so x needs frames 7 to 12.
+Panel (b) is frame 5 of y: it needs frame 5 of the transposed conv, which leads all the way down to frames 1 to 8 of x. The anchor is input frame 5, and the range $[1, -4, 4]$ gives is frames 1 to 9.
+
+::: {#fig-pyramid layout-ncol=2}
+
+```{dot}
+//| label: fig-pyramid-conv
+//| fig-cap: "the stride-2 conv, output frame 5"
+//| fig-width: 4.2
+//| fig-height: 1.8
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">conv s=2 </td><td colspan="2"><font color="#8c959f">3</font></td><td colspan="2"><font color="#8c959f">4</font></td><td colspan="2" bgcolor="#ddf4ff">5</td><td colspan="2"><font color="#8c959f">6</font></td></tr>
+      <tr><td border="0" align="right">r </td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td bgcolor="#ddf4ff">8</td><td bgcolor="#ddf4ff">9</td><td bgcolor="#ddf4ff">10</td><td bgcolor="#ddf4ff">11</td><td><font color="#8c959f">12</font></td></tr>
+      <tr><td border="0" align="right">conv k=3 </td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td bgcolor="#ddf4ff">8</td><td bgcolor="#ddf4ff">9</td><td bgcolor="#ddf4ff">10</td><td bgcolor="#ddf4ff">11</td><td><font color="#8c959f">12</font></td></tr>
+      <tr><td border="0" align="right">x </td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td><td bgcolor="#ddf4ff"><b>9</b></td><td bgcolor="#ddf4ff">10</td><td bgcolor="#ddf4ff">11</td><td bgcolor="#ddf4ff">12</td></tr>
+    </table>
+  >];
+}
+```
+
+```{dot}
+//| label: fig-pyramid-y
+//| fig-cap: "output y, frame 5"
+//| fig-width: 4.2
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">y </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">transposed conv </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">conv s=2 </td><td colspan="2"><font color="#8c959f">1</font></td><td colspan="2" bgcolor="#ddf4ff">2</td><td colspan="2" bgcolor="#ddf4ff">3</td><td colspan="2"><font color="#8c959f">4</font></td><td colspan="2"><font color="#8c959f">5</font></td></tr>
+      <tr><td border="0" align="right">r </td><td><font color="#8c959f">1</font></td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">conv k=3 </td><td><font color="#8c959f">1</font></td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">x </td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff"><b>5</b></td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td bgcolor="#ddf4ff">8</td><td bgcolor="#fff8c5">9</td><td><font color="#8c959f">10</font></td></tr>
+    </table>
+  >];
+}
+```
+
+Looking down at which frames two output frames use. Each row is one node of the graph, from the output at the top back to the input; a cell's width is that node's $S$, so one cell of the stride-2 conv covers 2 frames of the original input. Blue marks the frames used all the way down, and bold is the anchor. The shortcuts of the two + add the very same frame, and the frames they use are already inside the blue range. In (b), the yellow frame 9 of x is counted by $[a, b]$, but frame 5 of y does not actually use it.
+:::
+
+## Fractional rates: the range is a superset
+
+What is going on with frame 9 of x in panel (b)? Derive the transposed conv the way we derived the window and you will see.
+By the definition in 2-4, frame $i$ of the previous node covers cells $(i-1)s + 1$ to $(i-1)s + w$ (before the cut), and after cutting the first $p$ cells, output frame $j$ is cell $j + p$. So frame $j$ receives a contribution from frame $i$ when
+
+$$
+\frac{j + p - w}{s} \;\le\; i - 1 \;\le\; \frac{j + p - 1}{s}
+$$
+
+Plugging the two ends into the definition of $[S, a, b]$ and simplifying gives the three rules above. The catch is that the two ends are often **not integers**, and the $i$ that really contribute are only the integers in between.
+For frame 5 of y it is $1 \le i - 1 \le 2.5$, that is, frames 2 and 3 of the conv; for frame 6 it is $1.5 \le i - 1 \le 3$, that is, frames 3 and 4.
+The rules use the unrounded ends, so the range they give always covers, but may cover a bit more. Measuring with gradients which original input frames are actually used:
+
+| Frame of y | Given by $[a, b]$ | Actually used |
+|---|---|---|
+| frame 5 | 1 to 9 | 1 to 8 |
+| frame 6 | 2 to 10 | 3 to 10 |
+
+So once $S$ becomes a fraction, $[a, b]$ is a **superset**: it always covers, but may count a frame or two extra. Better too many than too few: one frame short and it is no longer exact.
+
+## Theoretical RF, not effective RF
+
+The RF on this page is the **theoretical** one: if some set of weights can make an input frame affect this output frame, it is counted in $[a, b]$. The code's `Report.receptive_field` is this $b - a + 1$, independent of the weights and of the input values.
+
+Another common term is effective RF, from Luo et al., *Understanding the Effective Receptive Field in Deep Convolutional Neural Networks* (NIPS 2016).
+It asks **how much each input frame within the theoretical RF actually matters**. Frames near the middle have more paths to the output and weigh more; the shape they measured is roughly Gaussian, peaking at the centre of the RF.
+The Distill article in the next section uses the term this way too, and cites that paper.
+
+streamization's code has no effective RF. Streaming needs the theoretical RF, because however small one frame's influence, leaving it out means the output is no longer the same as offline.
+
+## Compared with the Distill article
+
+Araujo et al.'s [*Computing Receptive Fields of Convolutional Neural Networks*](https://distill.pub/2019/computing-receptive-fields/) on Distill uses another set of names for the same interval:
+
+| Distill | Here | Code (`Report`) |
+|---|---|---|
+| receptive field | $b - a + 1$ | `receptive_field` |
+| effective stride | $S$ | `effective_stride` |
+| effective padding | $-a$ | `effective_padding` |
+
+Note that "effective" here has nothing to do with the effective RF of the previous section; it just means "converted all the way from one layer to another".
+Also, Distill's effective stride $S_l$ is computed from layer $l$ to the **output**, while $S$ here is computed from the **original input** to this node. For the whole network (original input to output) they are the same number; for the layers in between they cannot be compared directly.
+
+The repo ports the 8 backbones (AlexNet, VGG, MobileNet, ResNet) published with that article's reference implementation, and tests that these three numbers match its table exactly; ResNet-50, for example, is 483, 32, 239.
+Streaming also meets the fractional rates of transposed convs and the $a = -\infty$ of recurrences; their rules are in the section above.
+
+## What it looks like in streamization
+
+`_pass_rf` in `streamization/analysis.py` walks the graph once in order, applying one rule per node:
+
+```python
+def _pass_rf(node, info, infos):
+    ...
+    S, a, b = src.S, src.a, src.b
+    if k is Kind.SYNC:                       # branches merging
+        ...
+        a = min(i.a for i, _ in ins)
+        b = max(i.b for i, _ in ins)
+    ...
+    elif k is Kind.WINDOW:
+        info.S = S * spec.s
+        info.a = a - spec.pl * S if a != NEG_INF else NEG_INF
+        info.b = b + (spec.k_eff - 1 - spec.pl) * S
+    elif k is Kind.CONVT:
+        info.S = S / spec.s
+        info.a = a + Fraction(spec.p - spec.k_eff + 1, spec.s) * S if a != NEG_INF else NEG_INF
+        info.b = b + Fraction(spec.p, spec.s) * S
+```
+
+`k_eff` is $w$, `NEG_INF` is $-\infty$, and `Fraction` keeps fractions exact. The code's anchor counts from 0, but $a$ and $b$ are offsets from the anchor, so they are written the same as here, counting from 1.
+
+## Takeaway
+
+> Each node is described by three numbers: how many frames the original input advances for each frame the output advances ($S$), and how far before and after the anchor it looks ($a$, $b$). Convert them layer by layer, and you know what the whole model looks at.
+
+With "what it looks at" known, the next page, [3-2](02_counts.qmd), asks "when does it return": after $T$ frames have arrived, how many frames can the output return?

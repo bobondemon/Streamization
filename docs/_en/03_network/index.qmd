@@ -1,0 +1,51 @@
+---
+title: "Chapter 3 overview | What happens when ops are chained"
+---
+
+[Chapter 2](../02_one_op/index.qmd) looked at one op at a time: how many frames it waits for and what goes on its table.
+But a real model is many ops chained together, which also fork and meet again. Now that each op knows what it needs, is the whole model's waiting and remembering just the sum of theirs?
+
+## From a conveyor belt to a production line
+
+In Chapter 2 only one person stood beside the conveyor belt. Now it becomes a production line, where each station takes the previous station's product as its raw material:
+
+- If one station returns later, the next one is later too. Waiting **passes down from station to station**.
+- If a station returns 1 frame for every 2 it receives, the stations after it get only half as many frames, and have something to do only when it returns.
+- The line forks into two somewhere (called branches) and meets again later. The one taking the shortcut arrives first, and at the meeting point has to **wait for the one taking the long way**.
+
+No station's own rules have changed, but put together, things happen that you cannot see by looking at one station.
+
+## This chapter's small model
+
+This chapter uses one small model from start to finish. All three of its ops have appeared before:
+the conv from [Chapter 1](../01_problem/index.qmd), the stride-2 conv from [2-2](../02_one_op/02_fifo.qmd), and the transposed conv from [2-4](../02_one_op/04_output.qmd).
+
+```{mermaid}
+%%| label: fig-network-model
+%%| fig-cap: "This chapter's small model. Each of the two + has a shortcut coming straight to it and a long way through convs."
+flowchart TD
+    X["input x"] --> C1["conv<br/>k=3, s=1, p=1"] --> A1(("+"))
+    X --> A1
+    A1 --> C2["conv<br/>k=4, s=2, p=1"] --> CT["transposed conv<br/>k=4, s=2, p=1"] --> A2(("+"))
+    A1 --> A2
+    A2 --> Y["output y"]
+```
+
+With 16 input frames, once it is streamed we will see several things you would not expect from looking at one op:
+
+- Fed 1 frame at a time, the frames returned per call are `0 0 0 1 0 2 0 2 ...`: nothing for the first three calls, 1 frame on the fourth, then 0 and 2 frames alternately.
+- Fed 4 frames at a time, it returns `1 4 4 4`. Either way, the final flush returns 3 more frames.
+- At both + the shortcut has to wait, 1 frame at the first and 2 frames at the second; when the number of frames per call is not a multiple of 2, the second sometimes waits 3 frames.
+
+## Map of this chapter
+
+| Section | Question it answers | Why it matters |
+|---|---|---|
+| [3-1 Which stretch of the input one output frame sees](01_coordinates.qmd) | After several layers, which frames of the original input does one output frame look at? | This sets how much past the whole model looks at and how much future it waits for |
+| [3-2 How many frames come out after T frames go in](02_counts.qmd) | Why do the first three calls return nothing, and then 0 and 2 frames alternately? | Waiting is not only for future data; count wrongly and it returns too many or too few |
+| [3-3 How the early branch waits](03_branches.qmd) | When two paths meet, how long does the fast one wait? | Without waiting, frames from different times get added together |
+| [3-4 How much to feed, how much memory](04_steady.qmd) | Why does feeding multiples of 2 fix the number of frames returned? How much is remembered in total? | Before deployment you need to know how to feed it and how much memory to provide |
+
+The first two pages work down one path: 3-1 works out "what it looks at", 3-2 "when it returns". 3-3 handles paths meeting, and 3-4 looks at the whole model once it has been running for a while.
+
+This chapter is still about the concepts, and every number can be worked out by hand. How the tool works them out automatically is the business of Chapter 4.

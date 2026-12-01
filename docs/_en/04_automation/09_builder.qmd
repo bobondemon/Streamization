@@ -1,0 +1,171 @@
+---
+title: "4-9 | One node becomes a small graph"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ④ build the graphs.** This page covers how the analysis turns into two graphs that run, and where the state lives; how each op computes on the joined chunk is the business of [4-10](10_recipe.qmd).
+:::
+
+At the end of [4-8](08_state_spec.qmd), the tool knows what every node does to time and what every state looks like. But all of that is still description, without a single line of code that runs.
+[2-2](../02_one_op/02_fifo.qmd) hand-wrote a streaming version of one conv layer: join the remembered frames in front of the new chunk, compute, return what is settled, and keep what is still needed. Now that has to be done for every node of the whole graph, and automatically.
+
+What should the result look like? Where should the state live, and who keeps it? The last call has to pad the right side, unlike ordinary calls; how is that handled?
+
+## Intuition: copy the original graph, expanding the nodes that deal with time
+
+As [4-1](01_capture.qmd) said, a graph is itself a piece of runnable code. So the simplest approach is to copy the original graph into a new one from the top, node by node:
+
+- **Nodes that do not touch time**, such as ReLU, weights, or a + whose inputs arrive together, are copied as they are. Computing them on a chunk gives the same result as on the whole sequence.
+- **Nodes with state**, such as a conv, are replaced by a small run of nodes: first join the state to the newly arrived frames, compute, then cut the result in two, the front part returned this time, the back part the new state.
+
+Every state becomes an **input** and an **output** of this new code. A call passes in the previous state, and it hands back this call's output together with the new state. The code itself remembers nothing; whoever calls it keeps the state.
+
+The last call differs from ordinary ones: it has to pad each layer's own right padding and release the frames still waiting ([2-2](../02_one_op/02_fifo.qmd), [2-4](../02_one_op/04_output.qmd)). The tool takes the same analysis and copies once more by the same steps, differing only in those few places.
+
+## What if it were designed otherwise
+
+**Keep the state inside the model?** Each layer could store its FIFO as its own buffer, rewritten in place on every call. Then a converted model could run only one sequence at a time; process two people's voices at once, and the two sequences' states would overwrite each other. Starting over would need a separate method to clear them.
+[4-2](02_normalize.qmd) also showed that in-place writes make a graph lie; and when handing it to another backend (5-3), a function with no hidden state, whose outputs are determined by its inputs, is easier to convert.
+With the state passed through inputs and outputs, the same graph can serve many sequences at once, each sequence keeping its own copy of the state.
+
+**Why two graphs, not one with a flag?** The approach above ends with two graphs: one for every ordinary feed, the other for the last call (the next section calls them the forward graph and the flush graph). The alternative is to build one, with an extra input `is_last` saying whether this is the last call, and let it decide whether to pad the right side.
+The trouble is that a graph is a fixed sequence of operations, with no if in it. Taking different paths depending on `is_last` can only be written as a data-dependent branch, and the two paths return different numbers of frames; those are exactly the two things a static backend least wants to see (5-3).
+Ordinary calls run many times per sequence, the last call only once. With two graphs, the ordinary one need not carry operations used only on the last call.
+
+**Analyse each of the two graphs separately?** No need, and it should not be done. The last call gets exactly the state the ordinary graph returned last, so both graphs must use the same state specs. So both come from the same analysis, and even share the same weights.
+
+## Definitions
+
+[builder]{.term #def-builder}
+: Stage ④ of the pipeline. It walks the original graph in order, copying each node into one or a small run of nodes in a new graph, and builds the two graphs below.
+
+[forward graph]{.term #def-forward-graph} (`forward_gm`)
+: The graph run on every ordinary feed. Its inputs are this call's chunk plus every state; its outputs are the frames returned this time plus every new state.
+
+[flush graph]{.term #def-flush-graph} (`flush_gm`)
+: The graph run on the last call, with the same inputs and outputs as the forward graph. What it does in addition is pad each layer's own right padding and release the frames held by transposed convs, returning every frame not yet returned. The states it returns are of no further use; the runner discards them and prepares the next sequence from the start states again.
+
+## Picture: one node becomes a small run
+
+Take a conv layer with $k=4, s=2, p=1$, the middle layer of Chapter 3's small model. In the original graph it is one node; in the forward graph it becomes this run:
+
+```{dot}
+//| label: fig-one-to-many
+//| fig-cap: "On the left, one conv node in the original graph; on the right, the matching run in the forward graph. Blue is state: the top cell is passed in, the bottom cell is the new state passed back; green is the frames this layer returns this time. The grey cell only computes lengths, never touching tensor values."
+//| fig-width: 7
+//| fig-height: 4.2
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.3; compound=true;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=13, color="#8c959f", margin="0.12,0.05"];
+  edge [color="#8c959f", arrowsize=0.6];
+  subgraph cluster_old { label="original graph"; fontname="Helvetica"; fontsize=13; color="#d8dee4";
+    oin [label="r", shape=plaintext];
+    old [label="conv\nk=4, s=2, p=1"];
+    oout [label="output", shape=plaintext];
+    oin -> old -> oout;
+  }
+  subgraph cluster_new { label="a run in the forward graph"; fontname="Helvetica"; fontsize=13; color="#d8dee4";
+    sin [label="state input\ns2_c2_fifo", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+    xin [label="this call's r", shape=plaintext];
+    cat [label="cat\njoined in front of the new frames"];
+    len [label="compute lengths\nhow many to return, to consume", color="#afb8c1", fontcolor="#57606a"];
+    pad [label="if fewer than 4 frames\ntemporarily pad to 4"];
+    conv [label="conv\npadding changed to 0"];
+    out [label="narrow, front part\nreturned this time", style="rounded,filled", fillcolor="#dafbe1", color="#1a7f37"];
+    sout [label="narrow, back part\nthe new s2_c2_fifo", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+    sin -> cat; xin -> cat; cat -> len; cat -> pad -> conv -> out; len -> out; len -> sout; cat -> sout;
+  }
+}
+```
+
+The conv's padding becomes 0, because the 0 padded on the left is already in the FIFO's start content, and the right one is left for flush (2-2). The step for fewer than 4 frames is there for warm-up: a conv raises an error when the buffer is shorter than its window, so it is temporarily padded, and what it computes is cut away by the narrow anyway (0 frames are returned at that point).
+
+## By hand: one feed, then flush
+
+Look only at this conv layer, with all weights 1, no bias, and input `1 2 3 4`. Offline pads a 0 on each side, giving `0 1 2 3 4 0`, with two windows $0+1+2+3 = 6$ and $2+3+4+0 = 9$.
+
+| Call | State passed in | Joined buffer | Returns | State passed back |
+|---|---|---|---|---|
+| start | | | | `0` (left padding) |
+| feed `1 2 3 4` | `0` | `0 1 2 3 4` | $\lfloor (5-4)/2 \rfloor + 1 = 1$ frame, `6` | consumes 2 frames, keeps `2 3 4` |
+| flush | `2 3 4` | `2 3 4` plus right padding, `2 3 4 0` | 1 frame, `9` | `4 0`, discarded |
+
+The two returns joined are `6 9`, the same as offline. Printing the code of the two graphs (`print(res.forward_gm.code)`), the flush one mainly has two extra lines:
+
+```python
+# forward_gm
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    size = cat.size(2)
+    ...                                              # how many to return, temporary padding, conv
+    narrow = conv1d.narrow(2, 0, max_1)              # returned this time
+    mul = max_1 * 2                                  # frames consumed
+    sub_2 = size - mul
+    narrow_1 = cat.narrow(2, mul, sub_2)             # the new state
+    return (narrow, narrow_1)
+
+# what differs in flush_gm
+    pad = torch.nn.functional.pad(cat, [0, 1])       # pad this layer's own right padding
+    min_1 = min(mul, size)                           # when k < s, never consume more than the buffer
+```
+
+Every length is measured with `size` at call time and computed from there, never hard-coded. So the same graph works with any number of frames per call, and returning 0 frames during warm-up is no problem either.
+
+The whole small model is the same. It originally has 7 nodes (input, 2 convs, transposed conv, 2 +, output); the forward graph has 83, of which the transposed conv alone expands into 31. Its beginning and end are
+
+```python
+def forward(self, x, s0_c1_fifo, s1_add_sync_x, s2_c2_fifo, s3_ct_tail, s4_ct_drop, s5_add_1_sync_add):
+    ...
+    return (add_6, narrow_1, narrow_3, narrow_6, narrow_11, narrow_13, narrow_15)
+```
+
+The 6 states become 6 inputs ordered by the numbers `s0` to `s5` in their names, and on return they follow the output y.
+
+## Common misconception: the converted graph remembers the last call
+
+It does not. The forward graph is a function without memory: pass in the same chunk and the same state, and you get the same result. What remembers the last call is the runner, which on every feed stores the state the graph returns and passes it in next time.
+
+So one conversion result can have several runners open at once. Interleave two sequences of 40 frames each, 4 frames at a time from each, and both come out exactly equal to their own offline results. Nor are the weights copies: what the new graph wraps is the original model's modules (how they are wrapped is the business of [4-10](10_recipe.qmd)), so if `load_state_dict` changes the weights after conversion, the stream changes with them.
+
+## What it looks like in streamization
+
+`build_graphs` in `streamization/builder.py` builds twice from the same analysis, differing only in `final`. Both share one `root`, where the new graphs' modules and weights live:
+
+```python
+def build_graphs(gm, an):
+    root = {}
+    fwd = _Builder(gm, an, final=False, root=root).build()
+    fls = _Builder(gm, an, final=True, root=root).build()
+    ...
+    return GraphModule(root, fwd, ...), GraphModule(root, fls, ...)
+```
+
+`_Builder.build` first opens an input for each state, then copies node by node in the original order; on reaching the output, it appends each new state:
+
+```python
+for st in self.an.state_specs:
+    self.state_in[st.name] = g.placeholder(st.name)
+for n in order:
+    ...
+    self._emit(n)            # pick a way to write it by Kind; nodes that don't touch time are copied as they are
+
+def emit_output(self, n):
+    out = map_arg(n.args[0], self.lookup)
+    states = [self.state_out[st.name] for st in self.an.state_specs]
+    self.g.output((out, *states))
+```
+
+The places in each writer that use `final` are exactly where flush differs from an ordinary call (2-2 showed those in `emit_window`). The state is kept by `StreamRunner` in `streamization/runner.py`:
+
+```python
+def feed(self, chunk):
+    out = self.result.forward_gm(chunk, *self.states)
+    self.states = list(out[1:])
+    return out[0]
+```
+
+## Takeaway
+
+> The builder copies the original graph twice, expanding each node with state into "join, compute, cut into output and new state". State travels through the graph's inputs and outputs and is kept by the runner; the last call runs a separate flush graph that adds the right padding.
+
+In the "compute" step of that expansion, how does each op compute on the joined buffer without touching the original module? That is the business of [4-10](10_recipe.qmd).

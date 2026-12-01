@@ -1,0 +1,156 @@
+---
+title: "2-5 | Looking back over a stretch of history"
+---
+
+[2-3](03_recurrence.qmd) said that however long the past, it can stream as long as there is a summary that can be updated one frame at a time.
+Attention looks at the past too, but it **looks back over a stretch of history and picks out the frames relevant to now**. Can that be squeezed into a summary too?
+
+## Intuition: bookkeeping vs. leafing through notes
+
+In bookkeeping every entry carries a fixed weight, so one total is enough. Leafing through notes is different: which pages matter depends on **what you are looking for now**.
+Before the question comes, you cannot know what on which page to keep, so you keep the whole notebook.
+
+So attention's state cannot be compressed; it can only be limited, by **agreeing how many pages back it may look at most**. With a bound on the pages it can reach, the table has a bound.
+
+## Definitions
+
+[attention]{.term #def-attention}
+: Each frame computes three vectors from the input: a query $q$ (what to look for), a key $k$ (what I am) and a value $v$ (what I provide).
+  Output frame $j$ is a weighted average of the values of some frames, where frame $i$'s weight depends on the score $q_j \cdot k_i / \sqrt{D}$ ($D$ is the vector length).
+
+[softmax]{.term #def-softmax}
+: Turns a set of scores $s_i$ into weights summing to 1, $e^{s_i} / \sum_m e^{s_m}$. The higher the score, the bigger the weight, and **every score gets a positive weight**.
+
+[mask]{.term #def-mask}
+: Says which frames frame $j$ may look at. Scores it may not look at are set to $-\infty$, so their weight after softmax is 0.
+  One that may look only at frames 1 to $j$ is called a causal mask.
+
+[window attention]{.term #def-window-attention}
+: Frame $j$ looks only at frames $j - P$ to $j + F$: $P$ frames back and $F$ frames ahead. streamization's `window_attention` takes them as the two parameters `past` and `future`.
+
+## A window
+
+$P = 2, F = 0$, 6 frames:
+
+```{dot}
+//| label: fig-window-attention
+//| fig-cap: "Each row is one frame's query, and blue marks the keys it looks at. At the start, the positions that do not go back far enough are padded (red ×) and must be masked. A causal mask would instead fill everything left of the diagonal, longer and longer down the rows."
+//| fig-width: 6.5
+//| fig-height: 2.8
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="3" cellpadding="5" color="#d8dee4">
+      <tr><td border="0">key →  </td><td border="0"><font color="#8c959f">pad</font></td><td border="0"><font color="#8c959f">pad</font></td><td border="0"><font color="#8c959f">1</font></td><td border="0"><font color="#8c959f">2</font></td><td border="0"><font color="#8c959f">3</font></td><td border="0"><font color="#8c959f">4</font></td><td border="0"><font color="#8c959f">5</font></td><td border="0"><font color="#8c959f">6</font></td></tr>
+      <tr><td border="0">frame 1  </td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td bgcolor="#ddf4ff">1</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">frame 2  </td><td color="#eaeef2"> </td><td style="dashed" bgcolor="#ffebe9"><font color="#cf222e">×</font></td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">frame 3  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">1</td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">frame 4  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">2</td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td color="#eaeef2"> </td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">frame 5  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td color="#eaeef2"> </td></tr>
+      <tr><td border="0">frame 6  </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td color="#eaeef2"> </td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff">5</td><td bgcolor="#ddf4ff">6</td></tr>
+    </table>
+  >];
+}
+```
+
+Every row's window is 3 cells (the first rows include padded cells), and each row down it moves 1 cell right. That is the window of [2-1](01_window.qmd): width $P + F + 1$, stride 1, $P$ frames padded on the left and $F$ frames on the right.
+So streaming follows the FIFO of [2-2](02_fifo.qmd): keep the latest $P + F$ frames of key and of value. When $F > 0$, like a conv with right padding, it has to wait $F$ frames before it can return anything.
+
+## By hand: why padded positions must be masked
+
+A padded key is 0, so its score is 0 too. But softmax gives a positive weight to a score of 0, which takes a share away from the real keys.
+Look at frame 1, with vector length 1, $q_1 = k_1 = 1$ and $v_1 = 5$, divided as usual by $\sqrt{D} = 1$. The window holds two padded cells and one real one, with scores `0 0 1`:
+
+| How | Weights | Output |
+|---|---|---|
+| padding not masked | `0.21 0.21 0.58` | 2.88 |
+| padding masked to $-\infty$ | `0 0 1` | 5 |
+
+Offline, frame 1 can see only itself, so the answer is 5. That is why `window_attention` carries an extra valid channel: 1 for real frames, 0 for padded ones, padded and windowed together with the key.
+Like the key, it is kept as a FIFO whose initial content is the padded 0s, so when streaming it still knows which cells are padded, and their scores are masked to $-\infty$.
+
+## Position: which frame is this?
+
+Attention by itself does not know which frame comes first; position has to be told to it separately. There are three common ways, differing in where the position is added, and so in what streaming needs.
+
+### Absolute position encoding: added to each frame's input
+
+An [absolute position encoding]{.term #def-absolute-pe} adds a vector for "which frame this is" to the input of frame $j$ before attention, for example sin values computed from `torch.arange(T)`, or a lookup in a table `pe[:, :T]`.
+What frame $j$ gets depends only on $j$, so as long as $j$ is known, it is pointwise. But a chunk only knows how many frames it has, so an `arange` taken directly on a chunk would start counting from 0 every time.
+
+"Which frame" is really a scan from 2-3: add the number of frames received. So streamization rewrites `arange(T)` into
+a [frame counter]{.term #def-frame-counter}: an integer state that starts at 0 and adds the number of frames received each time. After 10 frames have arrived, it is 10.
+
+- The counter is **int64**. In float32, once it reaches $2^{24} = 16{,}777{,}216$, adding 1 no longer changes it (about 46.6 hours at 10 ms per frame).
+- If the position is a table lookup, the lookup uses the counter instead. With a table of only 16 rows, streaming raises an error at frame 17, just as offline fails when fed 17 frames or more.
+- A stream can run on forever, so positions will go past the lengths seen in training. That is a problem of the model itself: fed a sequence of the same length, offline sees the same positions.
+
+### RoPE: absolute in how it is done, relative in effect
+
+[RoPE]{.term #def-rope} (rotary position embedding) rotates frame $j$'s query by $j\theta$ and frame $i$'s key by $i\theta$; the value is not rotated.
+How far each frame is rotated depends only on its own index, so like the absolute position encoding it is pointwise, just applied after $q$ and $k$ are computed. The relative effect appears only in the dot product. Writing $R_n$ for a rotation by $n\theta$, the two rotations combine into just the difference of angles:
+
+$$
+(R_j\, q_j) \cdot (R_i\, k_i) = q_j^\top R_{i-j}\, k_i
+$$
+
+So streaming needs the same as for the absolute position encoding: a frame counter is enough. And the keys stored in the FIFO are already rotated, so whichever frame's query comes later, they never need rotating again.
+The angle is the counter converted to floating point times a frequency, so at large positions the angle is imprecise, but offline running the same length has the same imprecision.
+
+### Relative position bias: only inside the scores
+
+A [relative position bias]{.term #def-relative-bias} adds to the score a value that depends only on how many frames apart the two are:
+
+$$
+s_{ji} = q_j \cdot k_i / \sqrt{D} + \text{bias}(i - j)
+$$
+
+ALiBi is one example: the farther away, the more is subtracted.
+It belongs to "the pair of frame $j$ and frame $i$" and cannot be split onto a single frame, so it can only live inside attention.
+
+Fortunately every frame uses the same set of biases, wherever the window has moved to. The `bias` parameter of `window_attention` is exactly that: one value for each difference from $-P$ to $F$.
+If the bias is written in `attn_mask`, the tool also reads it as this parameter, provided each value depends only on how many frames apart the pair is and the part that is not $-\infty$ is a band with a bound. An unbounded ALiBi, though, is refused just like causal attention.
+
+| How | Where the position is added | What streaming needs |
+|---|---|---|
+| absolute position encoding | each frame's input | frame counter |
+| RoPE | each frame's $q$, $k$ | frame counter |
+| relative position bias | the score of each pair | a bounded window + `bias` |
+
+## What it looks like in streamization
+
+`window_attention` in `streamization/ops/attention.py` is built only from ops the tool already knows how to stream; nothing new was added for attention:
+
+```python
+def window_attention(q, k, v, past, future=0, bias=None, scale=None):
+    ...
+    width = past + future + 1
+    ...
+    def windows(t):                                            # (..., T, D) -> (..., T, D, width)
+        return F.pad(t, (0, 0, past, future)).unfold(-2, width, 1)
+
+    valid = windows(torch.ones_like(k[..., :1]))               # padded cells are 0
+    scores = (q.unsqueeze(-1) * windows(k)).sum(-2) * scale
+    ...
+    scores = scores.masked_fill(valid.squeeze(-2) == 0, float("-inf"))
+    weights = torch.softmax(scores, -1)                        # along the window dim, not time
+    return (weights.unsqueeze(-2) * windows(v)).sum(-1)
+```
+
+`F.pad` plus `unfold` is the window of 2-1, and softmax runs along the window dimension, which is pointwise as far as time is concerned. The ready-made layer is `WindowAttention` (for now it only supports batch in the first dimension).
+If a model uses `F.scaled_dot_product_attention` with a banded `attn_mask`, the tool first recognizes the band, then rewrites it into `window_attention`.
+
+## Common misconception: causal attention only looks at the past, so it can stream
+
+It does not look at the future, and in principle streaming could compute the same values as offline. The trouble is the state: frame $j$ needs the keys and values of the previous $j$ frames, so the longer the stream, the more is stored.
+streamization refuses it. For causal attention written with a mask, the error message states the reason directly: at length 2048 the mask reaches 2047 frames back, which is not a band with a bound.
+
+What about keeping only the latest $N$ frames? That turns it into window attention, a **different model**, whose output differs from the original offline one.
+The tool never makes such an approximation behind your back. If you want a bounded state, use window attention from training onwards, so that offline and streaming are the same model.
+
+## Takeaway
+
+> Looking back is fine, but agree on how far at most; mask the padded positions, and count which frame it is with a counter.
+
+Chapter 2 looked at one op at a time. Once many ops are chained, how long to wait and how much to remember in total is the question of [Chapter 3](../03_network/index.qmd).

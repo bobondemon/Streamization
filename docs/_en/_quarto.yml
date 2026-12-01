@@ -1,0 +1,132 @@
+# English edition of the book (a Quarto sub-project). Mirrors ../_quarto.yml; ../_outline.md is the plan.
+# The folder starts with _ so that the Chinese project never renders these pages; the site serves them under en/.
+# Code blocks are static: nothing runs at render time.
+#   preview:  uv run --group site quarto preview docs/_en
+#   build:    uv run --group site quarto render docs/_en   (writes docs/_en/_site/; move it to docs/_site/en/)
+project:
+  type: website
+  output-dir: _site
+  render:                       # explicit, like the Chinese edition
+    - index.qmd
+    - 01_problem/*.qmd
+    - 02_one_op/*.qmd
+    - 03_network/*.qmd
+    - 04_automation/*.qmd
+    - 05_deploy/*.qmd
+    - appendix.qmd
+
+engine: markdown
+
+lang: en
+
+website:
+  title: "Streamization: Streaming, from the Concepts Up"
+  page-navigation: true
+  navbar:
+    background: primary
+    right:
+      - text: '<span class="lang-mark">🌐 中文</span>'   # lang-switch.html points it at the same page in Chinese
+        href: ../index.html
+  sidebar:
+    style: docked
+    search: true
+    tools:
+      - icon: translate
+        text: "中文"
+        href: ../index.html
+      - icon: github
+        href: https://github.com/bobondemon/Streamization
+        aria-label: GitHub
+    collapse-level: 1             # chapters start folded; Quarto still opens the one holding the current page
+    contents:
+      - href: index.qmd
+        text: "Overview"
+      - section: "1 Why not just cut it up and run"
+        contents:
+          - href: 01_problem/index.qmd
+            text: "Chapter 1 overview"
+          - href: 01_problem/01_boundary.qmd
+            text: "1-1 Why the frames next to a cut go wrong"
+          - href: 01_problem/02_contract.qmd
+            text: "1-2 What counts as getting it right"
+      - section: "2 What one op has to remember"
+        contents:
+          - href: 02_one_op/index.qmd
+            text: "Chapter 2 overview"
+          - href: 02_one_op/01_window.qmd
+            text: "2-1 How many input frames one output frame needs"
+          - href: 02_one_op/02_fifo.qmd
+            text: "2-2 Which frames to keep, and what to do at the end"
+          - href: 02_one_op/03_recurrence.qmd
+            text: "2-3 An endless past in a little memory"
+          - href: 02_one_op/04_output.qmd
+            text: "2-4 What to keep when the output grows or shrinks"
+          - href: 02_one_op/05_history.qmd
+            text: "2-5 Looking back over a stretch of history"
+      - section: "3 What happens when ops are chained"
+        contents:
+          - href: 03_network/index.qmd
+            text: "Chapter 3 overview"
+          - href: 03_network/01_coordinates.qmd
+            text: "3-1 Which stretch of the input one output frame sees"
+          - href: 03_network/02_counts.qmd
+            text: "3-2 How many frames come out after T frames go in"
+          - href: 03_network/03_branches.qmd
+            text: "3-3 How the early branch waits"
+          - href: 03_network/04_steady.qmd
+            text: "3-4 How much to feed, how much memory"
+      - section: "4 How the tool works it out"
+        contents:
+          - href: 04_automation/index.qmd
+            text: "Chapter 4 overview"
+          - href: 04_automation/01_capture.qmd
+            text: "4-1 Turning the model into a graph"
+          - href: 04_automation/02_normalize.qmd
+            text: "4-2 Tidying the graph first"
+          - href: 04_automation/03_probe.qmd
+            text: "4-3 Which dimension is time"
+          - href: 04_automation/04_spec.qmd
+            text: "4-4 How to describe an op"
+          - href: 04_automation/05_handler.qmd
+            text: "4-5 Where the rules live, and which one wins"
+          - href: 04_automation/06_refuse.qmd
+            text: "4-6 Why it would rather refuse"
+          - href: 04_automation/07_analysis.qmd
+            text: "4-7 First analysis pass: coordinates"
+          - href: 04_automation/08_state_spec.qmd
+            text: "4-8 Second analysis pass: how big the state is"
+          - href: 04_automation/09_builder.qmd
+            text: "4-9 One node becomes a small graph"
+          - href: 04_automation/10_recipe.qmd
+            text: "4-10 How each op computes on the joined buffer"
+          - href: 04_automation/11_runtime.qmd
+            text: "4-11 After the conversion"
+          - href: 04_automation/12_extend.qmd
+            text: "4-12 Teaching it a new op"
+          - href: 04_automation/13_trust.qmd
+            text: "4-13 Why trust it"
+      - section: "5 What is left before the device"
+        contents:
+          - href: 05_deploy/index.qmd
+            text: "Chapter 5 overview"
+          - href: 05_deploy/01_adapt.qmd
+            text: "5-1 What a real model needs changed first"
+          - href: 05_deploy/02_quantize.qmd
+            text: "5-2 Is it still the same after quantization?"
+          - href: 05_deploy/03_backend.qmd
+            text: "5-3 Handing it to a backend"
+      - href: appendix.qmd
+        text: "Appendix: glossary and formulas"
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css               # a copy of ../styles.css
+    grid:
+      body-width: 900px
+    toc: true
+    toc-depth: 2
+    code-overflow: wrap
+    highlight-style: github
+    fig-align: center
+    include-in-header: lang-switch.html

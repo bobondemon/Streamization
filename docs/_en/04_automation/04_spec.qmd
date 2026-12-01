@@ -1,0 +1,157 @@
+---
+title: "4-4 | How to describe an op"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ② understand each op.** This page covers what each node's description looks like; who fills it in, and how, is the business of 4-5.
+:::
+
+[4-3](03_probe.qmd) found which dimension is time for each node. Next we need to know what each node does to time: the coordinates and counts of [Chapter 3](../03_network/index.qmd) were all computed by "one rule per kind of op".
+
+But how many kinds of op are there? ReLU alone comes as `torch.relu`, `F.relu`, `nn.ReLU`, `h.relu()`, plus `aten.relu` after export. streamization registers well over a thousand spellings built in. If each had its own set of coordinate, counting and state rules, there would be over a thousand sets, and a wrong one would be hard to notice.
+
+## Intuition: record only what concerns time
+
+[2-1](../02_one_op/01_window.qmd) showed that ops with different names can do exactly the same thing to the time axis, and then remember the same things when streaming. So describing an op needs no word on **what it computes**; it only has to answer four questions about time:
+
+1. Which input frames does output frame $j$ read? (the coordinate rules of [3-1](../03_network/01_coordinates.qmd))
+2. After $T$ frames, how many frames can it return? (the counting rules of [3-2](../03_network/02_counts.qmd))
+3. What state does it keep when streaming?
+4. On each call, how is the state joined to the new chunk for computing? ([4-9](09_builder.qmd))
+
+Ops with the same answers to all four go into the same class, and the numbers that vary within the answers (window width, stride, padding ...) become fields. That way only 11 classes are needed, with the rules written once per class.
+
+**Why not more classes?** Each extra class needs another rule for each of the four questions, and another branch in every later step. Conversely, a new op that fits an existing class needs no new rule at all. So `F.pad` is a window with $w = 1$ whose $p_l$, $p_r$ alone are nonzero, and the window attention of [2-5](../02_one_op/05_history.qmd) is broken into pad, unfold and softmax, with no class of its own.
+
+**Why not fewer?** Each class differs from every other in at least one of the questions. Upsample and transposed conv both make more frames, for example, but a transposed conv overlap-adds and has to keep a [tail](../02_one_op/04_output.qmd#def-tail), while upsample does not; cropping from the start and from the end both drop frames, but one has to remember how many frames are still to drop, and the other has to [hold](../02_one_op/04_output.qmd#def-hold).
+
+**What is deliberately not recorded?** The weights, the number of channels, whether it takes a max or an average, which activation: all of that is "what it computes". When streaming, the tool joins the FIFO and the new chunk and hands them to the original op to compute ([4-10](10_recipe.qmd)), so it does not need to know. The only exception is anything that affects the state's contents: max pool pads with $-\infty$, for example, and that is recorded, because it is the FIFO's [initial content](../02_one_op/02_fifo.qmd#def-initial-content).
+
+## Definitions
+
+[Kind]{.term #def-kind}
+: The "class" above: which class what a node does to time belongs to. There are 11, such as `POINTWISE`, `WINDOW` and `RNN`.
+
+[`TemporalSpec`]{.term #def-temporal-spec}
+: The full description of what a node does to time, called a spec for short. It holds the Kind, which dimensions are time in the input and the output, and the numbers this Kind needs. One per node.
+
+## Picture: many spellings, a few classes
+
+```{dot}
+//| label: fig-kinds
+//| fig-cap: "Spellings on the left, Kinds on the right. Many spellings fall into the same class; the orange spellings are all `+` or `[]`, yet they fall into different classes; see the common misconception at the end."
+//| fig-width: 6
+//| fig-height: 8
+digraph {
+  bgcolor=transparent; rankdir=LR; nodesep=0.12; ranksep=0.9;
+  node [shape=plaintext, fontname="Courier", fontsize=15];
+  edge [color="#8c959f", arrowsize=0.6];
+  pw [label="torch.relu\lF.relu\lnn.ReLU\laten.relu\lnn.Linear (channel)\l"];
+  pw2 [label="x + 1\l", fontcolor="#bc4c00"];
+  ly [label="transpose\lview\l"];
+  ly2 [label="x[:, :2]\l", fontcolor="#bc4c00"];
+  wd [label="nn.Conv1d\lnn.MaxPool1d\lF.pad\l"];
+  sy [label="torch.cat\l"];
+  sy2 [label="x + conv(x)\l", fontcolor="#bc4c00"];
+  rn [label="nn.GRU\lnn.LSTM\l"];
+  sc [label="cumsum\l"];
+  ct [label="nn.ConvTranspose1d\l"];
+  up [label="nn.Upsample\l"];
+  ch [label="x[..., 3:]\l", fontcolor="#bc4c00"];
+  cl [label="x[..., :-2]\l", fontcolor="#bc4c00"];
+  cs [label="self.weight\ltorch.ones(4)\l"];
+  node [shape=box, style="rounded,filled", fillcolor="#ddf4ff", color="#0969da", fontname="Helvetica", fontsize=15, width=1.6];
+  POINTWISE; LAYOUT; WINDOW; SYNC; RNN; SCAN; CONVT; UPSAMPLE; CROP_HEAD; CROP_TAIL; CONST;
+  {rank=same; edge [style=invis]; POINTWISE -> LAYOUT -> WINDOW -> SYNC -> RNN -> SCAN -> CONVT -> UPSAMPLE -> CROP_HEAD -> CROP_TAIL -> CONST;}
+  pw -> POINTWISE; pw2 -> POINTWISE; ly -> LAYOUT; ly2 -> LAYOUT; wd -> WINDOW; sy -> SYNC; sy2 -> SYNC;
+  rn -> RNN; sc -> SCAN; ct -> CONVT; up -> UPSAMPLE; ch -> CROP_HEAD; cl -> CROP_TAIL; cs -> CONST;
+}
+```
+
+All 11 Kinds have actually appeared before. The table lists the numbers each records and the state it keeps when streaming:
+
+| Kind | Examples | Numbers in the spec | State kept | Where we met it |
+|---|---|---|---|---|
+| `POINTWISE` | ReLU, `x + 1`, a Linear on channels | none | none | [2-1](../02_one_op/01_window.qmd) |
+| `LAYOUT` | transpose, view | which dimension the output's time axis moves to | none | [4-3](03_probe.qmd) |
+| `WINDOW` | conv, pool, `F.pad` | $w$, $s$, $p_l$, $p_r$, the padded value | FIFO | [2-1](../02_one_op/01_window.qmd), [2-2](../02_one_op/02_fifo.qmd) |
+| `SYNC` | `x + conv(x)`, `cat` | none | delay line | [3-3](../03_network/03_branches.qmd) |
+| `RNN` | GRU, LSTM | whether the batch is dimension 0 | hidden state | [2-3](../02_one_op/03_recurrence.qmd) |
+| `SCAN` | cumsum, frame counter | none | the running value of the last frame | [2-3](../02_one_op/03_recurrence.qmd), [2-5](../02_one_op/05_history.qmd) |
+| `CONVT` | transposed conv | $w$, $s$, padding, output padding | tail, drop, hold | [2-4](../02_one_op/04_output.qmd) |
+| `UPSAMPLE` | nearest upsample | the factor | none | [2-4](../02_one_op/04_output.qmd) |
+| `CROP_HEAD` | `x[..., 3:]` | frames to drop | drop | [2-4](../02_one_op/04_output.qmd) |
+| `CROP_TAIL` | `x[..., :-2]` | frames to drop | hold | [2-4](../02_one_op/04_output.qmd) |
+| `CONST` | weights, `torch.ones(4)` | none | none | no time axis; new on this page |
+
+`SYNC` needs a delay line only when the two branches really arrive at different speeds; when they arrive together, it computes directly, just like `POINTWISE`.
+
+## By hand: two convs, one spec
+
+Take two 4-channel conv layers: one with $k=3$ and dilation $d=2$, the other with $k=5$ and $d=1$, both with $s=1$ and $p_l = p_r = 2$.
+The window width $w = d(k-1)+1$ is 5 for both. So the two specs are identical: `WINDOW`, $w=5, s=1, p_l=p_r=2$, padding 0.
+
+With the same spec, everything computed afterwards is the same too. Starting from the input's $[1, 0, 0]$ and applying the window rule of 3-1 gives $S = 1$, $a = 0 - 2 = -2$, $b = 0 + (5 - 1 - 2) = 2$. The FIFO starts with $p_l = 2$ frames of 0 and then always keeps $w - s = 4$ frames. Actually converting both layers prints the same:
+
+```text
+k=3, d=2:  S=1 a=-2 b=2  fifo init=2 steady=4 max=4
+k=5, d=1:  S=1 a=-2 b=2  fifo init=2 steady=4 max=4
+```
+
+What really differs between the two layers is which frames in the window are read and what weights they are multiplied by. The spec does not record that; when streaming, the original conv still computes it.
+
+Pools are the same. The specs of `MaxPool1d(3, 1, 1)` and `AvgPool1d(3, 1, 1)` differ only in the padded value, $-\infty$ for one and 0 for the other. Whether it takes the max or the average is not recorded, but the difference it makes is: both FIFOs start with 1 frame, holding $-\infty$ and 0 respectively.
+
+## Common misconception: the Kind is the kind of op
+
+The Kind belongs to the node, not to the op's name. Take the same `+`:
+
+- `x + 1` has a time axis on one side only: `POINTWISE`.
+- `x + conv(x)` has a time axis on both sides, coming from different branches: `SYNC`.
+- `x * x` has the same node on both sides, which always arrives together: still `POINTWISE`.
+
+The same goes for `[]`. `x[:, :2]` slices channels: `LAYOUT`; `x[..., 3:]` and `x[..., :-2]` slice time: `CROP_HEAD` and `CROP_TAIL`; `x[..., 0]` removes the time axis entirely and is refused outright.
+So the op's name alone cannot fill in the spec; its arguments and the time axis found in 4-3 matter too. How they are looked at is the business of 4-5.
+
+## What it looks like in streamization
+
+Kind and the spec are both in `streamization/temporal.py`:
+
+```python
+class Kind(Enum):
+    POINTWISE = "pointwise"   # frame j looks only at frame j
+    LAYOUT = "layout"         # the same, but the time axis moves to another dim
+    WINDOW = "window"         # conv, pool, pad
+    ...
+    CONST = "const"           # no time axis
+
+@dataclass
+class TemporalSpec:
+    kind: Kind
+    time_dim: Optional[int] = None       # the input's time axis
+    k_eff: int = 1                       # window width w
+    s: int = 1
+    pl: int = 0
+    pr: int = 0
+    pad_value: float = 0.0               # -inf for max pool
+    ...                                  # numbers for other Kinds, e.g. upsample factor, crop count
+    out_time_dim: Optional[int] = None   # the output's time axis
+    recipe_args: Optional[dict] = None   # how to compute, for 4-10
+```
+
+Every field defaults to "do nothing", so a `POINTWISE` spec only needs its Kind and time axis.
+
+Later steps read only the spec. `_pass_rf` in `streamization/analysis.py`, for example, branches on the Kind, and the `WINDOW` branch is the window rule of 3-1, using only $s$, $p_l$ and $w$, never asking what the op is called:
+
+```python
+elif k is Kind.WINDOW:
+    info.S = S * spec.s
+    info.a = a - spec.pl * S            # stays -inf when a is -inf; omitted here
+    info.b = b + (spec.k_eff - 1 - spec.pl) * S
+```
+
+## Takeaway
+
+> A spec records only what a node does to time, not what it computes; over a thousand spellings fall into 11 Kinds, and each Kind's rules are written once.
+
+That is what a spec looks like; so who fills one in by looking at a node? And when two rules both apply, which one is followed? That is the business of 4-5.

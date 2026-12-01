@@ -1,0 +1,103 @@
+---
+title: "Chapter 1 overview | Use it first, then ask why"
+---
+
+The [overview](../index.qmd) said that streaming means feeding one chunk at a time. That sounds simple: why not just cut the sequence up and feed the pieces to the original model?
+
+Don't answer too quickly. Once you cut, things go wrong where two chunks meet (from here on, a [cut]{.term #def-cut}).
+This chapter first shows how to use the tool, then goes back to see what problems it has been keeping away from us.
+
+## Words used in the example
+
+We use the smallest model there is: a single 1D convolution layer. First, let's pin down a few words about it and about the tool.
+
+**About the data and the model**
+
+[batch]{.term #def-batch} and [channel]{.term #def-channel}
+: batch is how many sequences are processed at once; channel is how many numbers each frame has. So data of shape `(1, 1, 12)` in the example is 1 sequence, 1 number per frame, 12 frames.
+
+[conv (convolution)]{.term #def-conv}
+: Each output frame is a weighted sum of a few nearby input frames, plus by default a constant ([bias]{.term #def-bias}). The number of "nearby frames" is called the [kernel size]{.term #def-kernel}.
+
+[padding]{.term #def-padding}
+: At the start and end of the sequence there are not enough neighbours, so values are added outside it (conv adds 0 by default). `padding=1` means 1 frame is added at each end.
+
+**About the tool**
+
+[`streamize`]{.term #def-streamize}
+: The entry point of the conversion. It takes an offline model and an example input, and returns the result of the conversion, which holds the streaming model and the report.
+
+[runner]{.term #def-runner}
+: Built from the result of the conversion, it runs the streaming model piece by piece and also keeps what has to be remembered between two calls.
+
+[feed]{.term #def-feed}
+: Give the runner a chunk and get back the output that is already settled.
+
+[flush]{.term #def-flush}
+: Tell the runner the sequence has ended, and get back the rest of the output.
+
+## The shortest example {#sec-minimal}
+
+```python
+import torch
+from streamization import streamize
+
+torch.manual_seed(0)
+model = torch.nn.Conv1d(1, 1, 3, padding=1).eval()   # the original offline model
+x = torch.randn(1, 1, 12)                            # (batch, channel, time)
+
+runner = streamize(model, x, time_dim=-1).runner()   # convert to a streaming model
+ys = [runner.feed(chunk) for chunk in x.split(4, dim=-1)]   # feed only 4 frames at a time
+ys.append(runner.flush())                            # sequence ended: get the rest
+
+print([y.shape[-1] for y in ys])                     # frames returned by each call
+print(torch.allclose(torch.cat(ys, -1), model(x)))   # joined, does it equal offline?
+```
+
+```text
+[3, 4, 4, 1]
+True
+```
+
+That's all there is to using it. **`streamize` once; for each sequence, `feed` many times and `flush` once at the end.** After a flush the runner is back in its initial state, ready for the next sequence.
+
+Only two things in the code need explaining. The arguments of `Conv1d(1, 1, 3, padding=1)` are, in order, the input channels, the output channels, the kernel size and the padding;
+`time_dim=-1` tells the tool that the last dimension is the time axis. Beyond that, you don't tell it which ops are in the model, and you don't work out how much to remember yourself.
+
+## Three questions from the output
+
+Lay every call out:
+
+```{mermaid}
+%%| label: fig-calls
+%%| fig-cap: "12 frames go in and 12 frames come out, just at different times."
+sequenceDiagram
+    participant U as your code
+    participant R as runner
+    U->>R: feed frames 1 to 4
+    R-->>U: output frames 1 to 3
+    U->>R: feed frames 5 to 8
+    R-->>U: output frames 4 to 7
+    U->>R: feed frames 9 to 12
+    R-->>U: output frames 8 to 11
+    U->>R: flush
+    R-->>U: output frame 12
+```
+
+Three questions should come up:
+
+1. **The first call got 4 frames, so why did it return only 3?** The missing frame is not lost; it just cannot be computed yet.
+2. **Why is flush needed?** The last frame keeps waiting, and someone has to tell it "there is no next frame".
+3. **Why should this equal offline?** The key is what the runner keeps. What does it remember? How much is enough?
+
+The first two questions can be answered by hand in [1-1](01_boundary.qmd). For the third, we first have to agree on what "equal" means ([1-2](02_contract.qmd)),
+and "how much to remember" is the subject of Chapters 2 and 3.
+
+## Map of this chapter
+
+| Section | Question it answers | Why it matters |
+|---|---|---|
+| [1-1 Why the frames next to a cut go wrong](01_boundary.qmd) | If you just cut and run, which frames are wrong? How do you fix them? | Seeing why these frames go wrong tells us what the streaming model has to add |
+| [1-2 What counts as getting it right](02_contract.qmd) | What does "the same however you cut" mean? How close counts as the same? | Without a standard, "approximate" and "wrong" cannot be told apart |
+
+This chapter uses only this one conv layer. Other kinds of ops are left for Chapter 2, and many ops chained together for Chapter 3.

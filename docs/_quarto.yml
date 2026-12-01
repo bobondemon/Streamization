@@ -1,6 +1,9 @@
 # The book (Traditional Chinese). Code blocks are static: nothing runs at render time.
+# The English edition is its own Quarto project in _en/ (_en/_quarto.yml), published under _site/en/.
+# The leading underscore keeps Quarto (render and preview) from ever treating its pages as part of this project.
 #   preview:  uv run --group site quarto preview docs
 #   build:    uv run --group site quarto render docs      (writes docs/_site/)
+#             uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 # Plan and writing guide: _outline.md. List only pages that exist, both here and in the sidebar.
 project:
   type: website
@@ -22,9 +25,21 @@ language: _language-zh-TW.yml
 website:
   title: "Streamization：從觀念理解串流化"
   page-navigation: true
+  navbar:
+    background: primary
+    right:
+      - text: '<span class="lang-mark">🌐 English</span>'   # lang-switch.html points it at the same page in English
+        href: en/index.html
   sidebar:
     style: docked
     search: true
+    tools:
+      - icon: translate
+        text: "English"
+        href: en/index.html
+      - icon: github
+        href: https://github.com/bobondemon/Streamization
+        aria-label: GitHub
     collapse-level: 1             # chapters start folded; Quarto still opens the one holding the current page
     contents:
       - href: index.qmd
@@ -118,3 +133,4 @@ format:
     code-overflow: wrap
     highlight-style: github
     fig-align: center
+    include-in-header: lang-switch.html

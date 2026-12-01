@@ -1,0 +1,45 @@
+---
+title: "Chapter 2 overview | What one op has to remember"
+---
+
+[Chapter 1](../01_problem/index.qmd) fixed a single conv layer: wait for the missing future, remember the missing past, and add the end's padding only at the very end.
+But that conv remembering 2 frames and waiting for 1 is something we worked out by staring at those three numbers being added. Change the op, and do we have to think it all through again?
+
+## Picture yourself beside a conveyor belt
+
+The sequence is like a conveyor belt: it brings one frame at a time, and once a frame has passed you cannot get it back. You are one of the ops, with a very small table at hand, and what sits on the table is your state:
+
+- Some jobs **look at one frame and produce one frame**, for example doubling every value. The table can stay empty.
+- Some jobs **need a few frames together**, for example adding three consecutive frames. The frames still to be looked at have to wait on the table.
+- Some jobs **depend on every frame from the start until now**, for example a running sum. Keeping them all would not fit, but perhaps remembering one total is enough.
+- Some jobs **produce a different number of frames than they receive**. Besides raw material, the table may also have to hold half-finished products.
+- Some jobs **have to look back through earlier frames and pick out the relevant ones**. Then we must agree how far back they may look, or no table is ever big enough.
+
+So the question is not "what is this op called" but **what does it need along the time axis**.
+Ops with the same answer remember things the same way, however different their names.
+
+## Map of this chapter
+
+```{mermaid}
+%%| label: fig-one-op-map
+%%| fig-cap: "For an op, first ask what it does along the time axis, then decide what goes on the table."
+flowchart TD
+    Q["What does this op need<br/>along the time axis?"]
+    Q -->|"only the same frame"| A["remember nothing<br/>(2-1)"]
+    Q -->|"a few frames in a fixed range"| B["remember the frames still to be looked at<br/>(2-1, 2-2)"]
+    Q -->|"every frame from the start until now"| C["remember a fixed-size summary<br/>(2-3)"]
+    Q -->|"the output grows or shrinks"| D["remember what is not settled yet<br/>(2-4)"]
+    Q -->|"look back over a stretch of history"| E["remember a bounded stretch of history<br/>(2-5)"]
+```
+
+| Section | Question it answers | Why it matters |
+|---|---|---|
+| [2-1 How many input frames one output frame needs](01_window.qmd) | Which input frames is each output frame computed from? | Only once we know what is looked at do we know what to wait for and what to keep |
+| [2-2 Which frames to keep, and what to do at the end](02_fifo.qmd) | When can a frame that has been looked at be dropped? What is padded when the sequence ends? | Drop one frame too many and the result is wrong; never drop anything and memory blows up |
+| [2-3 An endless past in a little memory](03_recurrence.qmd) | Every frame matters; must they all be kept? | A stream has no end, yet the state must have a bound |
+| [2-4 What to keep when the output grows or shrinks](04_output.qmd) | Can output that will still change be returned early? | Once returned, it cannot be taken back |
+| [2-5 Looking back over a stretch of history](05_history.qmd) | How far back can it look and still stream? | For history without a bound, the tool can only refuse |
+
+The first two pages are a pair: 2-1 looks only at offline and sorts out what needs what; 2-2 is where streaming starts, turning that need into a state.
+
+This chapter looks at **one** op at a time. How long to wait and how much to remember in total once many ops are chained is the question of [Chapter 3](../03_network/index.qmd).

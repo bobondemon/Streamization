@@ -1,0 +1,280 @@
+---
+title: "4-2 | Tidying the graph first"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ① capture and tidy.** 4-1 covered capturing; this page covers tidying.
+:::
+
+[4-1](01_capture.qmd) turned the model into a graph. Every later stage looks only at this graph, and reads it as a data flow: each node's inputs are the values it actually reads.
+That assumption does not always hold. Look at this model:
+
+```python
+def forward(self, x):
+    h = self.conv(x)
+    h.relu_()            # overwrite the negative values in h with 0, in place
+    return h
+```
+
+The traced graph is:
+
+```text
+%x : [num_users=1] = placeholder[target=x]
+%conv : [num_users=2] = call_module[target=conv](args = (%x,), kwargs = {})
+%relu_ : [num_users=0] = call_method[target=relu_](args = (%conv,), kwargs = {})
+return conv
+```
+
+Read literally, the output is conv, and nobody uses `relu_` (`num_users=0`). Yet the model's output clearly goes through the relu.\
+Note that running this graph still gives the right result, because when `relu_` runs it really does change conv's memory. What is wrong is whoever "reads it literally".\
+PyTorch's own removal of unused nodes (dead code elimination) would delete `relu_`, and the graph after that deletion would compute different values from the model.\
+Likewise, if the later analysis and building read the graph literally, they would produce a streaming model without the relu. That is why we "tidy" first.
+
+## Intuition: make the graph safe to read literally
+
+Tidying has a single goal: to let later stages read the graph literally and get exactly what the model computes. Two situations need handling:
+
+- **The graph says something different from what is computed.** The `relu_` above is one. These are rewritten into a form that shows what happens without "secretly changing memory".
+  This page handles only in-place writes. There are other ways the graph and the model can differ, such as values computed away during the trace, or lengths that export fixes; as [4-1](01_capture.qmd) said, those are detected or refused, not rewritten.
+- **The graph is right, but read literally it cannot stream.** An example is `x + torch.arange(x.size(-1))`, which adds each frame's position to it. But when streaming, each chunk's own `arange` counts from 0, so the result is wrong.
+  These are replaced by another construct that computes the same values and already knows how to stream.
+
+In the second case, why not just teach the tool one more op? Because each extra op needs its own analysis, building and tests.
+Switching to a construct it already knows means all the downstream ops are handled as before, and since the values before and after the rewrite are identical, the "same as offline" guarantee is untouched.
+
+## Definitions
+
+[in-place write]{.term #def-inplace}
+: Changing the contents of a tensor directly instead of producing a new tensor. Examples are `h.relu_()`, `h += x`, `F.relu(h, inplace=True)` and `h[..., 0] = 0`.
+
+[alias]{.term #def-alias}
+: Two tensors sharing the same memory. For example, `v = h[:, :, 1:]` is just part of h; writing v changes h too.
+
+[equivalent rewrite]{.term #def-equivalent-rewrite}
+: Replacing a part of the graph with another part that computes exactly the same values for every input.
+
+[normalization]{.term #def-normalize}
+: The collective name for all the tidying on this page. Afterwards, each node's inputs are the values it actually reads, and every construct that can stream has been replaced by a form the tool recognizes.
+
+## In-place writes: make the write appear in the graph
+
+First we have to know who wrote memory. Names are unreliable: `relu_`, with its trailing underscore, writes, but `F.relu(h, inplace=True)` and `nn.ReLU(inplace=True)` write without an underscore in their names, and for custom ops there is no guessing at all. So what then?\
+streamization actually runs the graph once with the example input and watches from the side. Every PyTorch tensor has a version number that goes up by 1 with each in-place write. If the version number changed, the tensor was written, whichever op did it.\
+
+Once it knows what was written, it rewrites into a form that shows it without secretly changing memory,\
+**in 3 steps**:
+
+1. **Readers point at the result of the write.** A node that reads h after the write is changed to read the output of the writing node.
+2. **If there is an exactly equivalent out-of-place version, switch to it.** `relu_` becomes `relu`.
+3. **If not, make a copy first and write to that.** A `clone` is inserted before `add_`, so that it writes on its own copy.
+   `add_` is not simply replaced with `add`, because the two have different dtype rules. For a float16 h, `h.add_(x)` (x being float32) is still float16, while `h + x` becomes float32.
+
+Why must the write go to a copy? Because the memory being written may not belong to it. When streaming, it may be frames in a FIFO kept for the next call, or the chunk the user passed in. Writing on a copy leaves all of those alone.
+
+```{dot}
+//| label: fig-inplace
+//| fig-cap: "Before and after the write. On the left is the traced graph: nobody uses relu_, and the output connects straight to conv. On the right, after tidying, relu sits between conv and the output, and reading it literally is right."
+//| fig-width: 4.5
+//| fig-height: 3.2
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.35; ranksep=0.3;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=14, fillcolor="#f6f8fa", color="#8c959f"];
+  edge [color="#57606a", arrowsize=0.8];
+
+  subgraph cluster_before {
+    label="before"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    x1 [label="x"]; c1 [label="conv"]; r1 [label="relu_", fillcolor="#ffebe9", color="#cf222e", fontcolor="#cf222e"]; o1 [label="output"];
+    x1 -> c1 -> o1;
+    c1 -> r1 [style=dashed, color="#cf222e"];
+  }
+  subgraph cluster_after {
+    label="after"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    x2 [label="x"]; c2 [label="conv"]; r2 [label="relu", fillcolor="#dafbe1", color="#1a7f37"]; o2 [label="output"];
+    x2 -> c2 -> r2 -> o2;
+  }
+}
+```
+
+The graph actually produced by tidying. `relu_` has become `relu`, and the output now reads it:
+
+```text
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%relu_ : [num_users=1] = call_method[target=relu](args = (%conv,), kwargs = {})
+return relu_
+```
+
+Replace `h.relu_()` with `h.add_(x)`, which has no exactly equivalent out-of-place version, and it is copy first, then write:
+
+```text
+%conv : [num_users=1] = call_module[target=conv](args = (%x,), kwargs = {})
+%add__operand : [num_users=1] = call_method[target=clone](args = (%conv,), kwargs = {})
+%add_ : [num_users=1] = call_method[target=add_](args = (%add__operand, %x), kwargs = {})
+return add_
+```
+
+### Which edges step 1 reconnects
+
+In a graph, the variable h is the node that created it, so every place that reads h is an edge leaving conv. Look at an example that reads h both before and after the write:
+
+```python
+h = self.conv(x)
+a = h * 2        # reads h before the write
+h.relu_()        # the write
+b = h + 1        # reads h after the write
+return a + b
+```
+
+```{dot}
+//| label: fig-repoint
+//| fig-cap: "Step 1 changes only one edge. Before tidying, the edges of both a and b connect to conv, and b's (red) reads h as it was before the write; b reads after the write and wants the relu'd h, so its edge is reconnected to relu_ (green). a reads before the write, so what it reads was always conv's original value, and it stays."
+//| fig-width: 5
+//| fig-height: 3.8
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.3; ranksep=0.32;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13, fillcolor="#f6f8fa", color="#8c959f"];
+  edge [color="#57606a", arrowsize=0.8];
+
+  subgraph cluster_before {
+    label="before"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    c1 [label="conv  (h)"];
+    a1 [label="a = h * 2\nreads before the write"];
+    w1 [label="h.relu_()\nwrite", fillcolor="#fff8c5", color="#bf8700"];
+    b1 [label="b = h + 1\nreads after the write"];
+    o1 [label="a + b"];
+    a1 -> w1 -> b1 [style=invis];
+    c1 -> a1;
+    c1 -> w1;
+    c1 -> b1 [color="#cf222e", penwidth=1.8];
+    a1 -> o1; b1 -> o1;
+  }
+  subgraph cluster_after {
+    label="after"; fontname="Helvetica"; color="#d8dee4"; style=rounded;
+    c2 [label="conv  (h)"];
+    a2 [label="a = h * 2\nreads before the write"];
+    w2 [label="h.relu_()\nwrite", fillcolor="#fff8c5", color="#bf8700"];
+    b2 [label="b = h + 1\nreads after the write"];
+    o2 [label="a + b"];
+    a2 -> w2 [style=invis];
+    c2 -> a2;
+    c2 -> w2;
+    w2 -> b2 [color="#1a7f37", penwidth=1.8];
+    a2 -> o2; b2 -> o2;
+  }
+}
+```
+
+In the graph actually produced, `mul` (a) still reads `conv` and `add` (b) now reads `relu_`; `relu_` has also gone through step 2 and become `relu`, which writes no memory, so the conv that a reads is not changed any more:
+
+```text
+%conv : [num_users=2] = call_module[target=conv](args = (%x,), kwargs = {})
+%mul : [num_users=1] = call_function[target=operator.mul](args = (%conv, 2), kwargs = {})
+%relu_ : [num_users=1] = call_method[target=relu](args = (%conv,), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%relu_, 1), kwargs = {})
+```
+
+### What cannot be fixed: writes read through an alias
+
+```python
+def forward(self, x):
+    h = self.conv(x)
+    v = h[:, :, 1:]      # v is part of h
+    v.mul_(2)
+    return h
+```
+
+This time v is written and h is read. After the write, h is "frame 1 unchanged, every other frame times 2", and no node in the graph has an output like that, so there is nothing for the reader to point at. streamization can only refuse, naming the write:
+
+```text
+UnsupportedOpError: node 'mul_': writes in place into memory that 'output' reads afterwards through
+another tensor (a view, an alias or the base of a view), which cannot be streamed; write it out of place
+(`y = y + 1` rather than `y.add_(1)` / `y += 1`)
+```
+
+`h[..., 0] = 0` belongs here too. export splits it into first taking a view of h (`select`) and then writing into that view (`fill_`), which is refused the same way.
+symbolic trace does not even get through the trace, raising `TypeError: '_Proxy' object does not support item assignment` straight away.
+
+The `+=` mentioned in 4-1 is handled here as well. Tracing records it as an `add` with a mark, and this step judges it by the same rule: if nobody reads the written memory under another name, it is treated as an ordinary `add`; if someone does, it is refused.
+
+## Equivalent rewrites: switch to constructs that already stream
+
+Back to `x + torch.arange(x.size(-1))`. Given 6 frames of 0, the offline output is `0 1 2 3 4 5`. Feed 3 frames at a time, throwing each chunk straight into the original model:
+
+| | First chunk | Second chunk |
+|---|---|---|
+| matching stretch of offline | `0 1 2` | `3 4 5` |
+| each chunk's own `arange` | `0 1 2` | `0 1 2` |
+
+The trouble is that `arange(T)` reads "the position counted from the start of the sequence", while a chunk only knows its own length. But the position is really "the number of frames received so far, minus 1", that is, the running sum of a sequence of 1s, minus 1:
+
+$$
+\texttt{arange}(T) = \texttt{cumsum}(\underbrace{1, 1, \dots, 1}_{T}) - 1
+$$
+
+A running sum is the scan of [2-3](../02_one_op/03_recurrence.qmd), and needs to remember only one number. Once switched, each call continues counting from the previous running total (the frame counter of [2-5](../02_one_op/05_history.qmd)). The tidied graph (leaving out the two `select`s that take one channel of x):
+
+```text
+...
+%ones_like_default : [num_users=1] = call_function[target=torch.ops.aten.ones_like.default](args = (%select_int_1,), kwargs = {dtype: torch.int64})
+%cumsum_default : [num_users=1] = call_function[target=torch.ops.aten.cumsum.default](args = (%ones_like_default, 0), kwargs = {})
+%sub_tensor : [num_users=1] = call_function[target=torch.ops.aten.sub.Tensor](args = (%cumsum_default, 1), kwargs = {})
+%add : [num_users=1] = call_function[target=operator.add](args = (%x, %sub_tensor), kwargs = {})
+```
+
+Streaming 3 frames at a time returns `0 1 2` and `3 4 5`, the same as offline. Its state is a single int64 running total; it is an integer because a float stops being accurate once it counts past $2^{24}$ frames.
+
+Only constructs that match exactly are switched: an `arange` starting at 0, step 1, counting up to the length of the time axis. `arange(T + 1)` or a backwards `arange` are not switched and are refused as before. A wrong switch is worse than none: no switch just raises an error, a wrong one quietly computes wrong values.
+
+The equivalent rewrites currently done are:
+
+| Original construct | Replaced by | Code |
+|---|---|---|
+| `arange(T)` or a position table `table[:T]`, reading absolute positions | frame counter (2-5) | `positions.py` |
+| fused attention (`F.scaled_dot_product_attention`) with a banded mask | window attention (2-5) | `sdpa_rewrite.py` |
+| a quantized transposed conv | an ordinary conv followed by interleaving (Chapter 5) | `rewrite.py` |
+| check nodes added by export | deleted (4-1) | `normalize_exported` in `export.py` |
+
+## Common misconception: tidying changes the model a little
+
+It does not. Every step either computes exactly the same values or refuses. When rewriting in-place writes it would rather add a `clone` than replace `add_` with an `add` whose dtype rules differ;
+a banded mask is switched only after confirming at several lengths that it is the same band. Tidying changes only how things are written, never what the model computes.
+
+## What it looks like in streamization
+
+`streamize` in `streamization/__init__.py` calls these tidying steps in order:
+
+```python
+stripped = normalize_exported(given, prune=False)       # delete export's check nodes
+...
+gm = out_of_place(stripped, example_input, time_dim, batch_dim, length_step)
+...
+    gm = banded_sdpa_as_window(gm, example_input, time_dim, baked)
+    gm = positions_as_frame_index(gm, example_input, time_dim, batch_dim, length_step)
+if subpixel_convtranspose is not False:
+    gm = subpixel(gm, only_quantized=subpixel_convtranspose is None, baked=baked)
+```
+
+`out_of_place` (in `streamization/inplace.py`) implements the section on in-place writes: it runs the graph node by node on the example input, recording the results to find every write, then rewrites in the three steps, refusing what it cannot fix. Its name is the opposite of in-place.
+
+`out_of_place` comes before the other rewrites because they all read the graph literally. `prune=False` tells `normalize_exported` not to delete unused nodes yet, because before `out_of_place`, an unused `relu_` looks exactly like dead code.
+
+The final rewrite in `out_of_place` in `streamization/inplace.py` is the three steps above:
+
+```python
+for reader, stale, new in watch.repoint:          # 1. readers point at the result of the write
+    node[reader].replace_input_with(node[stale], node[new])
+for writer, target, kwargs in watch.twin:         # 2. switch to the out-of-place version, e.g. relu_ -> relu
+    w = node[writer]
+    w.target = target
+    ...
+for writer, operand in watch.clone:               # 3. copy first, then write
+    ...
+        private = out.graph.create_node("call_method", "clone", (node[operand[0]],), {}, f"{writer.name}_operand")
+```
+
+`watch` is what `_Watch` recorded while running the graph node by node on the example input.
+
+## Takeaway
+
+> Tidying makes the graph safe to read literally: in-place writes become visible data flow, and constructs like reading absolute positions are switched to equivalent forms that already stream. Whatever cannot be made exactly the same is refused.
+
+With the graph tidied, the next step is to ask each node what it does to time. The first question is which dimension is time; that is the business of 4-3.

@@ -1,0 +1,152 @@
+---
+title: "Chapter 4 overview | How the tool works it out"
+---
+
+Every number in the first three chapters was worked out by hand while looking at the model: how many frames a conv's FIFO keeps ([2-2](../02_one_op/02_fifo.qmd)), every node's $[S, a, b]$ ([3-1](../03_network/01_coordinates.qmd#def-sab)),
+how many frames come out after $T$ frames go in ([3-2](../03_network/02_counts.qmd)), how long a branch waits ([3-3](../03_network/03_branches.qmd)), and how much to feed per call ([3-4](../03_network/04_steady.qmd)).
+But all `streamize` gets is an `nn.Module` and an example input. Nobody tells it which ops are in the model; how does it work out these numbers, and produce a new model as well?
+
+## If you asked a colleague to change it by hand
+
+Imagine handing the model to a colleague and asking for a streaming version. They would probably go like this:
+
+1. Read the code first, draw how the data flows, and rewrite the constructs that are easy to misread.
+2. Go through the ops one by one and decide what each does to the time axis: is it pointwise, a window, or does it change the length?
+3. Use the methods of Chapter 3 to work out how long to wait and how many frames to remember at each place.
+4. Rewrite it, so that each op first joins the remembered frames and then computes, keeping what the next call will need.
+5. Actually run it and measure the memory.
+
+The tool does the same thing, in the same order. The difference is that it cannot rely on "understanding": every step needs explicit rules, and when the rules run out it has to know to stop.
+
+[Chapter 3](../03_network/index.qmd) compared the model to a production line, and the tool is really one too. A process like this, where each stage consumes the previous stage's product and the work moves on in order, is called a [pipeline]{.term #def-pipeline}.
+
+## Six stages
+
+| Stage | What it does | Question it answers | Product | Sections |
+|---|---|---|---|---|
+| ① Capture and tidy | Turns Python code into a [graph](../03_network/01_coordinates.qmd#def-graph), and rewrites in-place changes (such as `x += y`), which would mislead later stages, into equivalent forms | What does the model compute? | a tidied graph (`GraphModule`) | 4-1, 4-2 |
+| ② Understand each op | Test-runs a few lengths to find the time axis, then looks up what each op does to time | What does each op do to time? | one description per node (`TemporalSpec`) | 4-3 to 4-6 |
+| ③ Analysis | Works out the numbers of Chapter 3 | How long to wait, how much to remember? | every node's $[S, a, b]$, and a spec for every [state](../01_problem/01_boundary.qmd#def-state) (`StateSpec`) | 4-7, 4-8 |
+| ④ Build the graphs | Following the analysis, replaces each node with a small piece of computation that reads and writes state | What does each call compute? | two new graphs: `forward_gm`, run at feed, and `flush_gm`, run at flush | 4-9, 4-10 |
+| ⑤ Report | Runs a few calls for real and measures the memory | How much memory does it really take? | a report (`Report`), which together with the two graphs is what `streamize` returns | 4-11 |
+| ⑥ Streaming | The runner keeps the state, runs `forward_gm` once per feed, and `flush_gm` at the final flush | How does it run piece by piece? | the output, piece by piece | 4-11 |
+
+The first five stages are inside `streamize` and finish in a single call; the sixth happens after the conversion, once per sequence.
+
+```{mermaid}
+%%| label: fig-pipeline
+%%| fig-cap: "The pipeline of streamize. Solid arrows finish inside streamize; the dashed one happens after the conversion."
+flowchart TD
+    M["offline model<br/>nn.Module, or a graph already captured"]
+    G["tidied graph"]
+    I["what each node does to time"]
+    A["how long to wait, how much to remember"]
+    B["forward_gm + flush_gm"]
+    R["what streamize returns<br/>two graphs + a report"]
+    Y["the output, piece by piece"]
+
+    M -->|"① capture and tidy"| G
+    G -->|"② understand each op"| I
+    I -->|"③ analysis"| A
+    A -->|"④ build the graphs"| B
+    B -->|"⑤ report"| R
+    R -.->|"⑥ streaming: the runner's feed / flush"| Y
+```
+
+## A walkthrough: the conv from Chapter 1 {#sec-walkthrough}
+
+Use the smallest model to see what each stage actually hands over. The model is one conv layer, kernel size 3, padding 1 on each side, all weights 1, no bias, so each output frame is the sum of itself and its two neighbours.
+The input is 1 to 8, and the offline output is `3 6 9 12 15 18 21 15`.
+
+`streamize` normally runs straight through; here the first four stages are called one by one:
+
+```python
+conv = torch.nn.Conv1d(1, 1, 3, padding=1, bias=False).eval()
+torch.nn.init.ones_(conv.weight)                  # all weights 1
+x = torch.arange(1., 9.).view(1, 1, 8)            # input 1..8
+
+gm = symbolic_trace(conv)                         # ① capture and tidy
+infos = classify_graph(gm, x, time_dim=-1)        # ② understand each op
+an = analyze(gm, infos)                           # ③ analysis
+fwd, fls = build_graphs(gm, an)                   # ④ build the graphs
+res = streamize(conv, x, time_dim=-1)             # ① to ④ plus ⑤, all at once
+```
+
+**① Capture.** `print(gm.graph)` prints 4 nodes: the input, the weight, the conv and the output. This conv has nothing to tidy, so after tidying it is still these 4.
+
+```text
+%input_1 : torch.Tensor [num_users=1] = placeholder[target=input]
+%weight : [num_users=1] = get_attr[target=weight]
+%conv1d : [num_users=1] = call_function[target=torch.conv1d](args = (%input_1, %weight, None, (1,), (1,), (1,), 1), kwargs = {})
+return conv1d
+```
+
+**② Understand each op.** `infos["conv1d"].spec` says it is a window of width 3, stride 1 and padding 1 on each side, exactly the description of [2-1](../02_one_op/01_window.qmd).
+The tool test-ran it once with another length and once with another batch before recognizing which dimension is time; how it tries, and what trying cannot reveal, is left for 4-3.
+
+```text
+TemporalSpec(kind=<Kind.WINDOW: 'window'>, time_dim=2, k_eff=3, s=1, pl=1, pr=1, pad_value=0.0, ...)
+```
+
+**③ Analysis.** The conv has $[a, b] = [-1, 1]$, and the min hop is 1. It has one FIFO, which starts with 1 frame of 0 (the left padding) and then always keeps 2 frames.
+
+```text
+StateSpec(name='s0_conv1d_fifo', owner='conv1d', role='fifo', ..., init_frames=1, init_value=0.0, steady_frames=2, max_frames=2, ...)
+```
+
+**④ Build the graphs.** Only a few lines of `print(fwd.code)` matter (the rest fetch the weight, compute lengths and free variables). It first joins the remembered frames in front of the new ones; the conv's padding goes from `(1,)` to `(0,)`, because the 0 on the left is already in the FIFO.
+After computing, it cuts the result in two: the front part is returned this time, the back part is kept for next time. `flush_gm` is almost the same, except that it also pads 1 frame of 0 on the right, this layer's own right padding.
+
+```python
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    ...
+    conv1d = torch.conv1d(pad, weight, None, (1,), (0,), (1,), 1)
+    narrow = conv1d.narrow(2, 0, max_1)
+    ...
+    narrow_1 = cat.narrow(2, max_1, sub_2)
+    return (narrow, narrow_1)
+```
+
+**⑤ Report.** The last three lines of `print(res.analysis)`. The [keeping buffer](../03_network/04_steady.qmd#def-keeping-buffer) is 2 frames of float32, 8 bytes; the working buffer is measured for real.
+
+```text
+min hop = 1 frames, hop = 1; S_out = 1; receptive field = 3 input frames; lookahead = 1 input frames
+keeping buffer = 8 bytes (steady), 8 bytes (max during warm-up)
+working buffer = 40 bytes (peak at node 'cat')
+```
+
+**⑥ Streaming.** Feeding 4 frames at a time, two feeds and a flush return `3 6 9`, `12 15 18 21` and `15`, which joined are the offline output.
+
+For a single conv every stage is simple. The sections that follow look at what more each stage has to handle once the model gets complicated.
+
+## This chapter is long
+
+This chapter has 13 sections, more than the first three chapters put together. The first three chapters were about "what is needed", and one page per idea was enough; this chapter is about "how the tool gets it by itself",
+and for every stage it explains not only how, but also why it is designed this way, what would happen otherwise, and which cases it deliberately refuses. So it takes a good deal more space.
+
+Some suggestions for reading it:
+
+- The sections are split into five groups, A to E, and each group can be read on its own. Every page states at the top which stage of the pipeline it is in; if you lose track halfway, come back to the picture above.
+- If you only want to use the tool well, read the walkthrough above, then 4-6 (when it refuses), 4-11 (how to use the result) and 4-12 (how to teach it a new op), and come back to the others when you need them.
+- If you want to change the tool, or know why it can be trusted, read them in order.
+
+## Map of this chapter
+
+| Group | Section | Question it answers | Why it matters |
+|---|---|---|---|
+| A Understanding the model | [4-1 Turning the model into a graph](01_capture.qmd) | How does the tool know which ops are in the model? | Rewriting on a graph means not a line of your `forward` changes |
+| | [4-2 Tidying the graph first](02_normalize.qmd) | Why does a construct like `x += y` make the graph lie? | Without tidying, later stages compute from a wrong graph; rewriting into forms that already stream saves supporting yet another op |
+| | [4-3 Which dimension is time](03_probe.qmd) | From shapes alone, how does it know which dimension is time and how each op changes the length? | Relying on trial runs rather than op names keeps it from being fooled by unfamiliar constructs; it also has to know what trial runs cannot see |
+| B Describing each op | [4-4 How to describe an op](04_spec.qmd) | With hundreds of ops, what common format describes what they do to time? | Record too little and it computes wrongly; too much and every new op means changing the pipeline |
+| | [4-5 Where the rules live, and which one wins](05_handler.qmd) | Where is each op's rule kept? When one op has several rules, which one is followed? | Keeping op knowledge apart from the pipeline means new ops don't require touching the core |
+| | [4-6 Why it would rather refuse](06_refuse.qmd) | What does it do with an op it does not know or cannot handle? | A wrong guess raises no error; it just quietly computes wrongly |
+| C Working out the plan | [4-7 First analysis pass: coordinates](07_analysis.qmd) | How is every node's $[S, a, b]$ computed in one go? | The rules worked by hand in Chapter 3 have to become steps a program can follow |
+| | [4-8 Second analysis pass: how big the state is](08_state_spec.qmd) | With $[S, a, b]$ in hand, why still simulate the frame counts at every $T$? | A state computed too small makes the stream wrong |
+| D Building the streaming model | [4-9 One node becomes a small graph](09_builder.qmd) | How does the analysis become a graph that really runs? Why two of them? | Where the state lives decides who keeps it and whether another backend can run it |
+| | [4-10 How each op computes on the joined buffer](10_recipe.qmd) | How does each op compute on a chunk joined to its state? | It has to share weights with the original model without changing it |
+| | [4-11 After the conversion](11_runtime.qmd) | Who keeps the state? What if the weights are updated? Where do the report's numbers come from? | Used wrongly, it gives stale results; the memory figures go into deployment |
+| E Extending and verifying | [4-12 Teaching it a new op](12_extend.qmd) | The model has an op it does not know yet; what has to be written? | This is the most common place to do it yourself |
+| | [4-13 Why trust it](13_trust.qmd) | How should tests be written to catch streaming errors? | "Streaming = offline" cannot see errors common to both sides |
+
+A to D follow the pipeline down in order; E stands outside it, looking at how to add things to it and how to check it.

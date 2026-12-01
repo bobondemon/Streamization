@@ -1,0 +1,122 @@
+---
+title: "4-13 | Why trust it"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Verification, standing outside the pipeline.** This page covers how the tool's own tests are written: `verify_equivalence` takes the offline model as the answer; in which three situations does that answer fail to show an error, and what makes up for each?
+:::
+
+After teaching the tool a new op in [4-12](12_extend.qmd), the last step was comparing a few chunkings with offline using `verify_equivalence`. The tool's own tests do the same: most of them end by comparing the streaming result with offline.
+
+But does passing that comparison mean it is right? First an example. `F.pad(x, (2, 0))` pads 2 zeros on the left of the sequence and none on the right. The tool learns this from the op's handler ([4-5](05_handler.qmd)), and the correct handler fills in $p_l = 2, p_r = 0$.
+Suppose someone gets it wrong and swaps the two numbers, filling in $p_l = 0, p_r = 2$. The tool then thinks the 0s go on the right: the FIFO starts without them, and the two 0s come out only at flush. With input `1 2 ... 8` fed 4 frames at a time:
+
+```text
+offline:   0 0 1 2 3 4 5 6 7 8
+streaming: 1 2 3 4 | 5 6 7 8 | 0 0
+```
+
+The output length is unchanged, so the length check does not catch it; only comparing with offline raises an error ([4-6](06_refuse.qmd)).\
+But if the model used for checking happens to pad equally on both sides, the numbers are the same before and after swapping, the wrong handler behaves exactly like the right one, and nothing is caught:
+
+| Model used for checking | Correct $(p_l, p_r)$ for `F.pad` | After swapping | `verify_equivalence` |
+|---|---|---|---|
+| `F.pad(x, (1, 1))` | $(1, 1)$ | $(1, 1)$ | passes, error 0 |
+| `F.pad(x, (1, 1))` then `Conv(k=3, p=1)` | $(1, 1)$ | $(1, 1)$ | passes, error 0 |
+| `F.pad(x, (2, 0))` | $(2, 0)$ | $(0, 2)$ | error, `max abs err 8.0` |
+
+The handler is wrong, yet the first two models both pass. Compare only with symmetric models, and this error is never caught. The question of this page is: how should tests be written so they do not pick only the examples that happen to hide the error?
+
+## Intuition: offline is the answer, but it only answers what you ask
+
+The [contract](../01_problem/02_contract.qmd) says "the joined stream equals offline", so the offline model itself is the correct answer. That is convenient: no expected values have to be worked out by hand for each model, and any model and any chunking can be tested.
+But this answer only answers the question you ask: "for this model, this input and these chunkings, is the output the same?" Three kinds of error cannot be found by asking that:
+
+1. **The example happens to hide the error.** The swap above shows no error when $p_l = p_r$, however many symmetric models you try. The remedy is to let the computer generate models and chunkings, not only use hand-written ones.
+2. **The error is not in this output.** `verify_equivalence` compares one thing: the frames returned by a freshly built runner running through one sequence. Two kinds of error never show up in those frames. One is the report's numbers: for `F.pad(x, (4, 0))`, for example, the report says the keeping buffer is at most 0 bytes while the start state is actually 16 bytes, yet the streamed output is entirely correct ([4-8](08_state_spec.qmd)). The other is the state left in the runner after a sequence, which affects only the next sequence on the same runner, while `verify_equivalence` uses a new runner every time. The remedy is to measure these things themselves, not only the output. If the report says the keeping buffer is so many bytes, count the bytes of the state the runner actually holds; if the report says the receptive field is so big, use gradients to see which input frames the output actually uses; if the runner might leave state behind, run two sequences on the same runner, so the leftover state shows up in the second one's output. (The current byte-counting test counts only after each feed, not the start state, so the `F.pad` example above is still a known gap.)
+3. **Both sides are wrong together.** The stream and offline use the same model. If the conversion changes the model itself, both sides change together, and they still compare equal. The remedy is to find an answer that has not been through the tool.
+
+The third is the hardest to think of; here is an example the tool really has to guard against. The quantized models of Chapter 5 contain observers, which record the largest and smallest values seen on every forward, and the quantization scale is set from them later. To understand the model, `streamize` test-runs it a few times on the example input ([4-3](03_probe.qmd)). Without restoring afterwards, the observers would remember the example input's range. Observers record in eval mode too, since calibration is normally done in eval mode, so switching modes cannot block it.
+With `randn` as the example input and real calibration data ten times smaller, the first observer would record a maximum of 3.48 instead of 0.39. Quantize and convert, compare with the same model's offline output, and the error is 0, because both sides use the same altered observer. Only compared with a copy that never went through `streamize` does it show that the output is off by 0.022 (the output's maximum is about 0.31).
+So the tool restores buffers around its trial runs, and the test for that uses that copy as its answer, not the converted model itself.
+
+## What if it were designed otherwise
+
+**Work out expected values by hand for every model?** There are many models, each with several chunkings; there is no end to the hand calculations. And the person calculating by hand often thinks the same way as the person who wrote the handler, and gets the same things wrong. Hand calculation is kept for a few places that serve as independent references, such as the numbers in this book.
+
+**Use only hand-written models?** Hand-written models have habits. Conv padding is almost always symmetric, dilation almost always 1, lengths often exact multiples of the stride. If a handler is wrong in those places, no hand-written model will catch it.
+
+**float32 with a loose tolerance?** Streaming changes only the chunking, so it differs from offline only in the order of additions. Computed in float64, that difference is about $10^{-15}$ relative, so the tolerance can be very tight, and errors like one frame too few or a missing state cannot hide inside it.
+The tolerance also fails if the output itself is too small. When every output is below `atol`, `allclose` passes even when compared against a list of 0s. So `verify_equivalence` first checks whether the offline output is big enough, and refuses to judge if it is not.
+
+## Definitions
+
+[oracle]{.term #def-oracle}
+: Whatever decides "what the correct answer is". Here it is the offline model itself, so no separate answer has to be prepared for each example.
+
+[differential test]{.term #def-differential-test}
+: Comparing two methods that should compute the same result. Streaming and offline are one pair; eager streaming and the fixed-shape steady graph of Chapter 5 are another. If the part the two methods share is wrong, the comparison cannot show it.
+
+[property test]{.term #def-property-test}
+: Instead of fixed examples, write a property that should hold for all examples, such as "every chunking equals offline", and let a tool (here [Hypothesis](https://hypothesis.readthedocs.io/)) generate a large number of examples to try. When it finds a counterexample, it shrinks it to the smallest one before reporting.
+
+[metamorphic test]{.term #def-metamorphic-test}
+: When the correct answer is not known, check instead a relation that should hold between two runs. For example, the same runner runs a sequence, resets, and runs the same sequence again; the two outputs should be the same.
+
+## Picture: layer after layer of defence
+
+```{mermaid}
+%%| label: fig-defense
+%%| fig-cap: "An error travels down from the top, and each layer catches one kind of error; the arrows say why it slips through to the next layer. Errors that no layer measures are recorded in the project's list of known defects."
+flowchart TD
+  B["a mistake somewhere"] --> L1["length check (4-6)<br/>after every handler"]
+  L1 -->|"the length happens to be right"| L2["comparison with offline (differential test)<br/>hand-written models<br/>a few fixed chunkings"]
+  L2 -->|"the examples happen to hide it"| L3["property test<br/>generated models and chunkings, shrunk to the smallest"]
+  L3 -->|"not in this output"| L4["measure things besides the output<br/>RF by gradients, counting bytes<br/>the same runner twice (metamorphic test)"]
+  L4 -->|"both sides wrong together"| L5["independent references<br/>an unconverted copy<br/>published tables, hand calculation"]
+  L5 -->|"measured by none"| K["list of known defects"]
+```
+
+## What it looks like in streamization
+
+The check the tests share is `assert_streams_equal` in `tests/conftest.py`. It converts a float64 copy, then hands a fixed set of hops plus two random chunkings to `verify_equivalence`:
+
+```python
+gm = copy.deepcopy(gm).to(dtype)                     # float64 by default
+res = streamize(gm, x, time_dim, ...)
+H = res.min_hop
+hops = sorted({1, H, 2 * H, H + 1, max(1, L // 3), L})
+worst = verify_equivalence(gm, res, x, hops=hops, rtol=rtol, atol=atol)
+for _ in range(n_random):
+    sizes = ...                                      # each piece 0 to 3H+2 frames
+    worst = max(worst, verify_equivalence(gm, res, x, chunk_sizes=sizes, ...))
+```
+
+Every model in `model_zoo/` goes through it once. The property test is in `tests/test_property_fuzz.py`, with models and chunkings generated by Hypothesis:
+
+```python
+@given(models(), st.data())
+def test_generated_model_streams_exactly(case, data):
+    model, x, time_dim, batch_dim, desc = case
+    ...
+    gm, res, xd = prepare_stream(model, x, time_dim, batch_dim)
+    verify_equivalence(gm, res, xd, hops=[1, res.min_hop, 2 * res.min_hop + 1], ...)
+    verify_equivalence(gm, res, xd, chunk_sizes=data.draw(chunk_sizes(L, res.min_hop)), ...)
+```
+
+What `models()` varies are the layout, batch, channels, lengths from 30 to 150, and how layers like conv, pool, causal conv, crop, GRU and transposed conv are chained. `chunk_sizes` is biased toward sizes prone to off-by-one-frame errors, such as 0, 1, min hop minus 1, min hop plus 1, and the whole sequence.
+
+Things besides the output are measured directly in `tests/test_analysis_empirical.py`. The receptive field is measured with gradients over 48 random inputs, checking which input frames output frame $j$ has gradients for; the measured range must not exceed the $[jS + a, jS + b]$ the analysis gives. One input is not enough: a dead ReLU, or a cell a max pool did not pick, has no gradient on that input. State is measured by counting the bytes the runner really holds and comparing with the report.
+The independent reference is in `tests/test_receptive_field_reference.py`. It ports several backbones from the receptive-field table Google published to PyTorch, and requires the computed receptive field, stride and padding to match the table exactly.
+
+## Common misconception: a property test passing thousands of examples proves it is right
+
+It does not. Hypothesis can only search within what its generators can draw. `models()` crops at most 3 frames and generates lengths of at most 150 frames; it cannot produce a single model outside that range.
+The `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` of [4-8](08_state_spec.qmd) is outside that range. With the whole test suite passing, streaming this model on a 400-frame input fed 1 frame at a time would still return 1 frame too few (`offline (1, 1, 300) vs stream (1, 1, 299)`).
+So every layer of defence has to state clearly what it has tried and what it has not. An error found outside the range tried goes first into the list of known defects, and then the generators' range is widened to cover it.
+
+## Takeaway
+
+> The offline model is a ready-made answer, but it only answers the examples you ask about. So the tool's tests have the computer generate examples, measure in places other than the output, and find answers that have not been through the tool, and every layer can say what it has not tried.
+
+With that, Chapter 4 has covered how the tool converts, how it is extended and how it is checked. When the two converted graphs are handed on, through quantization, fixed shapes or export to another backend, what else comes up? That is the business of [Chapter 5](../05_deploy/index.qmd).

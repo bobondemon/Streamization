@@ -1,0 +1,177 @@
+---
+title: "5-2 | Is it still the same after quantization?"
+---
+
+The GTCRN core of [5-1](01_adapt.qmd) streams the same as offline. Now quantize it to int8 and stream it, comparing on the 824 recordings of the VoiceBank-DEMAND test set. PESQ is a speech quality score, higher is better; SNR is the energy ratio of signal to error, larger is closer:
+
+| Comparison | Result |
+|---|---|
+| float offline | PESQ 2.872 |
+| quantized offline | PESQ 1.479 |
+| quantized streaming | PESQ 1.479; compared with the quantized offline, only 335 recordings bit-identical, SNR median 52.5 dB, worst 14.9 dB |
+
+This table raises two questions. Which row should the stream be compared with, the float offline or the quantized offline? And compared with the quantized offline, why are 489 recordings still not bit-identical: is the stream wrong?
+
+## Intuition: quantization swaps in another model
+
+[Quantization](index.qmd#def-quantization) rounds every number to the nearest step, so what is computed changes. Just as 5-1 replaced the standard deviation with a running estimate, quantization swaps in another model, only by a standard procedure.
+What the tool guarantees is that the stream equals the offline of **the model given to it**. Given the quantized model, the reference is the quantized offline. So the error splits into two parts:
+
+- float offline → quantized offline is caused by **quantization**, and is the quantization method's responsibility.
+- quantized offline → quantized stream is caused by **streaming**, and is the tool's responsibility.
+
+Comparing the stream directly with float mixes the two. In the table above, PESQ falling from 2.872 to 1.479 is entirely quantization's doing (the int8 stream and the int8 offline score the same). Conversely, if the stream really were a little wrong, that error would be buried in the quantization error and go unseen.
+
+As for those 489 recordings, we first need to see where quantized computation rounds.
+
+## Definitions
+
+[quantization parameters]{.term #def-qparams}
+: scale and zero point. A float value $x$ is quantized to the integer $q = \mathrm{round}(x / \text{scale}) + \text{zero point}$ (clamped to −128 or 127 beyond the int8 range), and restored as $x' = (q - \text{zero point}) \times \text{scale}$. "One step" is the scale.
+
+[q/dq]{.term #def-qdq}
+: A pair of nodes that `convert_pt2e` leaves in the graph: quantize rounds a float to an integer, and dequantize turns the integer back into a float. The ops between two q/dq pairs still compute in float, as in dequantize → conv → quantize. So rounding happens only at quantize.
+
+[calibration]{.term #def-calibration} and [observer]{.term #def-observer}
+: Calibration runs a batch of representative data through the model to decide the quantization parameters. An observer is a module that `prepare_pt2e` inserts into the graph, recording statistics such as the minimum and maximum seen on every forward.
+
+[PT2E]{.term #def-pt2e}
+: PyTorch's quantization flow, built on the graph from [export](../04_automation/01_capture.qmd#def-export). `prepare_pt2e` inserts observers into the graph; after running the calibration data, `convert_pt2e` replaces the observers with quantize and dequantize.
+
+[integer state]{.term #def-int-state}
+: A state that stores integers rather than floats. If a [FIFO](../02_one_op/02_fifo.qmd#def-fifo)'s input comes straight from a dequantize, it stores the integers from before the dequantize, and dequantizes only after joining the new chunk.
+
+## How the tool sees quantization ops
+
+With constant quantization parameters, quantize and dequantize each compute frame by frame, so along the time axis they are [pointwise](../02_one_op/01_window.qmd#def-pointwise), with no state.
+**Dynamic quantization** is different. It computes the scale on every forward from the whole tensor, time included: the same problem as the whole-input standard deviation of 5-1. The tool refuses:
+
+```text
+UnsupportedOpError: node 'choose_qparams_tensor': dynamic per-tensor quantization takes its scale
+from the whole sequence (time included); use static quantization or per-token dynamic quantization
+```
+
+Calibration itself can also be fed piece by piece. The question then is whether the statistics an observer records depend on the chunking. The minimum and maximum do not: the minimum of each piece's minimum is the minimum of the whole. Past the first layer, though, the values an observer sees are themselves computed piece by piece and may differ in the last bit from computing everything at once, so the calibrated quantization parameters may also differ in the last bit, rather than being guaranteed bit-identical.
+A moving average averages once per call, so the finer the chunking, the more averaging steps, and the result differs. The tool accepts min/max and refuses moving averages:
+
+```text
+UnsupportedOpError: node 'activation_post_process_0': a moving-average observer weights each call
+equally, so its statistic depends on the chunking; calibrate offline, or streamize the convert_pt2e graph
+```
+
+The histogram observer is refused too: it re-bins when its range grows.
+
+## Picture: a state stored as int8
+
+Take a model small enough to work by hand. The input goes through q/dq, then a conv ($k=3$, $p=1$, weights `0.5 1 0.5`, no bias), then q/dq on the output, and finally a max pool ($k=3$, $s=1$, $p=1$). Each of the two layers has a FIFO, storing different things:
+
+```{dot}
+//| label: fig-int-state
+//| fig-cap: "The small model's two FIFOs. The conv's FIFO input comes straight from a dequantize, so it stores the int8 from before it and dequantizes after joining the new chunk; the max pool pads with −∞, which int8 cannot represent, so it can only store float."
+//| fig-width: 6
+//| fig-height: 2.4
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.25; ranksep=0.5;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=14, margin="0.12,0.06"];
+  edge [color="#57606a", arrowsize=0.7];
+  q1 [label="x → quantize\nscale 0.01"];
+  f1 [label="FIFO\nint8, 2 frames\ninitial content 0", fillcolor="#dafbe1", color="#1a7f37"];
+  d1 [label="dequantize"];
+  c [label="conv\nk=3", fillcolor="#ddf4ff", color="#0969da"];
+  q2 [label="quantize\nscale ≈ 0.0165"];
+  d2 [label="dequantize"];
+  f2 [label="FIFO\nfloat32, 2 frames\ninitial content −∞", fillcolor="#fff1e5", color="#bc4c00"];
+  p [label="max pool\nk=3 → y", fillcolor="#ddf4ff", color="#0969da"];
+  {rank=same; q1 -> f1 -> d1 -> c;}
+  {rank=same; q2 -> d2 -> f2 -> p;}
+  q1 -> q2 [style=invis];
+  c -> q2 [constraint=false];
+}
+```
+
+A FIFO just stores the frames it receives and later hands them over unchanged, computing nothing. Storing integers and dequantizing just before handing them over gives the conv bit-identical values to storing the dequantized floats. The only difference is size: int8 is a quarter of float32.
+
+## By hand
+
+The calibration data ranges from −1.28 to 1.27. The min/max observer gives a scale of $2.55 / 255 = 0.01$ and a zero point of $-128 - \mathrm{round}(-1.28 / 0.01) = 0$. The weights are quantized to int8 too: 0.5 becomes $64 / 127 \approx 0.504$.
+
+First feed `0.30 -0.52 1.00`:
+
+1. The input is quantized to `30 -52 100`.
+2. The conv has to look 1 frame to the right, so this call can compute frames 0 and 1. Frame 1 is $0.504 \times 0.30 - 0.52 + 0.504 \times 1.00 \approx 0.135$. The output scale is about 0.0165, $0.135 / 0.0165 \approx 8.2$, rounded to 8 steps and restored as 0.1322. Without quantization it would be 0.13.
+3. The conv's FIFO keeps the last 2 frames, storing `-52 100`: 2 bytes, versus 8 bytes as float. Its initial content is the padding 0.0, which quantizes exactly to the zero point 0.
+4. The max pool's FIFO stores the floats `0.0331 0.1322`. Its padding is −∞, which int8 does not have, so it stays float.
+
+Feeding the whole of `0.30 -0.52 1.00 0.24 -0.06 0.77` 3 frames at a time, the joined output is bit-identical to the quantized offline, and at most 0.0038 from the float offline. With an example input of batch 2, the report's keeping buffer is 20 bytes; with `int_state=False`, storing every state as float, it is 32 bytes, and the two outputs are bit-identical.
+
+## Why it is not bit-identical
+
+The small model is bit-identical, yet GTCRN has only 335 such recordings. The difference is the float computation between [q/dq](#def-qdq) pairs.
+When streaming, the length of input each conv gets per call differs from computing everything at once, which may change the order of its internal additions, so the float results differ in the last few bits. Most of the time this tiny difference disappears after rounding. But when the value before rounding falls exactly midway between two steps, the two sides may round to different steps.
+
+A 64-channel conv ($k=5$), input 2 × 8000 frames, fed 1 frame at a time (the first part of `examples/gtcrn_pt2e_rounding.py`):
+
+| | Result |
+|---|---|
+| before rounding (float) | not bit-identical to offline; at most 2.1e-6 apart |
+| after rounding (int8) | 4 of 1,024,000 outputs differ, each by exactly one step |
+| $x / \text{scale}$ of one of them | offline −15.5000029, stream −15.4999952, rounding to −16 and −15 respectively |
+
+GTCRN has 167 quantize nodes. If a recording rounds to a different step at any single place, the later layers get different inputs, the GRU carries it on to later frames, and the whole recording is no longer bit-identical.
+Whether this is a streaming error can be checked directly on GTCRN. Take every quantize node's value before rounding, run once streaming and once offline, and find the nodes whose upstream quantize nodes all agree but which themselves round to different steps: the sources of the differences (the second part of the same example). This time recordings are run one at a time, while the table at the start computed 16 together, so the number of bit-identical recordings differs:
+
+| | Result |
+|---|---|
+| 824 recordings | 503 bit-identical, 321 different |
+| the 321 different ones | 1 to 2 sources each, 324 in all, with 361 values rounding to a different step |
+| those 361 values | every one off by exactly one step, at most 0.00026 of a step from the midpoint before rounding |
+
+Every difference starts from a value that falls right between two steps; every other node rounding to a different step already had a differing upstream. So these are all rounding, not streaming errors. In the table at the start, the PESQ, STOI and SI-SNR of the 824 recordings are also the same as the quantized offline's, to the digits the report prints.
+
+For every recording to be bit-identical, the way every call computes has to be completely fixed; that is a matter for handing it to a backend in [5-3](03_backend.qmd).
+
+## What it looks like in code
+
+From export to the quantized stream (`examples/pt2e_crnn.py`, `main`). Calibration streams too, feeding one piece at a time:
+
+```python
+gm = export_for_streaming(model, x, time_dim=-1)
+prepared = prepare_pt2e(gm, quantizer)      # insert observers
+cal_stream = streamize(prepared, x)         # observers that depend on chunking are refused here
+for utt in calib:
+    stream(cal_stream, utt, cal_stream.hop, 2)
+quantized = convert_pt2e(prepared)          # observers replaced by q/dq
+result = streamize(quantized, x)            # int_state=True is the default
+```
+
+Which states store integers (`streamization/analysis.py`, `_assign_int_states`). Only three kinds of state, which store frames and hand them over unchanged, are switched: a window's FIFO, a merge's [delay line](../03_network/03_branches.qmd#def-delay-line), and the frames a tail crop [holds](../02_one_op/04_output.qmd#def-hold); and the padding value must have an exactly corresponding integer.
+
+```python
+for st in states:
+    if st.role == "fifo" and spec.kind is Kind.WINDOW:
+        src, pad = ..., spec.pad_value
+    elif st.role == "hold" and spec.kind is Kind.CROP_TAIL:
+        src, pad = ..., 0.0
+    elif st.role == "sync":
+        src, pad = ..., 0.0
+    else:
+        continue                        # a transposed conv's tail and an RNN's hidden state are computed
+    dec = decoder_of(src, infos, gm)    # is src a dequantize with constant parameters?
+    init = dec.encode(pad) if dec is not None else None
+    if init is None:
+        continue                        # e.g. −∞: stays float
+    st.dtype, st.init_value = dec.dtype, init
+```
+
+The quantized GTCRN has 48 states, 28 of which are stored as int8.
+
+## Common misconception: storing a state as int8 quantizes it once more
+
+It does not. Only frames that were already turned from integers are stored as integers. They were rounded by quantize before entering the FIFO, and dequantize just multiplies by the scale; storing the integer and multiplying later gives the same float, with no extra rounding. With the small model above, `int_state=True` and `False` give bit-identical outputs for hops of 1, 3 and 7 frames.
+A transposed conv's [tail](../02_one_op/04_output.qmd#def-tail) stores half-summed outputs, and an RNN's [hidden state](../02_one_op/03_recurrence.qmd#def-hidden-state) is a computed value. Neither is a frame handed straight over by a dequantize, so storing them as integers really would round once more, and the tool does not switch them.
+
+## Takeaway
+
+> Quantization swaps in another model, so the stream must be compared with the **quantized offline**. Between q/dq pairs it still computes in float, and the chunking can make a value right between two steps round to a different step, so differences come in whole steps. States that only store and never compute can be stored as int8 without changing a single bit.
+
+To hand the quantized stream to a backend on the device, it still has to become graphs of fixed shape, and the backend rounds differently from PyTorch. How that is done, and when it can be bit-identical, is the business of [5-3](03_backend.qmd).

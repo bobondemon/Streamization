@@ -1,0 +1,187 @@
+---
+title: "4-5 | Where the rules live, and which one wins"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ② understand each op.** This page covers who fills in each node's spec and where they are found; why it would rather refuse when no spec can be filled in is the business of 4-6.
+:::
+
+[4-4](04_spec.qmd) settled what describes an op: a spec. But a spec does not grow by itself. Seeing a node in the graph that calls `nn.Conv1d`, some piece of code has to read its kernel size, stride and padding, and fill them into a `WINDOW` with $w=3, s=1, p_l=p_r=1$.
+
+Where is that code written? Seeing a node, how does the tool find it? And if two pieces of code both claim to handle this op, which one is followed?
+
+## Intuition: a lookup table
+
+The pipeline itself knows no ops. For each node it does one thing: see whether the node calls a function, a method or a module, look up what it calls in the matching table, find a function, call it, and get back a spec. All knowledge about ops lives in the tables, apart from the pipeline.
+
+Keeping them apart has three benefits:
+
+- **Adding an op means adding a row to a table.** As 4-4 said, later steps know only the 11 Kinds, so no step of the pipeline has to change.
+- **Users can add rows too.** An op of your own is registered in your own code, without changing streamization ([4-12](12_extend.qmd)).
+- **Not found means not known.** The tool does not guess that an unfamiliar op is pointwise; it raises an error naming the node (4-6).
+
+The complication is that the same op may be registered several times. `torch.reshape`, for example, is both in a big list of "these only move dimensions around" and has a piece of code written just for it; a user may also think a built-in rule is wrong and register it again. So every registration states its level, and at lookup **the lower level wins**:
+
+| Level | Who | Why it is placed here |
+|---|---|---|
+| 10 | the user | users know their own models best and must be able to override the built-ins |
+| 20 | explicit refusal | ops known not to stream must not be overridden by general rules |
+| 30 | built-in | each op's own rule, which looks at its arguments |
+| 40 | broad lists | classify dozens of ops at once as pointwise or layout; coarser |
+
+Within the same level, the later registration wins. With levels, the result does not depend on the order of registration.
+
+## Definitions
+
+[handler]{.term #def-handler}
+: The function found in the table. It reads a node and returns a fresh spec, or refuses. One handler usually covers a whole family of spellings; `torch.conv1d` and `F.conv1d`, for example, share one.
+
+[`NodeCtx`]{.term #def-nodectx}
+: The only argument a handler gets, holding what it needs to decide: the node itself and its arguments, the module it calls, the specs already filled in for its input nodes, and the shapes from the three probes of 4-3.
+
+[registry]{.term #def-registry}
+: The table. It is split into three, by whether the node calls a function, a method or a module.
+
+[priority]{.term #def-priority}
+: The level attached to each registration: the 10, 20, 30, 40 of the table above.
+
+## Picture: one lookup
+
+```{dot}
+//| label: fig-lookup
+//| fig-cap: "How one node is looked up. Inputs, constants and outputs need no lookup: an input gets `POINTWISE` or `CONST` depending on whether it has a time axis, and a constant is always `CONST`. The other three kinds look up different tables by the node's kind, and raise an error if nothing is found. The module table matches with `isinstance`, so subclasses are found too."
+//| fig-width: 6
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.4;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=15, color="#8c959f", margin="0.18,0.08"];
+  edge [fontname="Courier", fontsize=13, color="#8c959f", arrowsize=0.6];
+  N [label="a node"];
+  K [label="node kind", shape=diamond];
+  P [label="no lookup\nspec given directly"];
+  TM [label="module table\nmatched by isinstance", color="#0969da"];
+  TF [label="function table\nlooked up by the object called", color="#0969da"];
+  TH [label="method table\nlooked up by name", color="#0969da"];
+  F [label="found?", shape=diamond];
+  H [label="handler(ctx)\nreturns a spec or refuses", color="#1a7f37"];
+  E [label="UnsupportedOpError", color="#cf222e"];
+  N -> K;
+  K -> P [label=" placeholder\l get_attr\l output\l"];
+  K -> TM [label=" call_module"];
+  K -> TF [label=" call_function"];
+  K -> TH [label=" call_method"];
+  TM -> F; TF -> F; TH -> F;
+  F -> H [label=" yes", fontname="Helvetica"];
+  F -> E [label=" no", fontname="Helvetica"];
+}
+```
+
+The node kinds are the six in the table of [4-1](01_capture.qmd) (`placeholder`, `get_attr`, ..., `call_method`). The graph is looked up node by node in order, so when a node's turn comes, all its inputs already have specs. That is how 4-4's `x + conv(x)` comes out as `SYNC` and `x + 1` as `POINTWISE`: the handler sees in `NodeCtx` how many of the inputs carry a time axis.
+
+## By hand: looking up three nodes
+
+**A conv.** `nn.Conv1d` is a `call_module`, so the module table is consulted, and the conv handler is found. It reads kernel size 3, stride 1, dilation 1 and padding 1 from the module, and fills in a `WINDOW` with $w = 1 \cdot (3-1) + 1 = 3$, $s=1$, $p_l=p_r=1$. If `padding_mode` is not zero padding, it refuses.
+
+**A ReLU.** `torch.relu` is a `call_function`, so the function table is consulted. It is registered only in a broad list, and gets the generic pointwise handler.
+
+**A reshape.** `torch.reshape` is registered twice:
+
+```text
+torch.reshape registered: layout_spec (priority 40), _view (priority 30)
+```
+
+Once in a broad list, with the generic handler `layout_spec`; once with a built-in handler written just for it, `_view`. The lower level wins, so reshape uses `_view`.\
+The two differ in more than name. The broad list's handler only answers `LAYOUT`; the built-in `_view` first checks whether the reshape merges the time axis with the batch or another dimension, and also notes that "the time length in the new shape must be replaced, when streaming, by this chunk's length". The dedicated rule looks more closely, so it ranks ahead of the broad list.
+
+**When nothing is found.** `torch.logit` is not registered:
+
+```text
+UnsupportedOpError: node 'logit': unknown function logit; use register_pointwise() if it is pointwise along time
+```
+
+It really is pointwise, and registering it as the error message says makes the conversion work:
+
+```python
+from streamization.registry import register_pointwise
+register_pointwise(torch.logit)   # at the user's level
+```
+
+`register_pointwise` is the simplest kind, used only to declare pointwise. An op that is not pointwise needs a handler of your own, registered with `register_handler` or `@handler_for`, together with the other half that tells the tool how to compute; that is the business of [4-12](12_extend.qmd).
+
+## The user has the last word, even when wrong
+
+Whatever is registered with `register_pointwise`, `register_handler` or `@handler_for` is at the user's level (10) by default. This level comes first, overriding even the built-in refusals. That is deliberate, but it also means the tool no longer checks whether what you said is right. `x.flip(-1)` would normally be refused (`operates along the time axis (not streamable)`); force it to register as pointwise:
+
+```python
+register_pointwise("flip")    # wrong: it has to see the last frame
+runner = streamize(model, x).runner()   # x is 1 to 8
+```
+
+The conversion goes through, because flip does not change the length, and the probes of [4-3](03_probe.qmd) see no problem. But fed 4 frames at a time, each piece is reversed on its own:
+
+```text
+offline:   8 7 6 5 4 3 2 1
+streaming: 4 3 2 1 | 8 7 6 5
+```
+
+So after registering an op yourself, compare a few chunkings with `verify_equivalence` from [1-2](../01_problem/02_contract.qmd). In this example it reports `mismatch at hop=chunks: max abs err 4.0`.
+
+## Common misconception: registering a custom module means its handler gets used
+
+A custom `nn.Module` does not become a single node in the graph by default. The tracing of [4-1](01_capture.qmd) walks into its `forward` and records its operations one by one. For example, with
+
+```python
+class Logit(nn.Module):
+    def forward(self, x):
+        return torch.logit(x)
+```
+
+even after `register_pointwise(Logit)`, the error is still about the node inside: `node 'logit': unknown function logit`. Lookup only ever finds `torch.logit`; the `Logit` row never gets a chance to be used.
+For its handler to take effect, tracing has to treat it as one block and not walk in, so that the graph contains a `call_module` node calling it. How to do that is the business of [4-12](12_extend.qmd).
+
+## What it looks like in streamization
+
+`extract` in `streamization/registry/core.py` is @fig-lookup:
+
+```python
+def extract(ctx, reg=None):
+    ...
+    if n.op == "call_module":
+        m = ctx.module
+        h = reg.lookup_module(m)
+        if h is None:
+            raise ctx.err(f"unknown module type ...")
+        return h(ctx)
+    if n.op == "call_function":
+        h = reg.lookup_function(n.target)
+        ...
+```
+
+Handlers are grouped by op family under `streamization/registry/handlers/`, and each file registers itself in the tables with `install(reg)`. The conv's is in `window.py`:
+
+```python
+def _conv_module(nd):
+    def h(ctx):
+        a, t = single_time_input(ctx)  # the input carrying the time axis
+        m = ctx.module
+        ...                     # time is kernel dim ki
+        k = m.kernel_size[ki]
+        s = m.stride[ki]
+        d = m.dilation[ki]
+        ...                     # 'same' and 'valid' are computed separately
+        pl = pr = m.padding[ki]
+        return window_spec(ctx, t, k, s, d, pl, pr, ...)
+    return h
+
+def install(reg):
+    reg.module(nn.Conv1d, _conv_module(1))   # built-in by default, 30
+    ...
+```
+
+Comparing levels is a single line in `Registry._put` in `streamization/registry/tables.py`: if the new registration's level is lower than or equal to the old one's, it replaces it.
+
+## Takeaway
+
+> The pipeline knows no ops: it picks a table by the node's kind, looks up what the node calls, and the handler found fills in the spec. When an op is registered several times the lower level wins, and the user comes first, so the tool does as the user says even when the user is wrong.
+
+When nothing is found, or the handler decides after looking at the arguments that it cannot be done, the tool refuses. Why it would rather refuse than guess, and what kinds of refusal there are, is the business of 4-6.

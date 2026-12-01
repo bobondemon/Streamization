@@ -1,0 +1,270 @@
+---
+title: "Appendix | Glossary and formulas"
+---
+
+This page teaches nothing new. The glossary lists every term defined in the five chapters, in chapter order and in order of appearance; click a term to jump to its definition, or the "Where" column to jump to its page. The formula tables collect the formulas derived or used earlier, also in chapter order.
+To find a particular term, your browser's in-page search (Ctrl+F or Cmd+F) is quickest.
+
+## Glossary
+
+### Overview
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [Model](index.qmd#def-model) | a sequence of computations | [Overview](index.qmd) |
+| [op](index.qmd#def-op) | one computation in a model, such as one convolution or one addition | [Overview](index.qmd) |
+| [Time axis](index.qmd#def-time) | the dimension of the data that stands for order | [Overview](index.qmd) |
+| [frame](index.qmd#def-frame) | one step along the time axis | [Overview](index.qmd) |
+| [Sequence](index.qmd#def-seq) | many frames in a row | [Overview](index.qmd) |
+| [Offline](index.qmd#def-offline) | the whole sequence fed to the model at once, all outputs back at once | [Overview](index.qmd) |
+| [Chunk](index.qmd#def-chunk) | a short contiguous piece of a sequence | [Overview](index.qmd) |
+| [Streaming](index.qmd#def-streaming) | feed one chunk at a time, output when computed, then wait for the next | [Overview](index.qmd) |
+:::
+
+### Chapter 1 Why not just cut it up and run
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [cut](01_problem/index.qmd#def-cut) | where two chunks meet | [Chapter 1 overview](01_problem/index.qmd) |
+| [batch](01_problem/index.qmd#def-batch) | how many sequences are processed at once | [Chapter 1 overview](01_problem/index.qmd) |
+| [channel](01_problem/index.qmd#def-channel) | how many numbers each frame has | [Chapter 1 overview](01_problem/index.qmd) |
+| [conv (convolution)](01_problem/index.qmd#def-conv) | each output frame is a weighted sum of a few nearby input frames | [Chapter 1 overview](01_problem/index.qmd) |
+| [bias](01_problem/index.qmd#def-bias) | a constant added on top of a conv's weighted sum | [Chapter 1 overview](01_problem/index.qmd) |
+| [kernel size](01_problem/index.qmd#def-kernel) | how many frames a conv looks at each time | [Chapter 1 overview](01_problem/index.qmd) |
+| [padding](01_problem/index.qmd#def-padding) | values added outside the sequence where neighbours are missing at its ends | [Chapter 1 overview](01_problem/index.qmd) |
+| [`streamize`](01_problem/index.qmd#def-streamize) | the entry point of the conversion; returns a streaming model and a report | [Chapter 1 overview](01_problem/index.qmd) |
+| [runner](01_problem/index.qmd#def-runner) | runs the streaming model piece by piece and keeps what must be remembered between calls | [Chapter 1 overview](01_problem/index.qmd) |
+| [feed](01_problem/index.qmd#def-feed) | give the runner a chunk and get back the output already settled | [Chapter 1 overview](01_problem/index.qmd) |
+| [flush](01_problem/index.qmd#def-flush) | tell the runner the sequence has ended and get back the rest of the output | [Chapter 1 overview](01_problem/index.qmd) |
+| [state](01_problem/01_boundary.qmd#def-state) | the information a streaming model keeps between two calls | [1-1](01_problem/01_boundary.qmd) |
+| [hand-written version](01_problem/01_boundary.qmd#def-handwritten) | the streaming program in 1-1 written without the tool, with our own loop and state | [1-1](01_problem/01_boundary.qmd) |
+| [chunking](01_problem/02_contract.qmd#def-chunking) | which chunks a sequence is split into | [1-2](01_problem/02_contract.qmd) |
+| [chunk invariance](01_problem/02_contract.qmd#def-chunk-invariance) | the streaming model's joined outputs are the same under every chunking | [1-2](01_problem/02_contract.qmd) |
+| [empty chunk](01_problem/02_contract.qmd#def-empty-chunk) | a chunk with no frames at all | [1-2](01_problem/02_contract.qmd) |
+| [exact](01_problem/02_contract.qmd#def-exact) | for any input and any chunking, the joined stream equals offline | [1-2](01_problem/02_contract.qmd) |
+| [tolerance](01_problem/02_contract.qmd#def-tolerance) | the range a check treats as rounding, counting values as equal | [1-2](01_problem/02_contract.qmd) |
+:::
+
+### Chapter 2 What one op has to remember
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [pointwise](02_one_op/01_window.qmd#def-pointwise) | output frame j is determined by input frame j alone | [2-1](02_one_op/01_window.qmd) |
+| [window](02_one_op/01_window.qmd#def-window) | each output frame looks only at a fixed-length stretch of input, shifting right step by step | [2-1](02_one_op/01_window.qmd) |
+| [pool](02_one_op/01_window.qmd#def-pool) | the average or the maximum over a window | [2-1](02_one_op/01_window.qmd) |
+| [stride](02_one_op/01_window.qmd#def-stride) | how many frames the window moves right for the next output frame | [2-1](02_one_op/01_window.qmd) |
+| [dilation](02_one_op/01_window.qmd#def-dilation) | how many frames apart two neighbouring frames read by a window are | [2-1](02_one_op/01_window.qmd) |
+| [window width](02_one_op/01_window.qmd#def-window-width) | how many frames a window spans end to end, $w = d(k-1)+1$ | [2-1](02_one_op/01_window.qmd) |
+| [left and right padding](02_one_op/01_window.qmd#def-side-padding) | frames padded at the start and at the end, $p_l$ and $p_r$ | [2-1](02_one_op/01_window.qmd) |
+| [FIFO](02_one_op/02_fifo.qmd#def-fifo) | a first-in, first-out buffer; the state of window-like ops | [2-2](02_one_op/02_fifo.qmd) |
+| [initial content](02_one_op/02_fifo.qmd#def-initial-content) | the $p_l$ frames in a FIFO before streaming starts | [2-2](02_one_op/02_fifo.qmd) |
+| [consume](02_one_op/02_fifo.qmd#def-consume) | drop frames from the left of a FIFO | [2-2](02_one_op/02_fifo.qmd) |
+| [recurrence](02_one_op/03_recurrence.qmd#def-recurrence) | each step uses only the previous step's result and this frame's input | [2-3](02_one_op/03_recurrence.qmd) |
+| [hidden state](02_one_op/03_recurrence.qmd#def-hidden-state) | the fixed-size summary handed down step by step in a recurrence | [2-3](02_one_op/03_recurrence.qmd) |
+| [RNN](02_one_op/03_recurrence.qmd#def-rnn) | a recurrence whose function is learned, such as GRU or LSTM | [2-3](02_one_op/03_recurrence.qmd) |
+| [scan](02_one_op/03_recurrence.qmd#def-scan) | a recurrence whose output is the hidden state itself, such as cumsum | [2-3](02_one_op/03_recurrence.qmd) |
+| [exponential moving average (EMA)](02_one_op/03_recurrence.qmd#def-ema) | an exponential moving average built from a scan | [2-3](02_one_op/03_recurrence.qmd) |
+| [upsample](02_one_op/04_output.qmd#def-upsample) | each frame copied into $f$ frames | [2-4](02_one_op/04_output.qmd) |
+| [crop](02_one_op/04_output.qmd#def-crop) | cutting off the start or end along the time axis | [2-4](02_one_op/04_output.qmd) |
+| [transposed conv](02_one_op/04_output.qmd#def-transposed-conv) | a conv where each input frame lays down $s$ output frames | [2-4](02_one_op/04_output.qmd) |
+| [overlap-add](02_one_op/04_output.qmd#def-overlap-add) | adding up where the ranges a transposed conv covers overlap | [2-4](02_one_op/04_output.qmd) |
+| [tail](02_one_op/04_output.qmd#def-tail) | output frames whose values are not fully added up yet | [2-4](02_one_op/04_output.qmd) |
+| [hold](02_one_op/04_output.qmd#def-hold) | frames whose values are settled but may be cut at the end, held back for now | [2-4](02_one_op/04_output.qmd) |
+| [drop](02_one_op/04_output.qmd#def-drop) | a count of how many frames at the start still have to be dropped | [2-4](02_one_op/04_output.qmd) |
+| [attention](02_one_op/05_history.qmd#def-attention) | each frame compares its query with other frames' keys and takes a weighted sum of their values | [2-5](02_one_op/05_history.qmd) |
+| [softmax](02_one_op/05_history.qmd#def-softmax) | turns a set of scores into positive weights summing to 1 | [2-5](02_one_op/05_history.qmd) |
+| [mask](02_one_op/05_history.qmd#def-mask) | says which frames each frame may look at | [2-5](02_one_op/05_history.qmd) |
+| [window attention](02_one_op/05_history.qmd#def-window-attention) | attention where frame j looks only $P$ frames back and $F$ frames ahead | [2-5](02_one_op/05_history.qmd) |
+| [absolute position encoding](02_one_op/05_history.qmd#def-absolute-pe) | adds a vector for "which frame this is" to the input | [2-5](02_one_op/05_history.qmd) |
+| [frame counter](02_one_op/05_history.qmd#def-frame-counter) | an integer state counting the frames received so far | [2-5](02_one_op/05_history.qmd) |
+| [RoPE](02_one_op/05_history.qmd#def-rope) | a position encoding rotating query and key by the frame index | [2-5](02_one_op/05_history.qmd) |
+| [relative position bias](02_one_op/05_history.qmd#def-relative-bias) | adds to an attention score a value depending only on how many frames apart | [2-5](02_one_op/05_history.qmd) |
+:::
+
+### Chapter 3 What happens when ops are chained
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [graph](03_network/01_coordinates.qmd#def-graph) | the model drawn as a picture, each op a node | [3-1](03_network/01_coordinates.qmd) |
+| [node](03_network/01_coordinates.qmd#def-node) | a point in a graph: an op, or the input or output | [3-1](03_network/01_coordinates.qmd) |
+| [cumulative stride](03_network/01_coordinates.qmd#def-cumulative-stride) | how many frames the original input advances for each frame a node's output advances | [3-1](03_network/01_coordinates.qmd) |
+| [anchor](03_network/01_coordinates.qmd#def-anchor) | the position in the original input that output frame j of a node corresponds to | [3-1](03_network/01_coordinates.qmd) |
+| [$[S, a, b]$](03_network/01_coordinates.qmd#def-sab) | which stretch of the original input output frame j reads | [3-1](03_network/01_coordinates.qmd) |
+| [RF (receptive field)](03_network/01_coordinates.qmd#def-rf) | how many original input frames one output frame reads in all, $b - a + 1$ | [3-1](03_network/01_coordinates.qmd) |
+| [lookahead](03_network/01_coordinates.qmd#def-lookahead) | frames waited for past the anchor, $\max(b, 0)$ | [3-1](03_network/01_coordinates.qmd) |
+| [$N(T)$](03_network/02_counts.qmd#def-nt) | frames a node has returned in total once the original input has received its first $T$ frames | [3-2](03_network/02_counts.qmd) |
+| [emission delay](03_network/02_counts.qmd#def-emission-delay) | once the original input reaches the anchor, how many more frames before it is returned | [3-2](03_network/02_counts.qmd) |
+| [ground truth label](03_network/02_counts.qmd#def-label) | the correct answer for each frame of the original input | [3-2](03_network/02_counts.qmd) |
+| [causal model](03_network/02_counts.qmd#def-causal) | the output predicting frame j uses only data up to frame j | [3-2](03_network/02_counts.qmd) |
+| [branch](03_network/03_branches.qmd#def-branch) | each path taken after a graph forks | [3-3](03_network/03_branches.qmd) |
+| [merge](03_network/03_branches.qmd#def-merge) | the node where branches meet, such as + | [3-3](03_network/03_branches.qmd) |
+| [delay line](03_network/03_branches.qmd#def-delay-line) | the FIFO a merge keeps for a branch that arrives early | [3-3](03_network/03_branches.qmd) |
+| [centre-aligned](03_network/03_branches.qmd#def-centre-aligned) | all branches of a merge have the same midpoint of $[a, b]$ | [3-3](03_network/03_branches.qmd) |
+| [hop](03_network/04_steady.qmd#def-hop) | original input frames fed per call | [3-4](03_network/04_steady.qmd) |
+| [min hop](03_network/04_steady.qmd#def-min-hop) | the smallest hop making every node eventually return the same whole number of frames per call | [3-4](03_network/04_steady.qmd) |
+| [warm-up](03_network/04_steady.qmd#def-warm-up) | the first few calls, while states are still growing | [3-4](03_network/04_steady.qmd) |
+| [steady state](03_network/04_steady.qmd#def-steady-state) | after warm-up, counts and state sizes no longer change from call to call | [3-4](03_network/04_steady.qmd) |
+| [keeping buffer](03_network/04_steady.qmd#def-keeping-buffer) | memory that must be kept between calls: all the states | [3-4](03_network/04_steady.qmd) |
+| [working buffer](03_network/04_steady.qmd#def-working-buffer) | the most memory taken by tensors alive at the same time during a call | [3-4](03_network/04_steady.qmd) |
+:::
+
+### Chapter 4 How the tool works it out
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [pipeline](04_automation/index.qmd#def-pipeline) | a process where each stage consumes the previous stage's product, in order | [Chapter 4 overview](04_automation/index.qmd) |
+| [tracing](04_automation/01_capture.qmd#def-tracing) | running forward once with a stand-in, recording the operations as a graph | [4-1](04_automation/01_capture.qmd) |
+| [GraphModule](04_automation/01_capture.qmd#def-graphmodule) | the module PyTorch uses to hold a graph | [4-1](04_automation/01_capture.qmd) |
+| [symbolic trace](04_automation/01_capture.qmd#def-symbolic-trace) | tracing that records at the level of modules and Python functions | [4-1](04_automation/01_capture.qmd) |
+| [export](04_automation/01_capture.qmd#def-export) | tracing down to ATen ops; the quantization flow is built on it | [4-1](04_automation/01_capture.qmd) |
+| [in-place write](04_automation/02_normalize.qmd#def-inplace) | changing a tensor's contents directly instead of producing a new tensor | [4-2](04_automation/02_normalize.qmd) |
+| [alias](04_automation/02_normalize.qmd#def-alias) | two tensors sharing the same memory | [4-2](04_automation/02_normalize.qmd) |
+| [equivalent rewrite](04_automation/02_normalize.qmd#def-equivalent-rewrite) | replacing part of a graph with another part that computes the same values for any input | [4-2](04_automation/02_normalize.qmd) |
+| [normalization](04_automation/02_normalize.qmd#def-normalize) | the collective name for all the tidying of 4-2 | [4-2](04_automation/02_normalize.qmd) |
+| [probe](04_automation/03_probe.qmd#def-probe) | running the model once for real, recording only each node's output shape | [4-3](04_automation/03_probe.qmd) |
+| [`time_dim` and `batch_dim`](04_automation/03_probe.qmd#def-time-dim) | the dimensions of a node's output standing for time and batch | [4-3](04_automation/03_probe.qmd) |
+| [`ShapeRuns`](04_automation/03_probe.qmd#def-shaperuns) | a node's shapes in the three probes and the dimensions inferred | [4-3](04_automation/03_probe.qmd) |
+| [`length_step`](04_automation/03_probe.qmd#def-length-step) | a parameter telling the tool how many frames the second probe adds | [4-3](04_automation/03_probe.qmd) |
+| [Kind](04_automation/04_spec.qmd#def-kind) | which class what a node does to time belongs to; 11 in all | [4-4](04_automation/04_spec.qmd) |
+| [`TemporalSpec`](04_automation/04_spec.qmd#def-temporal-spec) | the full description of what a node does to time | [4-4](04_automation/04_spec.qmd) |
+| [handler](04_automation/05_handler.qmd#def-handler) | a function that reads a node and returns a spec or refuses | [4-5](04_automation/05_handler.qmd) |
+| [`NodeCtx`](04_automation/05_handler.qmd#def-nodectx) | the only argument a handler gets | [4-5](04_automation/05_handler.qmd) |
+| [registry](04_automation/05_handler.qmd#def-registry) | the table from ops to handlers | [4-5](04_automation/05_handler.qmd) |
+| [priority](04_automation/05_handler.qmd#def-priority) | the level attached to a registration; the lower number wins | [4-5](04_automation/05_handler.qmd) |
+| [`UnsupportedOpError`](04_automation/06_refuse.qmd#def-unsupported-op-error) | the error when an op cannot be done, is not supported yet, or is not registered | [4-6](04_automation/06_refuse.qmd) |
+| [`AxisTrackingError`](04_automation/06_refuse.qmd#def-axis-tracking-error) | the error when the time axis is lost or a length does not match the spec | [4-6](04_automation/06_refuse.qmd) |
+| [length consistency check](04_automation/06_refuse.qmd#def-length-check) | comparing the length computed from the spec with the one the probes measured | [4-6](04_automation/06_refuse.qmd) |
+| [analysis](04_automation/07_analysis.qmd#def-analysis) | chaining every node's spec to work out the whole network's numbers | [4-7](04_automation/07_analysis.qmd) |
+| [pass](04_automation/07_analysis.qmd#def-pass) | one walk of the analysis over the graph from start to end | [4-7](04_automation/07_analysis.qmd) |
+| [`NodeInfo`](04_automation/07_analysis.qmd#def-nodeinfo) | a record per node, filled in as the pipeline goes on | [4-7](04_automation/07_analysis.qmd) |
+| [`AlignmentError`](04_automation/07_analysis.qmd#def-alignment-error) | the error when the branches of a merge have different $S$ | [4-7](04_automation/07_analysis.qmd) |
+| [frame-count simulation](04_automation/08_state_spec.qmd#def-count-simulation) | computing every node's $N(T)$ and state sizes for each $T$ | [4-8](04_automation/08_state_spec.qmd) |
+| [simulation range](04_automation/08_state_spec.qmd#def-sim-range) | how far the frame-count simulation goes | [4-8](04_automation/08_state_spec.qmd) |
+| [wait bound](04_automation/08_state_spec.qmd#def-wait-bound) $d$ | the $d$ such that after $T$ frames at least $(T - d)/S$ frames have been returned | [4-8](04_automation/08_state_spec.qmd) |
+| [`StateSpec`](04_automation/08_state_spec.qmd#def-statespec) | the spec of one state | [4-8](04_automation/08_state_spec.qmd) |
+| [state role](04_automation/08_state_spec.qmd#def-state-role) | the role a state plays in its op | [4-8](04_automation/08_state_spec.qmd) |
+| [builder](04_automation/09_builder.qmd#def-builder) | the stage that copies each node into a small run of nodes in a new graph | [4-9](04_automation/09_builder.qmd) |
+| [forward graph](04_automation/09_builder.qmd#def-forward-graph) | the graph run on every feed (`forward_gm`) | [4-9](04_automation/09_builder.qmd) |
+| [flush graph](04_automation/09_builder.qmd#def-flush-graph) | the graph run on the last call (`flush_gm`) | [4-9](04_automation/09_builder.qmd) |
+| [recipe](04_automation/10_recipe.qmd#def-recipe) | the rule for how an op computes on the joined buffer | [4-10](04_automation/10_recipe.qmd) |
+| [`EmitCtx`](04_automation/10_recipe.qmd#def-emitctx) | what the builder hands the recipe | [4-10](04_automation/10_recipe.qmd) |
+| [wrapper](04_automation/10_recipe.qmd#def-wrapper) | a thin layer wrapping the original module, with time-axis padding set to 0 | [4-10](04_automation/10_recipe.qmd) |
+| [`StreamizeResult`](04_automation/11_runtime.qmd#def-streamize-result) | what `streamize` returns | [4-11](04_automation/11_runtime.qmd) |
+| [`StaleResultError`](04_automation/11_runtime.qmd#def-stale-result-error) | the error when the source of a frozen copy has changed | [4-11](04_automation/11_runtime.qmd) |
+| [`Report`](04_automation/11_runtime.qmd#def-report) | the report in the conversion result | [4-11](04_automation/11_runtime.qmd) |
+| [register](04_automation/12_extend.qmd#def-register) | entering a handler or recipe into the registry | [4-12](04_automation/12_extend.qmd) |
+| [`scoped`](04_automation/12_extend.qmd#def-scoped) | registrations inside the block are all undone on leaving | [4-12](04_automation/12_extend.qmd) |
+| [leaf module](04_automation/12_extend.qmd#def-leaf-module) | a module tracing does not walk into, recorded whole as one node | [4-12](04_automation/12_extend.qmd) |
+| [oracle](04_automation/13_trust.qmd#def-oracle) | whatever decides the correct answer; here, the offline model | [4-13](04_automation/13_trust.qmd) |
+| [differential test](04_automation/13_trust.qmd#def-differential-test) | comparing two methods that should agree | [4-13](04_automation/13_trust.qmd) |
+| [property test](04_automation/13_trust.qmd#def-property-test) | writing a property true of all examples and letting a tool generate examples | [4-13](04_automation/13_trust.qmd) |
+| [metamorphic test](04_automation/13_trust.qmd#def-metamorphic-test) | when the answer is unknown, checking a relation that should hold between two runs | [4-13](04_automation/13_trust.qmd) |
+:::
+
+### Chapter 5 What is left before the device
+
+::: {.appendix-table}
+| Term | In one line | Where |
+|---|---|---|
+| [quantization](05_deploy/index.qmd#def-quantization) | replacing float32 with integers of fewer bits, such as int8 | [Chapter 5 overview](05_deploy/index.qmd) |
+| [backend](05_deploy/index.qmd#def-backend) | the library that actually runs the model on the device | [Chapter 5 overview](05_deploy/index.qmd) |
+| [adapter](05_deploy/01_adapt.qmd#def-adapter) | a new module reusing the original weights, rewriting only what the tool cannot read | [5-1](05_deploy/01_adapt.qmd) |
+| [glue](05_deploy/01_adapt.qmd#def-glue) | the parts left outside the adapter, handled by the caller | [5-1](05_deploy/01_adapt.qmd) |
+| [valid length](05_deploy/01_adapt.qmd#def-valid-length) | a length for which every op with stride above 1 uses up its input exactly | [5-1](05_deploy/01_adapt.qmd) |
+| [dynamic time axis](05_deploy/01_adapt.qmd#def-dynamic-time) | marking at export that the time dimension's length can vary | [5-1](05_deploy/01_adapt.qmd) |
+| [quantization parameters](05_deploy/02_quantize.qmd#def-qparams) | scale and zero point | [5-2](05_deploy/02_quantize.qmd) |
+| [q/dq](05_deploy/02_quantize.qmd#def-qdq) | the quantize and dequantize that `convert_pt2e` leaves in the graph | [5-2](05_deploy/02_quantize.qmd) |
+| [calibration](05_deploy/02_quantize.qmd#def-calibration) | running representative data to decide the quantization parameters | [5-2](05_deploy/02_quantize.qmd) |
+| [observer](05_deploy/02_quantize.qmd#def-observer) | a module recording statistics during calibration | [5-2](05_deploy/02_quantize.qmd) |
+| [PT2E](05_deploy/02_quantize.qmd#def-pt2e) | PyTorch's quantization flow built on export | [5-2](05_deploy/02_quantize.qmd) |
+| [integer state](05_deploy/02_quantize.qmd#def-int-state) | a state storing integers rather than floats | [5-2](05_deploy/02_quantize.qmd) |
+| [steady graph](05_deploy/03_backend.qmd#def-steady-graph) | `forward_gm` fixed at one hop and batch size | [5-3](05_deploy/03_backend.qmd) |
+| [warm-up graph](05_deploy/03_backend.qmd#def-warmup-graph) | the graph fixed for one warm-up call | [5-3](05_deploy/03_backend.qmd) |
+| [lowering](05_deploy/03_backend.qmd#def-lowering) | turning a fixed-shape graph into the backend's own program | [5-3](05_deploy/03_backend.qmd) |
+| [sub-pixel rewrite](05_deploy/03_backend.qmd#def-subpixel) | splitting a transposed conv into $s$ convs and interleaving them | [5-3](05_deploy/03_backend.qmd) |
+:::
+
+## Formulas
+
+Symbols follow each page's usage: $k$ is the kernel size, $s$ the stride, $d$ the dilation, $p_l$, $p_r$ the left and right padding, $w$ the window width, $L$ the input length, and $T$ the number of frames the original input has received so far.
+
+### Chapter 1
+
+::: {.appendix-table}
+| What | Formula | Where |
+|---|---|---|
+| a streamed value $\hat{y}$ and an offline value $y$ count as equal | $\lvert \hat{y} - y \rvert \le \text{atol} + \text{rtol} \cdot \lvert y \rvert$ | [1-2](01_problem/02_contract.qmd) |
+:::
+
+### Chapter 2
+
+::: {.appendix-table}
+| What | Formula | Where |
+|---|---|---|
+| window width | $w = d(k-1)+1$ | [2-1](02_one_op/01_window.qmd) |
+| the input read by output frame $j$ of a window | $x_{(j-1)s + 1 - p_l + id}$, $i = 0, 1, \dots, k-1$ | [2-1](02_one_op/01_window.qmd) |
+| a window's output length for $L$ input frames | $\left\lfloor \frac{L + p_l + p_r - w}{s} \right\rfloor + 1$ | [2-1](02_one_op/01_window.qmd) |
+| frames a window has returned after $T$ frames ($w \ge s$) | $m = \max\left(0, \left\lfloor \frac{p_l + T - w}{s} \right\rfloor + 1\right)$ | [2-2](02_one_op/02_fifo.qmd) |
+| frames in the FIFO at that point | $p_l + T - ms$ | [2-2](02_one_op/02_fifo.qmd) |
+| recurrence | $s_j = f(s_{j-1}, x_j)$ | [2-3](02_one_op/03_recurrence.qmd) |
+| a transposed conv's output length for $L$ input frames (`output_padding` 0) | $(L-1)s + w - 2p$ | [2-4](02_one_op/04_output.qmd) |
+| softmax weights | $e^{s_i} / \sum_m e^{s_m}$ | [2-5](02_one_op/05_history.qmd) |
+| score with a relative position bias | $s_{ji} = q_j \cdot k_i / \sqrt{D} + \text{bias}(i - j)$ | [2-5](02_one_op/05_history.qmd) |
+| RoPE's dot product depends only on relative position | $(R_j\, q_j) \cdot (R_i\, k_i) = q_j^\top R_{i-j}\, k_i$ | [2-5](02_one_op/05_history.qmd) |
+:::
+
+### Chapter 3
+
+::: {.appendix-table}
+| What | Formula | Where |
+|---|---|---|
+| cumulative stride (a transposed conv's $s_i$ becomes $1/s_i$) | $S = s_1 s_2 \cdots s_n$ | [3-1](03_network/01_coordinates.qmd) |
+| anchor of output frame $j$ | $(j-1)S + 1$ | [3-1](03_network/01_coordinates.qmd) |
+| $[S, a, b]$: the original input read by output frame $j$ | frames $(j-1)S + 1 + a$ to $(j-1)S + 1 + b$ | [3-1](03_network/01_coordinates.qmd) |
+| RF and lookahead | $b - a + 1$, $\max(b, 0)$ | [3-1](03_network/01_coordinates.qmd) |
+| through a window | $S' = sS$, $a' = a - p_l S$, $b' = b + (w - 1 - p_l) S$ | [3-1](03_network/01_coordinates.qmd) |
+| through a transposed conv | $S' = S/s$, $a' = a + \frac{p - w + 1}{s} S$, $b' = b + \frac{p}{s} S$ | [3-1](03_network/01_coordinates.qmd) |
+| through a merge (all branches must have the same $S$) | $a' = \min(a_1, a_2)$, $b' = \max(b_1, b_2)$ | [3-1](03_network/01_coordinates.qmd) |
+| through a recurrence | $a' = -\infty$, $S$ and $b$ unchanged | [3-1](03_network/01_coordinates.qmd) |
+| frames a node returns in a call taking the original input from $T_0$ to $T_1$ frames | $N(T_1) - N(T_0)$ | [3-2](03_network/02_counts.qmd) |
+| emission delay ($T_j$ is the smallest $T$ with $N(T) \ge j$) | $T_j - \big((j-1)S + 1\big)$ | [3-2](03_network/02_counts.qmd) |
+| frames stored in a delay line | this branch's $N(T)$ − the merge's $N(T)$ | [3-3](03_network/03_branches.qmd) |
+| min hop | the least common multiple of the numerators of every node's $S$ in lowest terms | [3-4](03_network/04_steady.qmd) |
+:::
+
+$N(T)$ is computed station by station from the previous node's $N(T)$, starting from $N(T) = T$ for the original input. In the table below, $N$ is the previous node's $N(T)$ ([3-2](03_network/02_counts.qmd)):
+
+| op | This node's $N(T)$ |
+|---|---|
+| pointwise, recurrence | $N$ |
+| window | $\max\left(0, \left\lfloor \frac{p_l + N - \max(w, s)}{s} \right\rfloor + 1\right)$ |
+| upsample | $fN$ |
+| crop `x[..., c:]`, `x[..., :-c]` | $\max(0, N - c)$ |
+| transposed conv ($h$ is the number of held frames) | $\max(0, sN - p - h)$ |
+| merge | the minimum of the branches' $N(T)$ |
+
+### Chapter 4
+
+::: {.appendix-table}
+| What | Formula | Where |
+|---|---|---|
+| why `arange(T)` can become a frame counter | $\texttt{arange}(T) = \texttt{cumsum}(1, 1, \dots, 1) - 1$ | [4-2](04_automation/02_normalize.qmd) |
+| wait bound | $N(T) \ge (T - d)/S$; warm-up ends at $T_\text{warm} = \max d$ | [4-8](04_automation/08_state_spec.qmd) |
+| simulation range (rounded up to a multiple of the hop) | $T_{\max} = \max\big(T_\text{warm} + \text{min hop} + \text{hop},\; 4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)$ | [4-8](04_automation/08_state_spec.qmd) |
+:::
+
+### Chapter 5
+
+::: {.appendix-table}
+| What | Formula | Where |
+|---|---|---|
+| valid lengths of `dns48` | $85 + 256k$ samples | [5-1](05_deploy/01_adapt.qmd) |
+| quantize (clamped to −128 to 127) | $q = \mathrm{round}(x / \text{scale}) + \text{zero point}$ | [5-2](05_deploy/02_quantize.qmd) |
+| dequantize | $x' = (q - \text{zero point}) \times \text{scale}$ | [5-2](05_deploy/02_quantize.qmd) |
+| sub-pixel rewrite ($k=4$, $s=2$, weights `1 2 3 4`) | $y_{2t} = 1 \cdot x_t + 3 \cdot x_{t-1}$, $y_{2t+1} = 2 \cdot x_t + 4 \cdot x_{t-1}$ | [5-3](05_deploy/03_backend.qmd) |
+:::

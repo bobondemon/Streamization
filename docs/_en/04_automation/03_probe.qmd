@@ -1,0 +1,144 @@
+---
+title: "4-3 | Which dimension is time"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**Pipeline stage ② understand each op.** This page finds each node's time axis; what each op does to time is the business of 4-4 to 4-6.
+:::
+
+The `time_dim=-1` given to `streamize` says only that the last dimension of the **input** is time. Inside the model, the time axis moves around:
+
+```python
+def forward(self, x):            # x: (B, C, T)
+    h = self.conv(x)             # (B, C, T)
+    h = h.transpose(1, 2)        # (B, T, C), for the Linear
+    h = self.lin(h)              # (B, T, C)
+    return h.transpose(1, 2)     # (B, C, T)
+```
+
+The two nodes in the middle have time in dimension 1, not the last dimension. Every later step has to know which dimension is time for each node: cutting chunks and joining the FIFO in front of the new frames are both done along it. How is the tool to know?
+
+## Intuition: run it again with another length
+
+Run it once more with the input twice as long, and see which dimension of each node's output shape changes with it. The dimension that changes is that node's time axis.
+Run it once more with the batch one larger, and the dimension that changes is the batch.
+
+This needs no knowledge of the op's name. Shapes are computed by PyTorch itself, so whether it is `transpose`, `permute`, `reshape` or a custom op never seen before, one run tells.
+Conversely, inferring from op names would need another rule for every op that moves dimensions, and a missing or wrong rule would raise no error.
+
+**Why twice as long?** Many models accept only certain lengths; after two stride-2 convs, for example, the length had better be a multiple of 4. If the example input's length $L$ runs, $2L$ keeps the same divisibility, while $L + 1$ might not run at all.
+If even $2L$ does not run, the tool tries $L + 1, L + 2, L + 3, L + 4, L + 5, L + 6, L + 8, \dots$ in turn (numbers made only of factors 2, 3 and 5), uses the first that runs, and issues a warning.
+
+**Why also batch plus 1?** State sizes depend on the batch. Only by knowing which dimension of each node is the batch can the states of [3-4](../03_network/04_steady.qmd) be recorded as "dimension of size B", so that they can be built for another batch size too.
+
+## Definitions
+
+[probe]{.term #def-probe}
+: Running the model for real on the example input (or on it lengthened, or with a bigger batch), recording only each node's output shape, not the values.
+
+[`time_dim` and `batch_dim`]{.term #def-time-dim}
+: The dimensions of a node's output that stand for time and batch. The user gives the input's; every other node's are inferred by the probes.
+
+[`ShapeRuns`]{.term #def-shaperuns}
+: A node's shapes in the three probes (`base`, `longer`, `batch`), together with the inferred `time_dim` and `batch_dim`.
+
+[`length_step`]{.term #def-length-step}
+: A parameter of `streamize`. When the model accepts only certain lengths, it tells the tool directly how many frames the second probe should add, skipping the search.
+
+## Picture: three shapes
+
+```{dot}
+//| label: fig-probe
+//| fig-cap: "The three probes of the model at the start. Blue is the dimension that changes when the input is lengthened (time); orange is the one that changes when the batch grows by 1 (batch)."
+//| fig-width: 7
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="0" cellpadding="6" color="#d8dee4">
+      <tr><td><b>node</b></td><td><b>L = 8</b></td><td><b>2L = 16</b></td><td><b>B + 1</b></td><td><b>time_dim</b></td><td><b>batch_dim</b></td></tr>
+      <tr><td>x</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+      <tr><td>conv</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+      <tr><td>transpose</td><td>(1, 8, 4)</td><td>(1, <font color="#0969da"><b>16</b></font>, 4)</td><td>(<font color="#bc4c00"><b>2</b></font>, 8, 4)</td><td bgcolor="#ddf4ff">1</td><td>0</td></tr>
+      <tr><td>lin</td><td>(1, 8, 4)</td><td>(1, <font color="#0969da"><b>16</b></font>, 4)</td><td>(<font color="#bc4c00"><b>2</b></font>, 8, 4)</td><td bgcolor="#ddf4ff">1</td><td>0</td></tr>
+      <tr><td>transpose_1</td><td>(1, 4, 8)</td><td>(1, 4, <font color="#0969da"><b>16</b></font>)</td><td>(<font color="#bc4c00"><b>2</b></font>, 4, 8)</td><td>2</td><td>0</td></tr>
+    </table>
+  >];
+}
+```
+
+## By hand: just compare
+
+Take transpose. The first run gives `(1, 8, 4)` and the lengthened one `(1, 16, 4)`; only dimension 1 differs, so time is in dimension 1. With the batch plus 1 it is `(2, 8, 4)`; only dimension 0 differs, so the batch is in dimension 0.
+Compare every node this way and you get the last two columns of @fig-probe, which match the `ShapeRuns` actually printed.
+
+The frames added when lengthening are copies of the first frame, because the probe only looks at shapes and the values added do not matter.
+
+The length search has been run for real too. The model below halves the length with an unpadded conv, scales it back up with a transposed conv and adds the input; only odd lengths line up:
+
+```python
+def forward(self, x):
+    return x + self.up(self.down(x))   # down: Conv1d(k=3, s=2), up: ConvTranspose1d(k=3, s=2)
+```
+
+The example input has 9 frames; $2L = 18$ is even and does not run; $L + 1 = 10$ fails too; $L + 2 = 11$ works. The tool uses 11 and warns:
+
+```text
+the model only runs for some sequence lengths; used L+2 for the time-axis analysis
+(pass length_step=2 to streamize() to skip the search)
+```
+
+Passing `length_step=2` as suggested skips the search. Pass a wrong one (say `length_step=1`) and it raises an error at the first node that does not line up, saying it failed when the length changed.
+
+## What trial runs cannot see
+
+A probe only answers "which dimension is time and how the length changes", and only at the lengths tried. The cases below have to be covered by later steps, or simply refused:
+
+- **Same shape, different behaviour.** `x.flip(-1)` reverses time; the output shape is exactly the input's, and the probe sees no difference. It actually has to read the last frame before it can return the first, which each op's rule has to decide (4-5); the result is a refusal with the error message `operates along the time axis (not streamable)`.
+- **More than one dimension changes.** `x.unsqueeze(-1) * x.unsqueeze(-2)` gives a $T \times T$ matrix; both dimensions change with the length, so it cannot tell which is time and raises `more than one dim ([2, 3]) varies with the sequence length: time axis is entangled` outright.
+- **It changes, but it is not time itself.** With `x` (B, C, T) and time in dimension 2, `x.flatten(1)` flattens `(1, 4, 8)` into `(1, 32)`; dimension 1 changes with the length, and the probe takes it for time. Only the length check of 4-6 catches it, because flatten's rule says the output's time length must equal the input's, so the error message is `time length 8 -> 32 does not match the layout rule (expected 8)`.
+- **The lengths tried happen to show no change.** `Conv1d(k=1, stride=64)` outputs 1 frame for 20 input frames, and 1 frame for 40 as well. The two runs agree, the probe thinks the time axis has vanished and reports `time axis lost`, although it can in fact stream.
+  This is a known defect; the current workaround is a longer example input: with 64 frames it converts (min hop 64).
+
+## Common misconception: `time_dim` tells the tool every layer's time axis
+
+The `time_dim` given to streamize says only which dimension of the input is time. Every node's time axis is inferred by the probes, so however the model `transpose`s or `permute`s, nothing more needs saying.
+On the other hand, the example input must really represent the inputs seen in deployment, at least in the order of its dimensions; the probes run on it.
+
+## What it looks like in streamization
+
+`_propagate_all` in `streamization/axis.py` runs the three probes, each running the whole graph once and recording each node's shape:
+
+```python
+_Prop(gm, "example input is run").propagate(*args)              # length L
+...
+steps = [length_step] if length_step else [L] + [d for d in _candidate_steps() if d != L]
+for d in steps:                                                  # first try adding L frames (2L), else search
+    try:
+        _Prop(gm, "sequence length changes").propagate(_extend(x, t, d), *args[1:])
+        break
+    ...
+_Prop(gm, "batch size changes").propagate(_extend(x, b, 1), *args[1:])   # batch plus 1
+```
+
+Comparing two shapes is `_varying_dim`, which does what the "By hand" section did:
+
+```python
+def _varying_dim(s0, s1, name, what):
+    ...
+    if len(s0) != len(s1):
+        raise AxisTrackingError(name, f"rank changes with the {what} length")
+    diff = [i for i, (a, b) in enumerate(zip(s0, s1)) if a != b]
+    if not diff:
+        return None                     # no dimension changes
+    if len(diff) > 1:
+        raise AxisTrackingError(name, f"more than one dim ({diff}) varies ...: time axis is entangled")
+    return diff[0]
+```
+
+## Takeaway
+
+> Ignore op names: run once with the input lengthened and once with the batch plus 1, and the dimension that changes is time or batch. A probe sees only shapes, not how an op combines frames.
+
+Once it knows which dimension is time, the next step is to describe what each op does to time. With hundreds of ops, what common format describes them? That is the business of 4-4.
