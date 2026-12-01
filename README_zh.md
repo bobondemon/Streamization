@@ -2,6 +2,8 @@
 
 English version: [README.md](README.md)
 
+目前版本：**v1.0.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.0.0)）。版本號定義在 `pyproject.toml`。
+
 `streamization` 把 offline 的 PyTorch 序列模型轉成逐 chunk 執行的模型，並回報因此需要的延遲與記憶體。
 把串流的輸出與最後的 flush 接起來，在浮點容許誤差內就是 offline 的輸出。無法串流的 op 會連同 node 名稱一起被拒絕。
 

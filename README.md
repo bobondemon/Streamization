@@ -2,6 +2,8 @@
 
 繁體中文版：[README_zh.md](README_zh.md)
 
+Current release: **v1.0.0** ([release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.0.0)). The version is set in `pyproject.toml`.
+
 `streamization` turns an offline PyTorch sequence model into one that runs chunk by chunk, and reports the delay
 and memory that takes. Concatenating the streamed outputs and the final flush gives the offline output up to
 floating-point tolerance. An op it cannot stream is refused with the name of the node.

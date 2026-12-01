@@ -74,6 +74,7 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 | a new op | zoo model, the two hand-maintained lists above, the book page that covers it |
 | a concept or behaviour | the book page that teaches it, and its line in `docs/_outline.md` |
 | environment, folders, examples | `README.md` and `README_zh.md` together, same headings and commands |
+| the version (a release) | `pyproject.toml` and its line in `uv.lock`, the version line in both READMEs, then an annotated `vX.Y.Z` tag on `master` and a GitHub release |
 | something listed below | update or delete its line |
 
 ## Known defects (reproduced 2026-12-01)
