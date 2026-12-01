@@ -100,6 +100,8 @@ website:
             text: "5-1 真實模型要先改什麼"
           - href: 05_deploy/02_quantize.qmd
             text: "5-2 量化後還會一樣嗎"
+          - href: 05_deploy/03_backend.qmd
+            text: "5-3 怎麼交給後端"
 
 format:
   html:
