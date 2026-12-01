@@ -99,9 +99,9 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 - `docs/_outline.md` is the plan and the writing guide: read it before writing or editing a page.
 - Concept and why first, code last. Define a term before using it, figures and overviews included. Snippets show only the lines that matter, `...` for the rest, named by file and symbol, never line numbers.
 - List only written pages in the sidebar.
-- Branches: write each chapter on its own `feat/docs-chNN` (or `feat/docs-appendix`), created from the latest `feat/docs-rewrite`, never from `master`. When the owner says a chapter is done, merge it back with `git merge --no-ff`; start the next chapter from the merged result. `feat/docs-rewrite` goes to `master` only when the owner says so. Ask before pushing.
+- Book changes follow the usual flow (see Conventions). A change in behaviour updates the page that teaches it in the same PR, so the book on `master` always matches the code.
 
 ## Conventions
 
 - Comments explain *why*; module docstring first, then `from __future__ import annotations`; `Optional[...]` typing; private helpers with `_`; each op module exposes `install(reg)`. Match the surrounding file.
-- Git: branch `feat/<topic>` -> PR into `master`, except book chapters (see The book); one topic per commit, imperative subject with a topic prefix (`Docs:`, `Registry:`, `PT2E:`, ...), body explains why.
+- Git: branch `feat/<topic>` -> PR into `master`; ask before pushing; one topic per commit, imperative subject with a topic prefix (`Docs:`, `Registry:`, `PT2E:`, ...), body explains why.
