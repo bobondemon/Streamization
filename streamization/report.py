@@ -15,6 +15,9 @@ from .analysis import Analysis
 from .temporal import NEG_INF, Kind
 
 
+_MAX_WARMUP_CALLS = 64                 # streamize() measures every model, so this bounds what that costs
+
+
 class _LiveTracker(fx.Interpreter):
     """Run one call and record, per node, the storages its output owns."""
 
@@ -37,6 +40,9 @@ class _LiveTracker(fx.Interpreter):
 def measure_working_buffer(result, n_warmup: int = None):
     """Peak bytes of simultaneously live tensor storage during one steady-state forward call.
 
+    The stream is warmed by feeding it, unless that takes more than `_MAX_WARMUP_CALLS` calls: then it starts
+    from states of the analysed steady size, as only the sizes matter here.
+
     Returns (peak_bytes, peak_node_name, per_original_node_max_bytes).
     """
     an = result.analysis.analysis if hasattr(result.analysis, "analysis") else result.analysis
@@ -47,9 +53,11 @@ def measure_working_buffer(result, n_warmup: int = None):
     # an integer input (token ids) is measured on zeros: a valid id for any embedding table
     x = torch.randn(shape, dtype=dt) if dt.is_floating_point or dt.is_complex else torch.zeros(shape, dtype=dt)
     runner = result.runner()
-    look = an.lookahead or 0.0
     if n_warmup is None:
-        n_warmup = min(64, int(math.ceil((math.floor(look) + 1) / hop)) + 2)
+        n_warmup = math.ceil((an.T_warm + 1) / hop) + 2
+        if n_warmup > _MAX_WARMUP_CALLS:
+            runner.states = _steady_sized_states(result)
+            n_warmup = 1                  # one call, so that each state is again a view into that call's buffer
     with torch.no_grad():
         for _ in range(n_warmup):
             runner.feed(x)
@@ -75,6 +83,13 @@ def measure_working_buffer(result, n_warmup: int = None):
         orig = n.meta.get("orig", n.name)
         per_orig[orig] = max(per_orig.get(orig, 0), total)
     return peak, peak_node, per_orig
+
+
+def _steady_sized_states(result) -> list:
+    """States as long as a warm stream's. They hold ones: a delayed frame count may be divided by, and a frame
+    index or a token id must stay inside its table."""
+    return [t if st.time_dim is None else torch.ones(st.concrete_shape(st.steady_frames, result.example_batch), dtype=t.dtype)
+            for st, t in zip(result.state_specs, result.init_state())]
 
 
 def _fmt(v) -> str:
