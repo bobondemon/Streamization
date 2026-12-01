@@ -1,0 +1,139 @@
+---
+title: "4-6 | 為什麼寧可拒絕"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ② 看懂每個 op.** 這一頁講工具什麼時候拒絕、拒絕分哪幾種. 拒絕不只發生在這個階段, 但大多數在這裡.
+:::
+
+[4-5](05_handler.qmd) 的查表有兩種結果會走不下去. 一種是查不到, 例如沒有登記的 `torch.logit`; 另一種是查到了, handler 看過參數之後判定不行, 例如 `x.flip(-1)`. 兩種情況工具都直接報錯, 不會先猜一個說得通的 spec 試試看.
+
+可是很多沒見過的 op 其實就是 pointwise, 猜 pointwise 大部分時候會對. 為什麼不猜?
+
+## 直覺: 猜錯不會報錯, 只會默默算錯
+
+猜錯的代價不對稱. 4-5 試過把 `flip` 當成 pointwise, 輸入 1 到 8, 每次餵 4 個 frame, 得到的是
+
+```text
+offline: 8 7 6 5 4 3 2 1
+串流:     4 3 2 1 | 8 7 6 5
+```
+
+轉換沒有失敗, shape 也都對, 只有數字錯. 如果這是一個大模型裡的一層, 錯誤會混在後面幾十層的運算裡, 很難追回來.
+拒絕則只花使用者幾分鐘. 錯誤訊息指名是哪個 node、為什麼, 使用者可以改寫那一層, 或確認它真的是 pointwise 之後自己登記 (4-5).
+
+所以 [1-2](../01_problem/02_contract.qmd) 說過, 沒辦法轉得精確的 op 就拒絕, 不交給你一個差不多的版本. 結果只有兩種, 任何切法都和 offline 一樣, 或是指名 node 的拒絕. 同樣的理由, 工具也不做和 offline 不同的近似, 例如替 attention 偷偷設一個最多看幾個 frame 的上限.
+
+## 拒絕分幾種
+
+同樣是拒絕, 原因差很多, 使用者該做的事也不同. 用「串流需要什麼」來分:
+
+1. **要等到最後.** 第 1 frame 輸出就要看最後一個 frame 輸入, 例如整段平均、對時間做 softmax、`flip`、雙向 RNN. 最後一個 frame 要到 flush 才來, 所以第一個 frame 輸出也得等到那時, 這段時間還要把整段輸入都存著. 延遲和 state 都跟著序列長度無限增長, 這已經不是串流了.
+2. **不用等, 但要記的越來越多.** 每個 frame 輸出只看過去, 卻要看**全部**的過去, 而且壓不成摘要. 典型是 causal attention, 第 $j$ frame 的 query 要和前面 $j$ 個 key 比, KV cache 隨著串流一直長大. 算得對, 但 [2-5](../02_one_op/05_history.qmd) 說過, state 無界就不收.
+3. **其實做得到, 只是還沒做.** state 有界, 延遲也有限, 只是還沒有人寫它的 handler 與 recipe, 例如 `einsum`、`split`、linear interpolation.
+
+再加上 4-5 的**不認識**, 以及 [4-3](03_probe.qmd) 的**時間軸追丟**, 就是工具會拒絕的全部理由.
+
+## 定義
+
+[`UnsupportedOpError`]{.term #def-unsupported-op-error}
+: op 做不到、還不支援, 或沒登記. 訊息是 `node '<名字>': <原因>`.
+
+[`AxisTrackingError`]{.term #def-axis-tracking-error}
+: 時間軸追丟了, 或某個 node 的長度和它的 spec 對不上. 訊息格式相同.
+
+[長度一致性檢查]{.term #def-length-check}
+: handler 填好 spec 之後, 工具用 spec 算出「輸入這麼長, 輸出該多長」, 再和 4-3 兩次 probe 實際量到的長度比. 對不上就丟 `AxisTrackingError`.
+
+後面的階段還有兩種錯誤, 輸入的 frame rate 對不上時的 `AlignmentError` ([4-7](07_analysis.qmd)), 以及轉換時算進圖裡的值之後又被改掉時的 `StaleResultError` ([4-1](01_capture.qmd) 提過, [4-11](11_runtime.qmd) 細談).
+
+## 圖: 一個 node 會在哪裡被攔下
+
+```{dot}
+//| label: fig-refuse
+//| fig-cap: "階段 ② 裡, 一個 node 依序經過的關卡. 紅框是拒絕, 每一個都會指名 node."
+//| fig-width: 6
+//| fig-height: 5
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.35; ranksep=0.35;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=15, color="#8c959f", margin="0.18,0.08"];
+  edge [fontname="Helvetica", fontsize=13, color="#8c959f", arrowsize=0.6];
+  P [label="probe 找時間軸 (4-3)"];
+  Q [label="查表 (4-5)"];
+  H [label="handler 看參數"];
+  C [label="長度一致性檢查"];
+  OK [label="spec 交給下一個階段", color="#1a7f37"];
+  E1 [label="AxisTrackingError\n時間軸追丟", color="#cf222e"];
+  E2 [label="UnsupportedOpError\n不認識", color="#cf222e"];
+  E3 [label="UnsupportedOpError\n要等到最後 / state 無界 / 還沒做", color="#cf222e"];
+  E4 [label="AxisTrackingError\n長度對不上", color="#cf222e"];
+  P -> Q; Q -> H [label=" 查到"]; H -> C [label=" 可以"]; C -> OK [label=" 對得上"];
+  P -> E1; Q -> E2 [label=" 查不到"]; H -> E3 [label=" 不行"]; C -> E4 [label=" 對不上"];
+  {rank=same; P; E1} {rank=same; Q; E2} {rank=same; H; E3} {rank=same; C; E4}
+}
+```
+
+## 支援範圍
+
+| 類別 | 例子 | 錯誤訊息 (節錄) | 使用者能做什麼 |
+|---|---|---|---|
+| 要等到最後 | 整段平均、對時間 softmax、`flip`、雙向 RNN、adaptive pooling、看整段的 attention、circular padding | `operates along the time axis (not streamable)`、`bidirectional RNN is not streamable` | 改模型, 例如換成單向 RNN、有限視窗的 pooling |
+| state 無界 | causal attention | `attention over the time axis is not streamable` | 改成視窗 attention; 用帶狀 mask 寫的會被 [4-2](02_normalize.qmd) 自動改寫 |
+| 還沒做 | `einsum`、`split` / `chunk`、linear interpolation、reflect padding、`ceil_mode` pooling | `einsum is not supported in v1`、`interpolate mode 'linear' is not supported in v1` | 換成支援的寫法, 例如 `einsum` 改成 `matmul` |
+| 不認識 | 沒登記的 op | `unknown function logit; use register_pointwise() ...` | 確認之後自己登記 ([4-5](05_handler.qmd)、[4-12](12_extend.qmd)) |
+| 時間軸追丟 | $T \times T$ 外積、用整數取時間軸的一格 | `time axis is entangled`、`integer indexing on the time axis removes it` | 改寫那一層, 讓時間軸保持一維 |
+
+有兩點要注意. 第一, 同一種 op 可能落在不同類. 同樣是在時間軸左邊補 padding, reflect 補的是開頭附近幾個 frame 的複本, 多等幾個 frame 就拿得到, 所以屬於還沒做, 錯誤訊息寫 `not supported in v1`; circular 補的卻是最後幾個 frame, 要等到最後, 錯誤訊息就寫 `not streamable`.
+第二, 拒絕看的是 op 對**時間軸**做了什麼, 不是 op 的名字. 例如 `einsum` 只用在權重上、沒碰到帶時間軸的輸入時, 它就是 `CONST`, 照樣放行.
+
+## 手算: 長度檢查抓到什麼
+
+把一層不補 padding、$k=3$ 的 conv 誤登記成 pointwise. pointwise 的規則說輸出和輸入一樣長, 範例輸入 8 個 frame, 應該輸出 8 個 frame; probe 量到的卻是 $8 - 3 + 1 = 6$ 個 frame:
+
+```text
+AxisTrackingError: node 'conv': time length 8 -> 6 does not match the pointwise rule (expected 8)
+```
+
+使用者登記的規則排第一 (4-5), 工具不會懷疑它, 但長度對不上的錯誤仍逃不掉. 除了沒有時間軸的 `CONST`, 每種 Kind 都有一條「輸出該多長」的公式, 例如 `WINDOW` 是 $\lfloor (L + p_l + p_r - w) / s \rfloor + 1$, 就是 [2-1](../02_one_op/01_window.qmd) 算輸出長度的那條.
+
+## 常見誤解: 通過長度檢查, spec 就是對的
+
+長度檢查只看長度. 4-5 的 `flip` 不改長度, 所以登記成 pointwise 也能通過. 更隱蔽的是左右 padding 寫反.
+`F.pad(x, (2, 0))` 在左邊補 2 個 frame. 如果 handler 把它寫成 $p_l = 0, p_r = 2$, 輸出長度一樣是 $L + 2$, 檢查照樣通過, 串流的結果卻是
+
+```text
+offline: 0 0 1 2 3 4 5 6 7 8
+串流:     1 2 3 4 | 5 6 7 8 | 0 0
+```
+
+兩個 0 跑到最後, flush 時才吐出來. 所以長度檢查只是最後一道粗篩; 自己寫 handler 之後, 還是要用 `verify_equivalence` 換幾種切法比一比, 這個例子它會報 `max abs err 8.0`.
+
+## 在 streamization 裡長這樣
+
+明確拒絕的 op 都在 `streamization/registry/handlers/names.py` 的幾張表裡, 每個配一句原因, 再用 `forbidden` 包成 handler. 它只在 op 碰到時間軸時才拒絕:
+
+```python
+def forbidden(reason):
+    def h(ctx):
+        if not ctx.time_args():   # 沒碰到時間軸
+            return const_spec(ctx)
+        raise ctx.err(reason)
+    return h
+```
+
+長度一致性檢查是 `streamization/axis.py` 的 `_check`, 在每個 handler 之後執行, 兩次 probe 各比一次:
+
+```python
+for run in ("base", "longer"):
+    Lin = ctx.in_shape(ref, run)[spec.time_dim]
+    Lout = getattr(ctx.runs, run)[spec.out_time_dim]
+    exp = _expected_out_len(spec, Lin)  # 依 Kind 的公式
+    if exp is not None and exp != Lout:
+        raise AxisTrackingError(ctx.name, f"time length ...")
+```
+
+## 一句話帶走
+
+> 猜錯只會默默算錯, 所以工具寧可拒絕並指名 node; 拒絕分成要等到最後、state 無界、還沒做、不認識、時間軸追丟, 使用者能做的事各不相同.
+
+到這裡, 每個 node 都有了一份通過檢查的 spec, 階段 ② 結束. 接下來要把這些 spec 串起來, 算出整個網路的座標, 那是 [4-7](07_analysis.qmd) 的事.

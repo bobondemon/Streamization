@@ -18,3 +18,7 @@ examples/output/
 mutants/
 .mutmut-cache/
 .coverage
+
+# Quarto
+docs/_site/
+docs/.quarto/

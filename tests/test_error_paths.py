@@ -92,9 +92,9 @@ _HOSTILE = {
     "cat_along_time": lambda x: torch.cat([x, x], -1),
     # fused attention. `attention` / `causal_attention` below are built from primitives (a matmul of two
     # time-bearing operands is a T x T tensor); `sdpa_full` reads the whole sequence and `sdpa_causal` keeps an
-    # unbounded KV cache. All four stay refused after windowed attention lands (PLAN.md, P2 item 10): only a
+    # unbounded KV cache. All four stay refused: only a
     # bounded window is supported, so those entries are regression guards against accepting them by mistake.
-    # a *bounded* window is what is supported: these must stream exactly (P2 item 10, windowed attention)
+    # a *bounded* window is what is supported: these must stream exactly (windowed attention)
     "window_attention": lambda x: _window_attention(x, 3, 2),
     "window_attention_causal": lambda x: _window_attention(x, 5, 0),
     "sdpa_full": lambda x: _sdpa(x, causal=False),

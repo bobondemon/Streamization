@@ -1,0 +1,192 @@
+---
+title: "4-7 | 第一趟分析: 座標"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ③ 分析.** 這一頁講分析的第一趟, 算出每個 node 的 $[S, a, b]$; 第二趟模擬 frame 數、決定 state 大小, 是 [4-8](08_state_spec.qmd) 的事.
+:::
+
+[4-6](06_refuse.qmd) 結束時, 每個 node 都有了一份通過檢查的 spec. 可是 spec 只描述一個 op 自己, 例如 `WINDOW`, $w=4, s=2, p_l=1$, 說的是它的第 $j$ frame 讀**它自己輸入**的哪幾個 frame.
+[3-1](../03_network/01_coordinates.qmd) 手算過怎麼把這些答案一路換算回原輸入, 得到每個 node 的 [$[S, a, b]$](../03_network/01_coordinates.qmd#def-sab). 現在要讓程式自己算.
+
+手算時我們看著圖, 自然知道先算哪一個. 程式呢? 每個 node 的規則都要用到上一個 node 的結果, 它怎麼知道該先算誰? 會不會算完一輪, 有些 node 還得回頭重算?
+
+## 直覺: 照 graph 的順序走一次就夠
+
+[4-1](01_capture.qmd) 的替身跑 `forward` 時, 是照執行的順序把一個個 op 記成 node 的. 一個 op 要執行, 它的輸入一定已經算好了, 所以 graph 裡每個 node 用到的 node, 都排在它前面.
+照這個順序往下走, 走到一個 node 時, 它的輸入早就有了 $[S, a, b]$, 套一條規則就算得出自己的, 不必等任何排在後面的 node.
+
+那會不會有環, 例如 RNN 的輸出又接回自己? 不會. [2-3](../02_one_op/03_recurrence.qmd) 的遞迴發生在**一個 node 裡面**, 一層 GRU 在 graph 上就是一個 node, 它對時間的影響已經寫在自己的規則裡 ($a$ 變成 $-\infty$). graph 本身沒有環, 所以走一次, 每個 node 都只算一次, 沒有東西要回頭改.
+
+每一步要做的事也很少. 3-1 的規則只看 Kind 和 spec 裡的幾個數字, 這正是 [4-4](04_spec.qmd) 把 op 歸成 11 種 Kind 的用意. 所以這一趟就是一個迴圈, 每個 node 依 Kind 選一條規則.
+
+## 不這樣設計會怎樣
+
+**用量的, 不用算的?** 另一個做法是直接量, 例如對輸出的一個 frame 求梯度, 看哪些 frame 輸入的梯度不是 0. 可是量到的東西跟著權重走.
+一層 $k=3$ 的 conv, 權重剛好是 `[0, 1, 0]` 時, 第 5 frame 輸出的梯度只在第 5 frame 輸入不是 0, 量起來 RF 是 1 個 frame. 轉換之後只要 `load_state_dict` 換一組權重, 左右兩個 frame 就有用了, 串流卻沒有替它們留位置.
+照 spec 算出的 $[S, a, b]$ 和權重、和輸入的值都無關, 這顆 conv 一定是 $[1, -1, 1]$. 這也是 3-1 選理論 RF 的原因.
+
+**用 float 存?** $S$ 可能是分數, 例如 stride 2 的 conv 後面接 stride 3 的 transposed conv, $S = 2/3$. 3-4 的 [min hop](../03_network/04_steady.qmd#def-min-hop) 要取每個 $S$ 的分子, 所以 $S$ 必須是精確的分數.
+存成 float 的話, $2/3$ 變成 $0.666\ldots$, 再把它轉成分子分母的分數形式是 `(6004799503160661, 9007199254740992)`, 此時分子是一個 16 位數. 所以要在一開始就用 Python 的 `Fraction` 存 $S$、$a$、$b$, 這個例子的 min hop 才會是 2.
+
+## 定義
+
+[analysis]{.term #def-analysis}
+: pipeline 的階段 ③. 把每個 node 的 spec 串起來, 算出整個網路的數字. 它把 graph 從頭到尾走兩次, 每次稱為一[趟]{.term #def-pass} (pass), 第一趟算 $[S, a, b]$, 第二趟 (4-8) 模擬 frame 數、決定 state.
+
+[`NodeInfo`]{.term #def-nodeinfo}
+: 每個 node 一份的紀錄, 隨著 pipeline 一格一格填滿. 階段 ② 填進 [probe](03_probe.qmd#def-probe) 量到的 shape、時間軸與 spec; 第一趟填 $S$、$a$、$b$, 順便記下 4-8 要用的[等待上限](08_state_spec.qmd#def-wait-bound) $d$; 第二趟填每個 $T$ 的 frame 數和這個 node 的 state.
+
+[`AlignmentError`]{.term #def-alignment-error}
+: 合流的分支 $S$ 不同, 也就是兩邊的 frame rate 對不上. 訊息格式和 [`UnsupportedOpError`](06_refuse.qmd#def-unsupported-op-error) 一樣, 指名合流的 node.
+
+## 圖: 一個 node 接一個 node
+
+拿第 3 章的小模型來走. 它是
+
+```python
+r = x + Conv(k=3, s=1, p=1)(x)
+y = r + ConvTranspose(k=4, s=2, p=1)( Conv(k=4, s=2, p=1)(r) )
+```
+
+`symbolic_trace` 之後有 6 個 node (不算 output), 名字和順序如下. 每個 node 旁邊是它的 Kind 與這一趟算出的 $[S, a, b]$.
+
+```{dot}
+//| label: fig-pass-rf
+//| fig-cap: "第一趟照編號的順序走. 走到一個 node 時, 指向它的箭頭都來自編號更小的 node, 所以輸入的 $[S, a, b]$ 已經算好."
+//| fig-width: 5
+//| fig-height: 6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.5; ranksep=0.35;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=14, color="#8c959f", margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x     [label="1  x\nplaceholder\n[1, 0, 0]", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  c1    [label="2  c1\nWINDOW  w=3 s=1 pl=1\n[1, -1, 1]"];
+  add   [label="3  add\nSYNC\n[1, -1, 1]"];
+  c2    [label="4  c2\nWINDOW  w=4 s=2 pl=1\n[2, -2, 3]"];
+  ct    [label="5  ct\nCONVT  w=4 s=2 p=1\n[1, -4, 4]"];
+  add_1 [label="6  add_1\nSYNC\n[1, -4, 4]", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  x -> c1; x -> add; c1 -> add; add -> c2; c2 -> ct; add -> add_1; ct -> add_1;
+}
+```
+
+## 手算: 跟著迴圈走一遍
+
+| 順序 | node | 輸入 | Kind | 規則 (3-1) | $[S, a, b]$ |
+|--:|---|---|---|---|---|
+| 1 | x | | placeholder | 原輸入 | $[1, 0, 0]$ |
+| 2 | c1 | x | `WINDOW` | $S' = sS$, $a' = a - p_l S$, $b' = b + (w-1-p_l)S$ | $[1, -1, 1]$ |
+| 3 | add | x, c1 | `SYNC` | $S$ 要相同; $a$ 取小、$b$ 取大 | $[1, -1, 1]$ |
+| 4 | c2 | add | `WINDOW` | 同 c1 | $[2, -2, 3]$ |
+| 5 | ct | c2 | `CONVT` | $S' = S/s$, $a' = a + \frac{p-w+1}{s}S$, $b' = b + \frac{p}{s}S$ | $[1, -4, 4]$ |
+| 6 | add_1 | add, ct | `SYNC` | 同 add | $[1, -4, 4]$ |
+
+每一列只用到它的「輸入」那一欄, 而那些 node 都在更上面的列. 數字和 3-1 手算的一樣, 工具實際印出的也是:
+
+```python
+an = analyze(gm, classify_graph(gm, x, time_dim=-1))     # x 是 16 個 frame
+for n in an.order:
+    i = an.infos[n]
+    print(f"{n:10s} {i.spec.kind.name:10s} S={i.S} a={i.a} b={i.b}")
+```
+
+```text
+x          POINTWISE  S=1 a=0 b=0
+c1         WINDOW     S=1 a=-1 b=1
+add        SYNC       S=1 a=-1 b=1
+c2         WINDOW     S=2 a=-2 b=3
+ct         CONVT      S=1 a=-4 b=4
+add_1      SYNC       S=1 a=-4 b=4
+output     LAYOUT     S=None a=None b=None
+```
+
+placeholder 的 Kind 印成 `POINTWISE`, 它的 spec 另外標了「我是輸入」, 第一趟看到這個標記就直接給 $[1, 0, 0]$. output 只是把結果交出去, 不算 $[S, a, b]$; 沒有時間軸的 node (例如權重) 也一樣, 它們留著 `None`, 合流時也不算一條分支.
+
+這一趟走完, 有幾個數字馬上就能讀出來, 不用等第二趟. min hop 只要每個 node 的 $S$, 這裡分子有 1 和 2, 取 lcm 是 2. 輸出的 RF 是 $4 - (-4) + 1 = 9$ 個 frame, lookahead 是 4 個 frame, 和 3-1、3-4 一樣.
+
+## rate 不合: 只有這一趟看得出來
+
+3-3 說過, 合流的兩條分支 $S$ 不同時, 差距會隨 $T$ 一直變大, delay line 不可能有界. 通常 offline 模型自己就跑不動, 兩邊長度不同, probe 試跑時就報錯了. 可是長度有可能剛好相等.
+
+```python
+y = Conv(k=1, s=2)(x) + Conv(k=5)(x)
+```
+
+左邊每 2 個 frame 吐 1 個 frame, 右邊不補 padding, 少 4 個 frame. 範例輸入 8 個 frame 時, 兩邊都是 4 個 frame, offline 跑得動; 換成 10 個 frame, 一邊 5 個、一邊 6 個, offline 自己就報錯.
+
+```{dot}
+//| label: fig-rate-mismatch
+//| fig-cap: "兩條分支在 8 個 frame 時長度相同, 但每走 1 個 frame 輸出, 左邊走原輸入 2 個 frame, 右邊只走 1 個 frame."
+//| fig-width: 4.5
+//| fig-height: 2.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.6; ranksep=0.35;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=14, color="#8c959f", margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x [label="x\n8 個 frame, S=1", style="rounded,filled", fillcolor="#ddf4ff", color="#0969da"];
+  a [label="Conv(k=1, s=2)\n4 個 frame, S=2"];
+  b [label="Conv(k=5)\n4 個 frame, S=1"];
+  y [label="+\nAlignmentError", color="#cf222e"];
+  x -> a; x -> b; a -> y; b -> y;
+}
+```
+
+階段 ② 攔不下它. 4-3 的 probe 換長度試跑時, 試到 9 個 frame 又剛好兩邊都是 5 個 frame, 於是拿 9 個 frame 當第二次試跑 (會發一個「這個模型只在某些長度跑得動」的警告). 兩個 conv 的長度檢查都對, + 也是正常的 `SYNC`.
+問題不在任何一個 node 自己, 而在兩條分支**從原輸入到這裡**一路累積的 stride, 只有知道整條路徑的第一趟才看得到:
+
+```text
+AlignmentError: node 'add': inputs have different frame rates (a: S=2, b: S=1)
+```
+
+這個模型只在少數幾個長度跑得動, 本來就不能拿來串流; 錯誤訊息指名合流的 node 和兩邊的 $S$, 使用者可以回頭檢查是哪一條分支的 stride 或 padding 寫錯了.
+
+## 常見誤解: $a = -\infty$ 就串流不了
+
+RNN 和 scan 之後, $a$ 一路是 $-\infty$, RF 印出來是 `inf`. 這只表示第 $j$ frame 輸出和第 1 frame 輸入**有關**, 不表示要**存**第 1 frame. 輸入 4 個 channel, 先過一層 hidden size 4 的 GRU, 再接一層 $k=3$ 的 conv, 報表的最後兩行是
+
+```text
+min hop = 1 frames, hop = 1; S_out = 1; receptive field = inf input frames; lookahead = 1 input frames
+keeping buffer = 48 bytes (steady), 48 bytes (max during warm-up)
+```
+
+RF 無限大, keeping buffer 卻只有 48 bytes, 也就是 GRU 的 hidden state 4 個 float (16 bytes) 加上 conv 的 FIFO 2 個 frame、各 4 個 channel (32 bytes). 2-3 說過, 過去可以壓成一份摘要.
+真正串流不了的是 $b = +\infty$, 也就是要等到最後; 那種 op 在 4-6 就被拒絕了, 走不到這一趟. 第一趟算的是「看誰」, 要存多少是第二趟的事.
+
+## 在 streamization 裡長這樣
+
+`streamization/analysis.py` 的 `analyze` 先照 graph 的順序呼叫 `_pass_rf`, 再用 $S$ 算 min hop:
+
+```python
+order = [n.name for n in gm.graph.nodes]     # fx 的 node 順序, 輸入一定在前面
+...
+for name in order:
+    _pass_rf(nodes[name], infos[name], infos)
+
+H = 1
+for name in order:
+    S = infos[name].S
+    if S is not None:                         # 沒有時間軸的 node 不算
+        H = _lcm(H, S.numerator)
+```
+
+`_pass_rf` 依 Kind 分支, 各分支就是 3-1 的規則 (4-4 看過 `WINDOW` 那一支). rate 不合是在 `SYNC` 那一支發現的:
+
+```python
+if spec.extra.get("placeholder"):
+    info.S, info.a, info.b = Fraction(1), Fraction(0), Fraction(0)
+    return
+ins = _time_inputs(node, infos)              # 帶時間軸的輸入, 同一個 node 只算一次
+...
+if k is Kind.SYNC:
+    for other, _ in ins[1:]:
+        if other.S != S:
+            raise AlignmentError(node.name, f"inputs have different frame rates ...")
+```
+
+`_time_inputs` 去掉重複的輸入, 所以 `x * x` 不會被當成兩條分支來比.
+
+## 一句話帶走
+
+> graph 的 node 已經照「輸入在前」排好, 所以照順序走一次, 每個 node 依 Kind 套一條規則, 就得到全部的 $[S, a, b]$; 合流的分支 $S$ 不同時, 也是在這一趟指名報錯.
+
+可是 $[S, a, b]$ 只說了每個 frame 輸出看原輸入的哪一段, 沒有說收到 $T$ 個 frame 時每個 node 吐了幾個 frame、state 要留多少. 那要靠第二趟的模擬, 是 [4-8](08_state_spec.qmd) 的事.

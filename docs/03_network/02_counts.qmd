@@ -1,0 +1,228 @@
+---
+title: "3-2 | 收到 T 個 frame 時能吐幾個 frame"
+---
+
+[3-1](01_coordinates.qmd) 算出本章小模型的 $[S, a, b] = [1, -4, 4]$, 即 y 的第 $j$ frame 最遠讀到原輸入第 $j + 4$ frame.
+照這個數字猜, 每次餵 1 個 frame 時, 要收到第 5 frame 才吐得出第 1 frame, 之後每次吐 1 個 frame.
+
+但實際跑起來卻是 `0 0 0 1 0 2 0 2 ...`, 可以看到第 4 次就吐了, 且之後也不是每次吐 1 個 frame, 而是 0 個、2 個 frame 交替.
+
+只看 $[S, a, b]$ 漏掉了什麼?
+
+## 直覺: 每一站只數自己收到幾個 frame
+
+$[S, a, b]$ 回答的是「看誰」, 沒有回答「什麼時候拿到」. 要知道什麼時候吐, 得換個方向, 不從輸出往下看, 而是從輸入往上數.
+
+產線上的每一站不必知道原輸入長怎樣, 只要知道**上一站到目前為止交給它幾個 frame**. 「收到這麼多, 能吐幾個 frame」第 2 章已經逐一回答過, 視窗在 [2-2](../02_one_op/02_fifo.qmd), 裁切與 transposed conv 在 [2-4](../02_one_op/04_output.qmd).
+所以從「原輸入收到 $T$ 個 frame」出發, 一站一站把個數往下傳, 傳到最後一站, 就知道整個模型吐了幾個 frame.
+
+## 定義
+
+[$N(T)$]{.term #def-nt}
+: 原輸入(整個模型的輸入)收到前 $T$ 個 frame 時, 某個 node 累計吐出的 frame 數.
+
+原輸入自己是 $N(T) = T$. 一次呼叫(收到一個新的 chunk)讓累計收到的原輸入 frame 數從 $T_0$ 變成 $T_1$, 這個 node 這次就吐 $N(T_1) - N(T_0)$ 個 frame.\
+  $N(T)$ 只看 $T$, 不看前 $T$ 個 frame 怎麼切成 chunk. 所以每次吐幾個 frame, 只由前後兩個累計值決定, 這正是 [chunk invariance](../01_problem/02_contract.qmd#def-chunk-invariance) 在「個數」上的樣子.
+
+[出 frame 延遲]{.term #def-emission-delay}
+: 第 $j$ frame 輸出在原輸入收到第 $T_j$ frame 時吐出, $T_j$ 是讓 $N(T) \ge j$ 的最小 $T$. 出 frame 延遲是 $T_j$ 減去它的[錨點](01_coordinates.qmd#def-anchor) $(j-1)S + 1$, 也就是原輸入到了錨點之後, 還要再收幾個 frame, 這個 frame 輸出才出來.
+
+## 每種 op 一條計數規則
+
+$N$ 是上一個 node 的 $N(T)$, 表格給出這個 node 自己的:
+
+| op | 這個 node 的 $N(T)$ | 出處 |
+|---|---|---|
+| pointwise、遞迴 | $N$ | 收到一個 frame 就吐一個 frame |
+| 視窗 | $\max\left(0, \left\lfloor \frac{p_l + N - \max(w, s)}{s} \right\rfloor + 1\right)$ | 2-2, 含 $w < s$ 時的等待 |
+| upsample | $fN$ | 2-4 |
+| crop `x[..., c:]`、`x[..., :-c]` | $\max(0, N - c)$ | 2-4 的待丟、暫扣 |
+| transposed conv | $\max(0, sN - p - h)$ | 每個 frame 輸入讓 $s$ 個 frame 定下來, 再扣掉待丟的 $p$ 個與暫扣的 $h$ 個 (2-4) |
+| 合流 | 各分支的 $N(T)$ 取最小 | 多出來的先存著, 見 3-3 |
+
+每條規則只用上一個 node 的個數, 單位是那個 node 自己的 frame, 用不到 $S$. 換算座標的事, 已經藏在一站接一站的傳遞裡了.
+
+## 代進本章的小模型
+
+從輸入 x 往下, 每個 node 套一條規則 ($T \ge 1$):
+
+- **輸入 x**: $T$.
+- **conv** $k=3$ ($w = 3, s = 1, p_l = 1$): $\lfloor (1 + T - 3)/1 \rfloor + 1 = T - 1$.
+- **r**, 合流: $\min(T, T - 1) = T - 1$. 捷徑那條多出的 1 個 frame 得先存著, 那是 3-3 的事.
+- **conv** $k=4, s=2$ ($w = 4, p_l = 1$): $\max\left(0, \lfloor (1 + (T - 1) - 4)/2 \rfloor + 1\right) = \max\left(0, \lfloor (T-2)/2 \rfloor\right)$.
+- **transposed conv** $k=4, s=2, p=1$: [2-4](../02_one_op/04_output.qmd) 說過 $p \le w - s$ 時不用暫扣, $h = 0$. 把上一個 conv 的 $N(T)$ 代進 $\max(0, 2N - 1)$, $T \le 3$ 時是 0, $T \ge 4$ 時是 $2\lfloor (T-2)/2 \rfloor - 1$, 也就是偶數 $T$ 為 $T - 3$、奇數 $T$ 為 $T - 4$.
+- **y**, 合流: r 和 transposed conv 取最小.
+
+每次餵 1 個 frame, 把 $T = 1$ 到 10 列出來 (@fig-counts):
+
+```{dot}
+//| label: fig-counts
+//| fig-cap: "每次餵 1 個 frame 時, 每個 node 的 N(T). 每一列由上往下是 graph 從輸入走到輸出; 綠色表示這個 node 在這次呼叫吐了新的 frame, 灰色表示沒有. 最後一列是 y 這次吐幾個 frame."
+//| fig-width: 7.5
+//| fig-height: 2.9
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">T </td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td><td border="0"><b>9</b></td><td border="0"><b>10</b></td></tr>
+      <tr><td border="0" align="right">x </td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#dafbe1">5</td><td bgcolor="#dafbe1">6</td><td bgcolor="#dafbe1">7</td><td bgcolor="#dafbe1">8</td><td bgcolor="#dafbe1">9</td><td bgcolor="#dafbe1">10</td></tr>
+      <tr><td border="0" align="right">conv k=3 </td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#dafbe1">5</td><td bgcolor="#dafbe1">6</td><td bgcolor="#dafbe1">7</td><td bgcolor="#dafbe1">8</td><td bgcolor="#dafbe1">9</td></tr>
+      <tr><td border="0" align="right">r </td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">3</td><td bgcolor="#dafbe1">4</td><td bgcolor="#dafbe1">5</td><td bgcolor="#dafbe1">6</td><td bgcolor="#dafbe1">7</td><td bgcolor="#dafbe1">8</td><td bgcolor="#dafbe1">9</td></tr>
+      <tr><td border="0" align="right">conv s=2 </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">2</td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">4</td></tr>
+      <tr><td border="0" align="right">transposed conv </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">y </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td bgcolor="#dafbe1">1</td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">3</td><td><font color="#8c959f">3</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">5</font></td><td bgcolor="#dafbe1">7</td></tr>
+      <tr><td border="0" align="right">這次吐 </td><td border="0"><font color="#8c959f">0</font></td><td border="0"><font color="#8c959f">0</font></td><td border="0"><font color="#8c959f">0</font></td><td border="0"><b>1</b></td><td border="0"><font color="#8c959f">0</font></td><td border="0"><b>2</b></td><td border="0"><font color="#8c959f">0</font></td><td border="0"><b>2</b></td><td border="0"><font color="#8c959f">0</font></td><td border="0"><b>2</b></td></tr>
+    </table>
+  >];
+}
+```
+
+開頭那兩個問題, 都出在 stride 2 的 conv 那一列:
+
+- **為什麼第 4 次才吐**: 它的視窗是 4 個 frame. $T = 4$ 時 r 有 3 個 frame, 加上開頭補的 1 個 frame, 第一個視窗才湊滿.
+- **為什麼 0、2 交替**: 之後它每收 r 的 2 個 frame 才吐 1 個 frame, 只在 $T$ 是偶數時吐; 這 1 個 frame 經過 transposed conv 變成 2 個 frame. y 取兩條分支的最小值, 跟著慢的那條走, r 那條一直在前面.
+
+每次餵 4 個 frame 時, 只要看 $T = 4, 8, 12, 16$ 那幾欄. 圖只列到 10, 但規律很清楚, $T \ge 4$ 是偶數時, y 的 $N(T) = T - 3$.
+所以這四欄是 1、5、9、13, 每次吐 `1 4 4 4`.
+offline 的 y 有 16 個 frame, flush 再吐 $16 - 13 = 3$ 個 frame. 兩種餵法最後一次 feed 完都停在 $T = 16$, 所以 flush 吐的一樣多.
+
+## 出 frame 延遲不是 lookahead
+
+從 @fig-counts 可以讀出 y 每個 frame 什麼時候出來, 第 1 frame 在 $T = 4$, 第 2、3 frame 在 $T = 6$, 第 4、5 frame 在 $T = 8$.
+奇數 frame 的出 frame 延遲是 3, 偶數 frame 是 4, 而 lookahead 是 4.
+
+奇數 frame 怎麼能比 $b$ 早? 因為 3-1 說過, rate 是分數時 $[a, b]$ 是超集合. 用梯度量 y 每個 frame 實際用到的原輸入, 會發現第 1 frame 只用到 1 到 4, 第 2 frame 是 1 到 6, 第 5 frame 是 1 到 8.
+每個 frame 都正好在它最後一個用到的輸入到達時吐出, 也就是說這個模型的 $N(T)$ 一個 frame 都沒多等, $b$ 只是上界.
+
+反過來, 出 frame 延遲也可以比 $b$ 長. 下面兩個 op 各對應第 2 章見過的一種等待, 每次餵 1 個 frame:
+
+| op | lookahead | 每次吐 | 出 frame 延遲 | 在等什麼 |
+|---|--:|---|--:|---|
+| `x[..., :-2]` | 0 | `0 0 1 1 1 1 ...` | 2 | 確定它不是最後 2 個 frame (2-4 的暫扣) |
+| `Conv1d(k=1, stride=4)` | 0 | `0 0 0 1 0 0 0 1` | 3 | 要跳過的 3 個 frame 也到 (2-2 的 $\max(w, s)$) |
+
+兩者的每個 frame 輸出都只讀同一個時間的輸入, 所以 $b = 0$. lookahead 算的是**資料上**依賴誰; $N(T)$ 還算進了「確定會留下」與「要跳過的 frame 到齊」這兩種等待.
+第二種等待有一部分是 streamization 自己的選擇 (2-2), 換一種做法可以早點吐, 但 $N(T)$ 描述的就是工具實際的行為.
+所以要知道一個 frame 什麼時候出來, 看 $N(T)$, 不看 $b$.
+
+## 延遲是對誰而言
+
+出 frame 延遲從錨點算起. 但模型的輸出最後是拿去和正確答案比的, 延遲該從哪裡算, 要看每個 frame 輸出被訓練成回答哪一個時間的答案.
+
+[ground truth label]{.term #def-label}
+: 原輸入每個 frame 對應的正確答案, 第 $j$ frame 的記作 $\mathrm{gt}_j$. 例如語音增強裡, $\mathrm{gt}_j$ 是第 $j$ frame 的乾淨語音. 訓練時, 每個 frame 輸出都被指定去預測某一個 $\mathrm{gt}_j$.
+
+[causal 模型]{.term #def-causal}
+: 預測 $\mathrm{gt}_j$ 的那個 frame 輸出, 只用到原輸入第 $j$ frame 以前 (含第 $j$ frame) 的資料.
+
+拿一層 $k=5$、`padding=2` 的 conv 來看. 它的 $[S, a, b] = [1, -2, 2]$, 所以輸出第 5 frame 讀原輸入第 3 到 7 frame. 同一層 conv、同一組權重, 可以訓練成預測不同的 label (@fig-causal).
+
+::: {#fig-causal layout-ncol=2}
+
+```{dot}
+//| label: fig-causal-anchor
+//| fig-cap: "預測 gt 第 5 frame"
+//| fig-width: 4.2
+//| fig-height: 1.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">輸出 </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">原輸入 x </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff"><b>5</b></td><td bgcolor="#fff8c5">6</td><td bgcolor="#fff8c5">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">label gt </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#dafbe1">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+    </table>
+  >];
+}
+```
+
+```{dot}
+//| label: fig-causal-shift
+//| fig-cap: "預測 gt 第 7 frame"
+//| fig-width: 4.2
+//| fig-height: 1.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">輸出 </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td bgcolor="#ddf4ff">5</td><td><font color="#8c959f">6</font></td><td><font color="#8c959f">7</font></td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">原輸入 x </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#ddf4ff">3</td><td bgcolor="#ddf4ff">4</td><td bgcolor="#ddf4ff"><b>5</b></td><td bgcolor="#ddf4ff">6</td><td bgcolor="#ddf4ff">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+      <tr><td border="0" align="right">label gt </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">4</font></td><td><font color="#8c959f">5</font></td><td><font color="#8c959f">6</font></td><td bgcolor="#dafbe1">7</td><td><font color="#8c959f">8</font></td><td><font color="#8c959f">9</font></td><td><font color="#8c959f">10</font></td></tr>
+    </table>
+  >];
+}
+```
+
+輸出第 5 frame 用到的原輸入是藍色和黃色, 粗體是錨點, 綠色是它被訓練去預測的 label. 黃色是比 label 晚到的 frame.
+:::
+
+子圖 (a) 預測 $\mathrm{gt}_5$, 用到的第 6、7 frame 都比 label 晚, 所以不是 causal, 要等第 7 frame 到了才算得出 $\mathrm{gt}_5$ 的答案.
+子圖 (b) 預測 $\mathrm{gt}_7$, 用到的最後一個 frame 正好是第 7 frame, 所以是 causal. 架構沒變, 變的只是輸出對到哪一個 label.
+
+### 和 $[S, a, b]$ 的關係
+
+照 [3-1](01_coordinates.qmd#def-sab) 的定義, 第 $i$ frame 輸出最遠讀到原輸入第 $(i-1)S + 1 + b$ frame. 若它預測的是 $\mathrm{gt}_j$, causal 就是要每個 $i$ 都滿足
+
+$$
+(i-1)S + 1 + b \le j
+$$
+
+label 和錨點通常差一個固定的量, 也就是第 $i$ frame 輸出預測 $\mathrm{gt}_{(i-1)S + 1 + d}$, 稱為 label 往後平移 $d$ 個 frame. 把 $j = (i-1)S + 1 + d$ 代進去, 兩邊的錨點消掉, 剩下
+
+$$
+b \le d
+$$
+
+所以是不是 causal 只看 $b$ 和 $d$, 和 $S$、$a$ 都無關. $a$ 決定往回看多遠, 但往回看的 frame 早就到了, 不影響 causal.
+
+- $d = 0$ 是把 label 放在錨點. [lookahead](01_coordinates.qmd#def-lookahead) 就是從錨點算起的, 所以這時要 $b \le 0$, 也就是 lookahead 為 0, 才是 causal. streamization 看不到訓練用的 label, 它算出的 lookahead 一律是這種讀法.
+- $d = b$ 時, 任何網路都是 causal. 子圖 (b) 就是 $d = b = 2$.
+
+$d = b$ 和把每一層的 padding 全部移到左邊是同一個函數. 以上面那層 conv 為例, 第 $i$ frame 讀 $x_{i-2}$ 到 $x_{i+2}$; 改成只在左邊補 4 個 frame, 第 $i + 2$ frame 讀的正是同一段.
+疊兩層以上時只差序列開頭幾個 frame, 因為原本的後一層在開頭讀到的是自己補的 0, 左補的版本讀到的卻是前一層算出來的值.\
+這不是免費的. 少等的 frame 是拿未來的 context 換來的, 一個 frame 換一個 frame, 子圖 (b) 的輸出就看不到第 7 frame 之後的任何東西.
+
+有兩件事要小心:
+
+- **$b$ 只是上界**: rate 是分數時 $[a, b]$ 是超集合, 所以 $b \le d$ 是充分條件, 不是必要條件. 本章小模型 $b = 4$, 但上一節量到奇數 frame 最遠只讀到錨點之後 3 個 frame. $d = 3$ 時奇數 frame 已經是 causal, 偶數 frame 還不是; 要每個 frame 都是 causal, 仍得 $d = 4$.
+- **causal 不等於不用等**: causal 說的是資料依賴誰, 什麼時候吐出來還是看 $N(T)$. 上一節的 `x[..., :-2]` 有 $b = 0$, label 放在錨點就是 causal, 但每個 frame 還是晚 2 個 frame 才出來.
+
+從 label 的時間點算起要等多久, 回到 @fig-causal 來看. 串流時, 輸出第 5 frame 在原輸入第 7 frame 到的時候吐出.
+子圖 (a) 的 label 是第 5 frame, 所以要多等 2 個 frame; 子圖 (b) 的 label 就是第 7 frame, 一個 frame 都不用等. 一般來說, 要等的就是出 frame 延遲減掉 $d$.
+
+部署時的延遲還要再加兩項. 一是每次餵 $H$ 個 frame 時, chunk 裡最早到的 frame 要等 $H - 1$ 個 frame 湊滿才送進去; 二是計算本身的時間.
+
+## 在 streamization 裡長這樣
+
+`streamization/analysis.py` 的 `_pass_counts` 照 graph 的順序走一遍, 每個 node 套一條計數規則. `T` 是 $0, 1, \ldots, T_{\max}$ 的陣列, 所以每個 node 得到的不是一個公式, 而是每個 $T$ 各一個 $N(T)$:
+
+```python
+def _pass_counts(node, info, infos, T, T_steady, states, batch=None):
+    ...
+    N_in = src.counts                                  # 上一個 node 的 N(T)
+    if k in (Kind.POINTWISE, Kind.LAYOUT):
+        info.counts = N_in.copy()
+    elif k is Kind.SYNC:                               # 合流
+        N = np.minimum.reduce([i.counts for i, _ in ins])
+        ...
+    elif k is Kind.WINDOW:
+        N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)   # k_fwd = max(k_eff, s)
+        ...
+    elif k is Kind.CONVT:
+        ...
+        N = np.maximum(0, N2 - h)
+    ...
+    elif k is Kind.CROP_TAIL:
+        info.counts = np.maximum(0, N_in - spec.crop)
+```
+
+串流時, 2-2 看過的 `emit_window` 用同一條式子, 從實際收到的長度算出這次吐幾個 frame. 分析先把每個 $T$ 都模擬一遍, 是因為接下來兩頁要用到每個 $T$ 的個數, 3-3 要看合流時兩條分支差幾個 frame, 3-4 要看 state 最多會多大.
+
+## 一句話帶走
+
+> 從 $N(T) = T$ 出發, 每個 op 用第 2 章的規則把「收到幾個 frame」換成「吐了幾個 frame」; 什麼時候吐看 $N(T)$, 不看 lookahead.
+
+合流時取最小, 那多出來的 frame 存在哪、要存多久? 下一頁 [3-3](03_branches.qmd) 處理分支的會合.

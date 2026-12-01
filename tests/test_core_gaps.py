@@ -1,6 +1,6 @@
 """Gaps in analysis / builder / handlers that mutation testing found alive (a fresh pytest per mutant, not mutmut's fork).
 
-mutmut reported these mutants killed; a per-mutant harness showed they were not (see PLAN.md, P2 item 8). Each test below
+mutmut reported these mutants killed; a per-mutant harness showed they were not (fork mode misreports kills). Each test below
 pins one behaviour that nothing else checked: a call form, a default, a number carried on a spec, or a message.
 """
 from __future__ import annotations

@@ -1,0 +1,232 @@
+---
+title: "4-8 | 第二趟分析: state 要多大"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ③ 分析.** 這一頁講分析的第二趟, 模擬每個 node 吐幾個 frame, 決定要有哪些 state、各要多大. 分析到這裡結束, 結果交給 [4-9](09_builder.qmd) 建圖.
+:::
+
+[4-7](07_analysis.qmd) 的第一趟算出了每個 node 的 $[S, a, b]$. 可是 [3-2](../03_network/02_counts.qmd) 說過, $[S, a, b]$ 只回答「看誰」, 不回答「什麼時候拿到」.
+第 3 章後面的數字, 包括合流要不要 delay line ([3-3](../03_network/03_branches.qmd))、每份 state 開始時、steady state 與最大各幾個 frame ([3-4](../03_network/04_steady.qmd)), 都是從「收到 $T$ 個 frame 時每個 node 吐了幾個 frame」, 也就是 [$N(T)$](../03_network/02_counts.qmd#def-nt) 算出來的.
+
+手算時我們挑幾種切法試. 程式該試哪些? 一段 16 個 frame 的輸入, 切成 chunk 的方法就有 $2^{15} = 32768$ 種, 序列再長一點更是數不完. state 的最大值要涵蓋**任何**切法, 總不能全部跑一遍吧?
+
+## 直覺: state 大小只看收到幾個 frame
+
+不用全部跑. 3-2 說過, $N(T)$ 只看 $T$, 不看前 $T$ 個 frame 怎麼切成 chunk, 因為每個 node 都是收到夠多就馬上吐.
+而每份 state 在一次呼叫結束時存幾個 frame, 都是幾個 $N$ 的加減. 例如視窗的 FIFO 是 $p_l + N_\text{輸入} - sN$ (3-4), 合流的 delay line 是 $N_\text{分支} - N_\text{合流}$ (3-3).
+所以 state 的大小也只看 $T$. 32768 種切法, 呼叫結束時的 $T$ 只有 0 到 16 這 17 種可能, 每個 $T$ 算一次就涵蓋了全部.
+
+算法和第一趟一樣, 照 graph 的順序走. 每個 node 拿到上一個 node 的 $N(T)$, 套 3-2 的計數規則得到自己的, 順便記下自己每份 state 在每個 $T$ 的大小. 這裡只數個數, 不碰任何 tensor, 每個 node 就是幾個整數陣列的運算.
+
+## 不這樣設計會怎樣
+
+**從 $[S, a, b]$ 推?** 3-3 試過用 $b$ 的差估 delay line, 第二個 + 估成 3 個 frame, 只在 $T$ 是奇數時對; 3-2 也看過 `x[..., :-5]` 的 $b = 0$, 卻要等 5 個 frame. $[S, a, b]$ 推不出個數.
+
+**真的切開跑?** 就算只跑 16 個 frame, 也要跑 32768 次真的模型. 用第二趟模擬個數只要 17 組整數.
+
+## 定義
+
+[frame 數模擬]{.term #def-count-simulation}
+: 對 $T = 0, 1, \ldots, T_{\max}$, 照 graph 的順序算出每個 node 的 $N(T)$, 以及每份 state 在每次呼叫結束時存幾個 frame. 結果是每個 node、每份 state 各一個長度 $T_{\max} + 1$ 的整數陣列.
+
+[模擬範圍]{.term #def-sim-range} $T_{\max}$
+: 陣列要算到多長. 必須長到 [warm-up](../03_network/04_steady.qmd#def-warm-up) 結束、該出現的大小都出現過, 見下面「模擬到多長」.
+
+[等待上限]{.term #def-wait-bound} $d$
+: 每個 node 一個數, 單位是原輸入的 frame. 它保證原輸入收到 $T$ 個 frame 時, 這個 node 至少已經吐了 $(T - d)/S$ 個 frame, 也就是先多等 $d$ 個 frame, 之後每收 $S$ 個 frame 至少吐 1 個. $[S, a, b]$ 回答「看誰」, $d$ 回答「最多要等多久才一直有得吐」.
+
+[`StateSpec`]{.term #def-statespec}
+: 一份 state 的規格, 每份一個. 記它屬於哪個 node、扮演什麼角色、shape (batch 與時間那兩維留空, 寫成 `'B'`、`'T'`)、dtype、開始時放的值, 以及 [3-4](../03_network/04_steady.qmd) 的**三個大小**, 即開始時、steady state、呼叫之間的最大值各留幾個 frame.
+
+[state role]{.term #def-state-role}
+: 這份 state 在 op 裡扮演的角色. 每種角色在前面都見過:
+
+| role | 誰有 | 存什麼 | 呼叫結束時留著幾個 frame | 學過的地方 |
+|---|---|---|---|---|
+| `fifo` | `WINDOW` | 還要再用的輸入 frame | $p_l + N_\text{輸入} - sN$ | [2-2](../02_one_op/02_fifo.qmd) |
+| `sync` | `SYNC` | 先到的分支多出的 frame | $N_\text{分支} - N_\text{合流}$ | [3-3](../03_network/03_branches.qmd) |
+| `tail` | `CONVT` | 還沒加完的尾巴 | 固定 $\max(w - s, 0)$ | [2-4](../02_one_op/04_output.qmd) |
+| `drop` | `CONVT`、`CROP_HEAD` | 還要丟幾個 frame (一個計數) | $\max(0, c - N_\text{輸入})$ | [2-4](../02_one_op/04_output.qmd) |
+| `hold` | `CONVT`、`CROP_TAIL` | 暫扣的 frame | $\min(N_\text{輸入}, c)$ | [2-4](../02_one_op/04_output.qmd) |
+| `acc` | `SCAN` | 上一個 frame 的累積值 | 固定 1 | [2-3](../02_one_op/03_recurrence.qmd) |
+| `h`、`c` | `RNN` | hidden state | 沒有時間軸, 大小固定 | [2-3](../02_one_op/03_recurrence.qmd) |
+
+$c$ 是丟掉或暫扣的 frame 數. `CONVT` 的 `drop`、`hold` 規則相同, 只是數的是放大 $s$ 倍之後的 frame, 而且 `drop` 的 $c$ 是 padding $p$ (2-4). `drop` 存的是一個計數, 這一欄是它還要丟幾個 frame. `sync` 只有在某個 $T$ 真的多出 frame 時才開, 所以 state 有幾份, 也是這一趟決定的.
+
+## 圖: 小模型的 state 與三個大小
+
+先複習 3-4 的三個大小, 單位都是 frame:
+
+- **開始時**: 還沒呼叫之前, state 裡已經放了幾個 frame.
+- **steady state**: 每次都餵同樣的 hop (min hop 的倍數), warm-up 結束之後, 每次呼叫結束時留著幾個 frame.
+- **呼叫之間的最大值**: 不管怎麼切, 任何一次呼叫結束時最多留著幾個 frame.
+
+還是第 3 章的小模型, 6 個 node 共有 6 份 state:
+
+```{dot}
+//| label: fig-states
+//| fig-cap: "小模型的 6 份 state, 寫在擁有它的 node 旁邊. 黃色的兩份在 @fig-three-sizes 展開."
+//| fig-width: 5.5
+//| fig-height: 4.4
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.5; ranksep=0.3;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=13, margin="0.15,0.06"];
+  edge [color="#8c959f", arrowsize=0.6];
+  x   [label="輸入 x"];
+  c1  [label="conv k=3, s=1, p=1\nfifo"];
+  a1  [label="第一個 +, 輸出 r\nsync (x 那條)"];
+  c2  [label="conv k=4, s=2, p=1\nfifo", fillcolor="#fff8c5", color="#bf8700"];
+  ct  [label="transposed conv k=4, s=2, p=1\ntail, drop"];
+  a2  [label="第二個 +, 輸出 y\nsync (r 那條)", fillcolor="#fff8c5", color="#bf8700"];
+  x -> c1 -> a1; x -> a1; a1 -> c2 -> ct -> a2; a1 -> a2;
+}
+```
+
+把 stride 2 的 conv 的 FIFO 和第二個 + 的 delay line 從 $T = 0$ 列到 12, 三個大小就是從這兩個陣列讀出來的:
+
+```{dot}
+//| label: fig-three-sizes
+//| fig-cap: "兩份 state 在每次呼叫結束時存幾個 frame. 開始時是還沒呼叫之前; 綠色是 hop = 2 時呼叫結束的 T, warm-up 之後都是 steady state 的 2; 黃色是最大值 3, 只在 T 是奇數時出現. 最後一欄是模擬範圍的終點."
+//| fig-width: 7.5
+//| fig-height: 1.6
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">T </td><td border="0"><b>開始時</b></td><td border="0"><b>0</b></td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td><td border="0"><b>9</b></td><td border="0"><b>10</b></td><td border="0"><b>11</b></td><td border="0"><b>12</b></td><td border="0">…</td><td border="0"><b>64</b></td></tr>
+      <tr><td border="0" align="right">conv s=2 的 fifo </td><td bgcolor="#ddf4ff">1</td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td border="0">…</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">第二個 + 的 sync </td><td bgcolor="#ddf4ff">0</td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td bgcolor="#fff8c5"><b>3</b></td><td bgcolor="#dafbe1">2</td><td border="0">…</td><td bgcolor="#dafbe1">2</td></tr>
+    </table>
+  >];
+}
+```
+
+## 手算: 三個大小各從哪裡來, 給誰用
+
+3-4 列過小模型每份 state 的三個大小. 這裡看工具怎麼得到它們, 又是誰要用:
+
+- **開始時** 不是圖 2 裡陣列的第 0 格. 陣列記的是每次呼叫**結束**時, 開始時則是還沒呼叫之前, 直接由 spec 決定, 例如 FIFO 放 $p_l$ 個補的值、尾巴放 $\max(w - s, 0)$ 個 frame 0、待丟從 $p$ 數起.
+  它是三個數裡唯一在串流時真的會用到的, runner 一開始呼叫 `init_state()`, 就照它配出第一份 state.
+- **steady state** 是陣列在 $T_{\max}$ 那一格. $T_{\max}$ 取成 hop 的倍數, 所以這是某次呼叫結束時的大小; 只要那時 warm-up 已經結束, 之後每次呼叫都一樣. 圖裡兩份都是 2.
+- **最大值** 是整個陣列的最大值. 每一個 $T$ 都可能是某種切法的呼叫終點, 所以它涵蓋任何切法. 圖裡兩份都是 3, 出現在奇數 $T$, 每次餵偶數個 frame 就遇不到.
+
+steady state 與最大值只進報表, 給部署時決定要配多少記憶體. 串流本身不看它們, 每次呼叫切出多少就留多少.
+
+開始時也可能比另外兩個都大. `F.pad(x, (4, 0))` 開始時放 4 個 frame 0, 第一次呼叫就全吐出去, 之後一直是 0 個 frame. 目前報表的最大值沒有把開始時算進去, 這個例子會印 0 bytes, 實際一開始要 16 bytes.
+
+## 模擬到多長
+
+陣列總得有個終點. $T_{\max}$ 太短的話, steady state 那一格還在 warm-up 裡, 最大值也可能還沒出現. 所以要先知道 warm-up 什麼時候結束.
+
+計數規則裡會出現「算出來是負的就當成 0」, 也就是 $\max(0, \cdot)$. 收到的 frame 還不夠時, node 一個 frame 都吐不出來, 這層 $\max(0, \cdot)$ 就在起作用. warm-up 就是還有某個 node 的 $\max(0, \cdot)$ 在起作用的那一段.
+等每一個都不再起作用, 計數規則只剩加減常數再整除 stride, 輸入多 min hop 個 frame, 每個 node 就多吐固定個數, 每份 state 的大小也每 min hop 個 frame 重複一次 (3-4).
+
+[等待上限](#def-wait-bound) $d$ 正好標出這個時間點. 原輸入收到超過 $d$ 個 frame 之後, $(T - d)/S$ 是正的, 這個 node 一定已經在吐, 它的 $\max(0, \cdot)$ 不再起作用. 所以從
+
+$$
+T_\text{warm} = \max_\text{所有 node} d
+$$
+
+起, 每個 node 都過了 warm-up. 再多算一個 min hop, 該出現的大小都出現過, 之後只是重複.
+
+$d$ 和 $[S, a, b]$ 一樣照 graph 的順序往下傳, 每個 node 在輸入的 $d$ 上加自己多等的 frame, 換算成原輸入的 frame:
+
+- pointwise 照抄, 合流取各分支最大的.
+- 視窗加 $(k' - 1 - p_l) \cdot S_\text{輸入}$, $k' = \max(k_\text{eff}, s)$ 是 [2-2](../02_one_op/02_fifo.qmd) 的寬度. $k < s$ 時只讀 $k$ 個 frame, 卻要湊滿 $s$ 個 frame 才吐.
+- 頭、尾裁切加 $c \cdot S$. 結尾裁切[暫扣](../02_one_op/04_output.qmd#def-hold)的 frame 不會被讀, $b$ 看不到, $d$ 看得到.
+- transposed conv 加上裁掉的 $p$ 個 frame 和暫扣的 frame, 乘上它輸出的 $S$.
+
+代進小模型 (@fig-states 的 graph):
+
+| node | $S$ | $b$ | $d$ |
+|---|---|---|---|
+| conv $k=3$ | 1 | 1 | 1 |
+| 第一個 +, 輸出 r | 1 | 1 | 1 |
+| conv $k=4, s=2$ | 2 | 3 | $1 + (4 - 1 - 1) \cdot 1 = 3$ |
+| transposed conv | 1 | 4 | $3 + 1 \cdot 1 = 4$ |
+| 第二個 +, 輸出 y | 1 | 4 | 4 |
+
+所以 $T_\text{warm} = 4$. 小模型每個 node 的 $d$ 剛好等於 $b$, 下面會看到兩者不一定一樣.
+
+下面的 hop 是 `streamize(..., hop=...)` 使用者給的, 沒給就是 min hop. 它只代表分析時假設每次餵幾個 frame, 不限制串流時怎麼切. 工具取
+
+$$
+T_{\max} = \max\big(T_\text{warm} + \text{min hop} + \text{hop},\; 4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)
+$$
+
+再進位到 hop 的倍數. 第一項蓋過 warm-up 和一個 min hop, 再留一次呼叫的餘裕. 後三項是以前的估法, 留著當下限, 原本就夠長的模型數字不變. span 是所有 node 裡最大的 $b - a$ (遞迴之後 $a = -\infty$, 改用 $b$).
+代進小模型, hop 和 min hop 都是 2、span 是 8, 四項分別是 $4 + 2 + 2 = 8$、$4 \cdot 2 = 8$、$2 \cdot 8 + 2 \cdot 2 = 20$ 和 64, 取最大是 64. 所以小模型的 $T_{\max}$ 還是保底的 64 決定的.
+
+### 為什麼不用 span 估: crop 的等待
+
+3-2 說過, lookahead 不是出 frame 延遲, crop 不看未來也要等. span 只看 $[S, a, b]$, 看不到這種等待:
+
+```python
+y = x[..., :-100] + F.pad(x[..., :-101], (0, 1))
+```
+
+前一條是 `CROP_TAIL`, 後一條是 `CROP_TAIL` 再接 $w = 1$ 的 pad, 每個 node 的 $[S, a, b]$ 都是 $[1, 0, 0]$, span 是 0. 可是前一條要收到第 101 frame 才吐, 後一條要到第 102 frame.
+只看 span 的話 $T_{\max}$ 是 64. 在 64 以內兩條分支每一格都吐 0 個 frame, 模擬看不出它們會差 1 個 frame, 也就不開 delay line, 串流就會出錯; 兩份暫扣的大小也會停在 64 個 frame.
+
+$d$ 看得到這種等待. 兩次裁切的 $d$ 分別是 100 和 101, pad 不多等, 合流取最大的 101, 於是 $T_\text{warm} = 101$、$T_{\max} = 101 + 1 + 1 = 103$.
+範圍蓋過了 warm-up, 模擬就看到前一條比後一條多 1 個 frame, 開了 1 個 frame 的 delay line, 兩份暫扣也是 100 和 101 個 frame. 轉出來的串流每次餵 1 個 frame, 也和 offline 一模一樣.
+
+## 常見誤解: 只模擬 64 個 frame, 就只能串流 64 個 frame
+
+不是. 模擬是為了看出 state 的大小怎麼變, 不是限制序列長度. 3-4 證明過, warm-up 結束之後, 每次餵 hop 個 frame, 每份 state 的大小都和上一次一樣; 所以只要模擬範圍蓋過 warm-up, 後面無論多長都只是同一個樣子重複.
+串流跑一百萬個 frame 也一樣精確. 反過來, 範圍沒蓋過 warm-up 的話才會出錯, 像上面的 crop 例子只看 span 時那樣; 所以 $T_{\max}$ 要跟著 $d$ 走, 而不是固定 64.
+
+## 在 streamization 裡長這樣
+
+$d$ 是第一趟 ([4-7](07_analysis.qmd)) 順便算的. `streamization/analysis.py` 的 `_pass_rf` 在算 $[S, a, b]$ 的同一支裡, 把這個 node 多等的 frame 加上去, 例如:
+
+```python
+elif k is Kind.WINDOW:
+    ...
+    info.delay += (spec.k_fwd - 1 - spec.pl) * S     # k < s 只讀 k 個 frame, 卻要等 s 個
+...
+elif k is Kind.CROP_TAIL:
+    info.S, info.a, info.b = S, a, b
+    info.delay += spec.crop * S                      # 暫扣的 frame 不被讀, b 看不到
+```
+
+`analyze` 再用它決定模擬範圍 (`H` 是 min hop), 然後照順序呼叫 `_pass_counts`:
+
+```python
+T_warm = math.ceil(max([i.delay for i in infos.values() if i.delay is not None] + [0]))
+spans = [float(i.b - i.a) if i.a != NEG_INF else float(i.b)
+         for i in infos.values() if i.a is not None and i.b is not None]
+span = max(spans + [0.0])
+T_max = int(max(T_warm + H + hop, 4 * hop, 2 * math.ceil(span) + 2 * hop, 64))
+T_max = ((T_max + hop - 1) // hop) * hop      # hop 的倍數
+T = np.arange(T_max + 1, dtype=np.int64)      # 0, 1, ..., T_max
+...
+for name in order:
+    _pass_counts(nodes[name], infos[name], infos, T, T_steady, states, batch)
+```
+
+`_pass_counts` 的每一支都先算這個 node 的 $N(T)$, 再為它的 state 算出每個 $T$ 的 frame 數. `WINDOW` 那一支就是上面表格的 `fifo` 列; `SYNC` 那一支只在某個 $T$ 真的多出 frame 時才開 delay line:
+
+```python
+elif k is Kind.WINDOW:
+    N = np.maximum(0, (spec.pl + N_in - spec.k_fwd) // spec.s + 1)
+    frames = spec.pl + N_in - spec.s * N                 # 每個 T 結束時 FIFO 的大小
+    states.append(_mk_state(sname("fifo"), ..., frames, spec.pl, spec.pad_value, ...))   # 開始時 p_l 個補的值
+elif k is Kind.SYNC:
+    N = np.minimum.reduce([i.counts for i, _ in ins])
+    for i, t in ins:
+        surplus = i.counts - N
+        if surplus.max() > 0:                            # 範圍內從沒多出來, 就不開
+            info.needs_sync = True
+            states.append(_mk_state(sname("sync", f"_{i.name}"), ..., surplus, 0, 0.0, ...))
+```
+
+`_mk_state` 從陣列取 `frames[T_steady]` 與 `frames.max()` 填進 `StateSpec` (3-4 看過). [4-9](09_builder.qmd) 的 builder 看 `needs_sync` 決定要不要接 delay line, 所以模擬範圍不只影響報表, 也決定圖長什麼樣子.
+
+## 一句話帶走
+
+> state 的大小只看收到幾個 frame, 所以把 $T = 0$ 到 $T_{\max}$ 每個都模擬一次, 就涵蓋了任何切法; 模擬決定要有哪些 state, 也讀出 *開始時*、*steady state* 和 *最大值* 的這三個大小. $T_{\max}$ 跟著每個 node 的等待上限 $d$ 走, 一定蓋過 warm-up.
+
+分析到這裡結束, 每個 node 知道自己對時間做什麼、每份 state 長什麼樣子. 下一步要把它們變成真的能跑的 graph, 那是 [4-9](09_builder.qmd) 的事.

@@ -1,0 +1,177 @@
+---
+title: "5-2 | 量化後還會一樣嗎"
+---
+
+[5-1](01_adapt.qmd) 的 GTCRN 核心串流得和 offline 一樣. 現在把它量化成 int8 再串流, 拿 VoiceBank-DEMAND 測試集的 824 段音訊比. PESQ 是語音品質的分數, 越高越好; SNR 是訊號與誤差的能量比, 越大越接近:
+
+| 比較 | 結果 |
+|---|---|
+| float 的 offline | PESQ 2.872 |
+| 量化後的 offline | PESQ 1.479 |
+| 量化後的串流 | PESQ 1.479; 和量化後的 offline 比, 逐 bit 相同的只有 335 段, SNR 中位數 52.5 dB, 最差 14.9 dB |
+
+這張表有兩個問題. 串流該和哪一列比, float 的 offline 還是量化後的 offline? 和量化後的 offline 比, 為什麼還有 489 段不是逐 bit 相同, 是串流錯了嗎?
+
+## 直覺: 量化是換了一個模型
+
+[量化](index.qmd#def-quantization)把每個數字捨入到最近的一格, 算出來的東西就變了. 就像 5-1 把標準差換成邊跑邊估, 量化也是換了一個模型, 只是換的方法有一套標準流程.
+工具保證的是串流和**交給它的那個模型**的 offline 一樣. 交給它的是量化後的模型, 基準就是量化後的 offline. 所以誤差分成兩段:
+
+- float offline → 量化後的 offline, 是**量化**造成的, 由量化的方法負責.
+- 量化後的 offline → 量化後的串流, 是**串流**造成的, 由工具負責.
+
+拿串流直接和 float 比的話, 兩段混在一起. 上表 PESQ 從 2.872 掉到 1.479, 全是量化的事 (int8 的串流和 int8 的 offline 分數一樣). 反過來, 串流如果真的錯了一點, 這點錯也會被埋在量化的誤差裡看不出來.
+
+至於那 489 段, 要先看量化的計算在哪裡捨入.
+
+## 定義
+
+[量化參數]{.term #def-qparams}
+: scale 與 zero point. 一個 float 值 $x$ 量化成整數 $q = \mathrm{round}(x / \text{scale}) + \text{zero point}$ (超出 int8 範圍的截在 −128 或 127), 還原時 $x' = (q - \text{zero point}) \times \text{scale}$. 「一格」就是 scale.
+
+[q/dq]{.term #def-qdq}
+: `convert_pt2e` 留在 graph 裡的一對 node, quantize 把 float 捨入成整數, dequantize 再把整數換回 float. 兩對 q/dq 之間的 op 照樣用 float 算, 例如 dequantize → conv → quantize. 所以捨入只發生在 quantize.
+
+[校準 (calibration)]{.term #def-calibration} 與 [observer]{.term #def-observer}
+: 校準是把一批有代表性的資料跑過模型, 決定量化參數. observer 是 `prepare_pt2e` 插進 graph 的 module, 每次 forward 記下看過的統計量, 例如最小、最大值.
+
+[PT2E]{.term #def-pt2e}
+: PyTorch 的量化流程, 建立在 [export](../04_automation/01_capture.qmd#def-export) 的 graph 上. `prepare_pt2e` 在 graph 裡插入 observer, 跑過校準資料後, `convert_pt2e` 把 observer 換成 quantize 與 dequantize.
+
+[整數 state]{.term #def-int-state}
+: 存整數而不是 float 的 state. 一條 [FIFO](../02_one_op/02_fifo.qmd#def-fifo) 的輸入如果直接來自 dequantize, 就存 dequantize 之前的整數, 接上新的 chunk 之後才 dequantize.
+
+## 工具怎麼看量化的 op
+
+量化參數是常數的話, quantize 與 dequantize 都是一個 frame 一個 frame 各自算, 對時間軸來說就是 [pointwise](../02_one_op/01_window.qmd#def-pointwise), 不需要 state.
+**動態量化**就不行了. 它在每次 forward 時才從整個 tensor 算 scale, 時間軸也算在內, 和 5-1 的整段標準差是同一種問題. 工具拒絕:
+
+```text
+UnsupportedOpError: node 'choose_qparams_tensor': dynamic per-tensor quantization takes its scale
+from the whole sequence (time included); use static quantization or per-token dynamic quantization
+```
+
+校準本身也可以一段一段餵. 這時要問的是 observer 記的統計量和切法有沒有關係. 最小值和最大值沒有關係, 每段的最小值再取最小, 就是整段的最小值. 不過第一層之後, observer 看到的值本身是一段一段算出來的, 和整段一次算可能差在最後一個 bit, 所以校準出的量化參數也可能差在最後一個 bit, 而不是保證逐 bit 相同.
+移動平均每呼叫一次就平均一次, 切得越碎, 平均的次數越多, 結果就不同. 工具接受 min/max, 拒絕移動平均:
+
+```text
+UnsupportedOpError: node 'activation_post_process_0': a moving-average observer weights each call
+equally, so its statistic depends on the chunking; calibrate offline, or streamize the convert_pt2e graph
+```
+
+histogram observer 也被拒絕, 它的範圍變大時會重新分格.
+
+## 圖: 存 int8 的 state
+
+用一個小到能手算的模型. 輸入先 q/dq, 接一層 conv ($k=3$, $p=1$, 權重 `0.5 1 0.5`, 沒有 bias), 輸出再 q/dq, 最後一層 max pool ($k=3$, $s=1$, $p=1$). 兩層各有一條 FIFO, 存的東西不同:
+
+```{dot}
+//| label: fig-int-state
+//| fig-cap: "小模型的兩條 FIFO. conv 的 FIFO 輸入直接來自 dequantize, 改存它之前的 int8, 接上新 chunk 後才 dequantize; max pool 的 padding 是 −∞, int8 表示不了, 只能存 float."
+//| fig-width: 6
+//| fig-height: 2.4
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.25; ranksep=0.5;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=14, margin="0.12,0.06"];
+  edge [color="#57606a", arrowsize=0.7];
+  q1 [label="x → quantize\nscale 0.01"];
+  f1 [label="FIFO\nint8, 2 個 frame\n初始內容 0", fillcolor="#dafbe1", color="#1a7f37"];
+  d1 [label="dequantize"];
+  c [label="conv\nk=3", fillcolor="#ddf4ff", color="#0969da"];
+  q2 [label="quantize\nscale ≈ 0.0165"];
+  d2 [label="dequantize"];
+  f2 [label="FIFO\nfloat32, 2 個 frame\n初始內容 −∞", fillcolor="#fff1e5", color="#bc4c00"];
+  p [label="max pool\nk=3 → y", fillcolor="#ddf4ff", color="#0969da"];
+  {rank=same; q1 -> f1 -> d1 -> c;}
+  {rank=same; q2 -> d2 -> f2 -> p;}
+  q1 -> q2 [style=invis];
+  c -> q2 [constraint=false];
+}
+```
+
+FIFO 只是把收到的 frame 存起來、之後原樣交出去, 不做計算. 存整數、交出去前才 dequantize, 和存 dequantize 之後的 float, 交給 conv 的值逐 bit 相同. 差別只在大小, int8 是 float32 的四分之一.
+
+## 手算
+
+校準資料的範圍是 −1.28 到 1.27. min/max observer 給的 scale 是 $2.55 / 255 = 0.01$, zero point 是 $-128 - \mathrm{round}(-1.28 / 0.01) = 0$. 權重也量化成 int8, 0.5 變成 $64 / 127 \approx 0.504$.
+
+先餵 `0.30 -0.52 1.00`:
+
+1. 輸入量化成 `30 -52 100`.
+2. conv 要往右看 1 個 frame, 這次算得出第 0、1 frame. 第 1 frame 是 $0.504 \times 0.30 - 0.52 + 0.504 \times 1.00 \approx 0.135$. 輸出的 scale 約 0.0165, $0.135 / 0.0165 \approx 8.2$, 捨入成 8 格, 還原成 0.1322. 不量化的話是 0.13.
+3. conv 的 FIFO 留下最後 2 個 frame, 存的是 `-52 100`, 2 bytes; 存 float 的話是 8 bytes. 它的初始內容是 padding 的 0.0, 量化後正好是 zero point 0.
+4. max pool 的 FIFO 存 float 的 `0.0331 0.1322`. 它的 padding 是 −∞, int8 沒有 −∞, 所以留在 float.
+
+整段 `0.30 -0.52 1.00 0.24 -0.06 0.77` 每次餵 3 個 frame, 接起來的輸出和量化後的 offline 逐 bit 相同, 和 float 的 offline 最多差 0.0038. 範例輸入的 batch 是 2, 報表的 keeping buffer 是 20 bytes; 用 `int_state=False` 讓 state 全存 float 的話是 32 bytes, 而兩者的輸出逐 bit 相同.
+
+## 為什麼不是逐 bit 相同
+
+小模型逐 bit 相同, GTCRN 卻只有 335 段. 差別在 [q/dq](#def-qdq) 之間是 float 計算.
+串流時 conv 每次拿到的輸入長度和整段一次算不同, 內部加法的順序可能跟著變, float 的結果就差在最後幾個 bit. 大部分時候這點差異捨入之後消失了. 但捨入前的值剛好落在兩格正中間時, 兩邊可能捨到不同的格子.
+
+一層 64 個 channel 的 conv ($k=5$), 輸入 2 × 8000 個 frame, 每次餵 1 個 frame (`examples/gtcrn_pt2e_rounding.py` 的第一部分):
+
+| | 結果 |
+|---|---|
+| 捨入前 (float) | 和 offline 不是逐 bit 相同, 最多差 2.1e-6 |
+| 捨入後 (int8) | 1,024,000 個輸出裡 4 個不同, 每個都正好差一格 |
+| 其中一個的 $x / \text{scale}$ | offline −15.5000029, 串流 −15.4999952, 分別捨成 −16 與 −15 |
+
+GTCRN 有 167 個 quantize node, 一段音訊只要有一個地方捨到不同的格子, 後面的層拿到的輸入就不同了, GRU 還會把它帶到之後的 frame, 整段就不再逐 bit 相同.
+這是不是串流算錯, 可以在 GTCRN 上直接查. 把每個 quantize node 捨入前的值都拿出來, 串流和 offline 各跑一次, 找出上游的 quantize node 都相同、自己卻捨到不同格子的 node, 也就是差異的源頭 (同一支範例的第二部分). 這次一次只跑一段音訊, 開頭那張表是 16 段一起算, 所以逐 bit 相同的段數不一樣:
+
+| | 結果 |
+|---|---|
+| 824 段 | 503 段逐 bit 相同, 321 段不同 |
+| 不同的 321 段 | 每段有 1 到 2 個源頭, 共 324 個, 其中 361 個值捨到不同的格子 |
+| 這 361 個值 | 都正好差一格, 捨入前離兩格正中間最多 0.00026 格 |
+
+每一處差異都從一個剛好落在兩格中間的值開始, 其他捨到不同格子的 node, 上游都已經先不同了. 所以這些都是捨入, 不是串流算錯. 開頭那張表裡, 824 段的 PESQ、STOI、SI-SNR 和量化後的 offline 在報表印出的位數內也都一樣.
+
+要每一段都逐 bit 相同, 每次呼叫的計算方式就得完全固定, 這是 [5-3](03_backend.qmd) 交給後端時的事.
+
+## 程式裡長這樣
+
+從 export 到量化後的串流 (`examples/pt2e_crnn.py`, `main`). 校準用的也是串流, 每次餵一段:
+
+```python
+gm = export_for_streaming(model, x, time_dim=-1)
+prepared = prepare_pt2e(gm, quantizer)      # 插入 observer
+cal_stream = streamize(prepared, x)         # observer 不合切法的話, 在這裡拒絕
+for utt in calib:
+    stream(cal_stream, utt, cal_stream.hop, 2)
+quantized = convert_pt2e(prepared)          # observer 換成 q/dq
+result = streamize(quantized, x)            # int_state=True 是預設
+```
+
+哪些 state 存整數 (`streamization/analysis.py`, `_assign_int_states`). 只換三種原樣存、原樣交出去的 state, 即視窗的 FIFO、合流的 [delay line](../03_network/03_branches.qmd#def-delay-line) 與結尾裁切[暫扣](../02_one_op/04_output.qmd#def-hold)的 frame, 而且 padding 的值要有剛好對應的整數.
+
+```python
+for st in states:
+    if st.role == "fifo" and spec.kind is Kind.WINDOW:
+        src, pad = ..., spec.pad_value
+    elif st.role == "hold" and spec.kind is Kind.CROP_TAIL:
+        src, pad = ..., 0.0
+    elif st.role == "sync":
+        src, pad = ..., 0.0
+    else:
+        continue                        # transposed conv 的尾巴、RNN 的 hidden state 是算出來的
+    dec = decoder_of(src, infos, gm)    # src 是不是常數量化參數的 dequantize
+    init = dec.encode(pad) if dec is not None else None
+    if init is None:
+        continue                        # 例如 −∞, 留在 float
+    st.dtype, st.init_value = dec.dtype, init
+```
+
+量化後的 GTCRN 有 48 個 state, 其中 28 個存成 int8.
+
+## 常見誤解: state 存成 int8, 就是又量化了一次
+
+不是. 存成整數的只有那些本來就是整數換來的 frame. 它在進 FIFO 之前已經被 quantize 捨入過, dequantize 只是乘上 scale; 先存整數、晚一點再乘, 得到的是同一個 float, 不會多捨入一次. 上面的小模型 `int_state=True` 和 `False` 換了 1、3、7 個 frame 的 hop, 輸出都逐 bit 相同.
+transposed conv 的[尾巴](../02_one_op/04_output.qmd#def-tail)存的是加到一半的輸出, RNN 的 [hidden state](../02_one_op/03_recurrence.qmd#def-hidden-state) 是算出來的值, 它們都不是 dequantize 直接給的 frame, 存成整數才真的是多捨入一次, 所以工具不換.
+
+## 一句話帶走
+
+> 量化是換了一個模型, 串流要和**量化後的 offline** 比. q/dq 之間仍是 float 計算, 切法會讓剛好落在兩格中間的值捨到不同的格子, 所以差異是整格的; 只存不算的 state 可以存成 int8, 一個 bit 都不會變.
+
+量化後的串流要交給裝置上的後端, 還得變成 shape 固定的 graph, 而後端的捨入和 PyTorch 不同. 怎麼做、什麼時候能逐 bit 相同, 是 [5-3](03_backend.qmd) 的事.

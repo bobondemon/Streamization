@@ -1,0 +1,197 @@
+---
+title: "5-1 | 真實模型要先改什麼"
+---
+
+前四章的模型都是為了說明而寫的, 每一行工具都認得. 拿一個真的模型來試試. Demucs 是一個公開的語音降噪模型, 輸入、輸出都是 16 kHz 的波形, 官方附了訓練好的權重 (`dns48`). 把官方的 module 直接交給 `streamize`:
+
+```text
+TraceError: symbolically traced variables cannot be used as inputs to control flow
+```
+
+在第一站就停了. 把擋路的那幾行一個一個拿掉, 還會再碰到兩個錯誤:
+
+```text
+TraceError: Proxy object cannot be iterated. ...
+UnsupportedOpError: node 'std': operates along the time axis (not streamable)
+```
+
+奇怪的是, 模型的主體是 5 層 conv、1 層 LSTM、5 層 transposed conv, 這些第 2、3 章都會. 擋住的全是主體前後的幾行. 三個錯誤的原因不同, 處理的方法也不同.
+
+## 直覺: 分成核心與膠水
+
+把官方 `forward` 從頭到尾列出來, 對每一步問同一個問題, **它什麼時候才算得出來?**
+
+1. 除以整段波形的標準差 (正規化).
+2. 在右邊補 0, 把長度補到模型吃得下的長度.
+3. 升頻兩次, 每次 ×2, 用固定的 sinc kernel 內插.
+4. encoder 5 層、LSTM、decoder 5 層, encoder 每層的輸出直接加到對應的 decoder 層 (skip).
+5. 降頻兩次.
+6. 切回原本的長度.
+7. 乘回第 1 步的標準差.
+
+答案分成四種:
+
+- **第 4 步隨時算得出來.** 每個輸出只看有限的未來, LSTM 雖然看無限的過去, state 大小固定. 這是工具的本行.
+- **第 3、5 步也隨時算得出來, 只是寫法工具看不懂.** 官方用 `*other, time = x.shape` 取長度, 再用 `stack` 和隔一個取一個的 view 把結果交錯排好. tracing 時 `x.shape` 是替身, 拆不開, 就是第二個錯誤. 運算本身是一個 stride 2 的 transposed conv (降頻是 conv), 照這個樣子重寫就好.
+- **第 2、6 步要知道總長度, 但只影響結尾.** 補幾個 0 要等序列結束才知道, 可是補的 0 只接在最後面, 前面的輸出完全不受影響. 第一個錯誤就是它, 官方算這個長度時用了 `max(length, 1)`, tracing 走不過去.
+- **第 1、7 步的第一個輸出就要整段.** 第 1 frame 要除的標準差, 要看完最後一個 frame 才知道. 這不是寫法的問題, 怎麼寫都串流不了, 工具在 `std` 上拒絕, 就是第三個錯誤.
+
+所以做法是把模型切成兩部分. 第 3 到 5 步是**核心**, 包成一個新的 module 交給工具; 第 1、2、6、7 步是**膠水**, 留在外面, 由呼叫的人在串流前後處理.
+
+為什麼不讓工具連膠水一起處理? 第 2、6 步工具做得到也不該做, 它不知道序列什麼時候結束, 結束時要補多少是模型作者訂的規則. 第 1、7 步則根本做不到. 官方附的手寫串流版把整段的標準差換成邊跑邊估, 和 offline 比 SNR (訊號與誤差的能量比, 越大越接近) 只有 7.7 dB. 這是改了模型, 不是串流化, 工具不做這種近似 ([4-6](../04_automation/06_refuse.qmd)).
+
+## 定義
+
+[adapter]{.term #def-adapter}
+: 一個新的 module, 直接沿用原模型的子 module 與權重, 只重寫工具看不懂的寫法, 並把膠水拿掉. 在它會被用到的輸入上, 它和原模型的輸出相同 (最多差浮點捨入).
+
+[膠水]{.term #def-glue}
+: 原模型裡留在 adapter 外面, 由呼叫的人在串流開始前、進行中或結束後處理的部分.
+
+[合法長度 (valid length)]{.term #def-valid-length}
+: 讓模型裡每一層 stride 大於 1 的 op 都剛好用完輸入、不留下多餘 frame 的輸入長度. `dns48` 的合法長度是 $85 + 256k$ 個取樣點.
+
+## 圖: Demucs 的核心與膠水
+
+```{dot}
+//| label: fig-core-glue
+//| fig-cap: "官方 Demucs 的 forward 分成三種. 綠色照用, 藍色等價改寫, 兩者合起來是 adapter; 橘色是膠水, 留在外面."
+//| fig-width: 7
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.28;
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, margin="0.15,0.05", width=3.2];
+  edge [color="#57606a", arrowsize=0.6];
+  n1 [label="① 除以整段的標準差\n第一個輸出就要整段", fillcolor="#fff1e5", color="#bc4c00"];
+  n2 [label="② 右邊補 0 到合法長度\n只影響結尾", fillcolor="#fff1e5", color="#bc4c00"];
+  subgraph cluster_a { label="adapter (DemucsStreamable)"; fontname="Helvetica"; fontsize=13; color="#0969da"; style="rounded";
+    n3 [label="③ 升頻 ×4\nstack + view 改寫成 transposed conv", fillcolor="#ddf4ff", color="#0969da"];
+    n4 [label="④ encoder → LSTM → decoder\n照用官方的 module 與權重", fillcolor="#dafbe1", color="#1a7f37"];
+    n5 [label="⑤ 降頻 ÷4\n改寫成 stride 2 的 conv", fillcolor="#ddf4ff", color="#0969da"];
+  }
+  n6 [label="⑥ 切回原本的長度\n只影響結尾", fillcolor="#fff1e5", color="#bc4c00"];
+  n7 [label="⑦ 乘回標準差\n第一個輸出就要整段", fillcolor="#fff1e5", color="#bc4c00"];
+  n1 -> n2 -> n3 -> n4 -> n5 -> n6 -> n7;
+}
+```
+
+## 手算: 補到合法長度
+
+用一個小到能手算的模型看「只影響結尾」是什麼意思. 核心是一層 conv ($k=2$, $s=2$) 接一層 transposed conv ($k=2$, $s=2$), 權重全 1、沒有 bias、沒有 padding. conv 把相鄰兩個 frame 相加, transposed conv 把每個值重複兩次.
+這個核心的合法長度是偶數. 「官方」的 `forward` 先在右邊補 `L % 2` 個 0, 跑完核心再切回 `L` 個 frame. 工具在那個 `pad` 上拒絕: `node 'pad': uses the dynamic time length from 'mod'`, 補幾個 0 取決於總長度.
+
+輸入 `1 2 3 4 5`, $L = 5$:
+
+- 官方: 補成 `1 2 3 4 5 0`, conv 得 `3 7 5`, transposed conv 得 `3 3 7 7 5 5`, 切成 5 個 frame, `3 3 7 7 5`.
+- 只跑核心: conv 湊不成對的第 5 frame 被丟掉, 得 `3 3 7 7`, 少了最後 1 個 frame.
+
+把核心串流化, 先餵 3 個 frame、再餵 2 個 frame:
+
+| 呼叫 | 吐出 | 說明 |
+|---|---|---|
+| feed `1 2 3` | `3 3` | 第 3 frame 等它的另一半 |
+| feed `4 5` | `7 7` | 第 5 frame 也在等 |
+| feed `0` | `5 5` | 膠水, 序列結束了才知道要補 1 個 0 |
+| flush | (沒有) | 這兩層沒有右 padding |
+
+接起來是 `3 3 7 7 5 5`, 切成 5 個 frame, 和官方的一樣. 少了 feed `0` 那一行的話, 結果就是 `3 3 7 7`, 和「只跑核心」一樣, 串流本身沒有錯, 錯在少了膠水.
+膠水要的資訊是總長度, 而總長度正好在它要動手的時候 (序列結束) 才知道, 所以串流時照做就好. 標準差就不行, 它要的資訊在序列結束才有, 動手卻是在第一個 frame.
+
+## 第二個模型: GTCRN
+
+GTCRN 也是語音降噪模型, 但它不吃波形, 吃的是 STFT (把波形每 256 個取樣點變成一個頻譜 frame 的轉換) 之後的頻譜, 形狀是 (batch, 257 個頻率, $T$, 實部與虛部). 官方的推論程式本來就把 STFT 與反轉換放在模型外面, 所以它的膠水是現成的.
+
+官方的 module 交給 `streamize`, 報的是 `RuntimeError: Tensor type unknown to einops`. 它用了 `einops.rearrange` 這個第三方函式, tracing 的替身它不認得. adapter (`GTCRNStreamable`) 照官方的模組名稱與參數名稱重寫一次, 讓官方的權重檔直接載得進來, 只改四個工具處理不了的寫法, 每一個都是等價的:
+
+| 官方寫法 | 改成 | 單獨交給工具時 |
+|---|---|---|
+| 沿頻率軸的 `nn.Unfold` | 權重是 one-hot 的 depthwise conv | `unfold is not supported` |
+| `einops.rearrange` | `stack`、`transpose`、`flatten` | einops 不認得 tracing 的替身 |
+| `torch.chunk` 切一半 | 用固定的一半長度切片 | `split/chunk/unbind are not supported` |
+| 用 `x.shape[0]` 建全 0 的 RNN 初始 state | 不給, `nn.GRU` 自己補 0 | `unknown function zeros` |
+
+這四個都不是串流的問題, 只是工具沒學過的寫法. 改寫成它已經會的 op, 比教它新的 op ([4-12](../04_automation/12_extend.qmd)) 省事, 也不必再證明新的規則是對的.
+
+改完和官方的輸出逐 bit 相同 (最大誤差 0). 模型裡有一個雙向 GRU, 聽起來串流不了, 但它是沿著**頻率**跑的, 時間軸被併進了 batch, 每個 frame 各算各的, 所以照樣能串流, lookahead 是 0. 工具看的是時間軸, 不是名字 ([4-6](../04_automation/06_refuse.qmd)). 轉換後的 keeping buffer 是 70.5 KiB, 和作者手寫串流版的 cache 一樣大.
+
+## 動態時間軸: 用 export 時
+
+[5-2](02_quantize.qmd) 的量化建立在 [export](../04_automation/01_capture.qmd#def-export) 上. export 預設把長度當成常數, 例如一個模型先把 (batch, 3, 4, $T$) 的特徵攤平成 (batch, 12, $T$), 再接 GRU. 以 16 個 frame export, graph 裡寫的是 `reshape(h, [2, -1, 16])`.
+`streamize` 換成 32 個 frame 試跑時, `reshape` 只保持元素總數, 寫死的 16 不會跟著變, `-1` 就得到 2 × 12 × 32 / (2 × 16) = 24. 長度變兩倍, channel 也跟著變兩倍, 12 個變 24 個, 到 GRU 才因為 shape 不合報錯:
+
+```text
+AxisTrackingError: node 'gru': fails when the sequence length changes
+  (RuntimeError: mat1 and mat2 shapes cannot be multiplied (32x24 and 12x24))
+```
+
+錯是在 `reshape` 犯的, 報錯卻在下游的 GRU. 解法是 export 時就告訴它時間軸長度可變:
+
+[動態時間軸]{.term #def-dynamic-time}
+: export 時標明時間這一維的長度可變. graph 裡用到長度的地方會記成從輸入量出來的符號 (`sym_size`), 而不是 export 當下的數字.
+
+## 程式裡長這樣
+
+adapter 的 `forward` 只剩核心. 官方在 skip 相加前還有一次 `skip[..., :x.shape[-1]]`, 在合法長度上什麼都不切, 所以也拿掉了 (`model_zoo/pretrained_demucs.py`, `DemucsStreamable.forward`):
+
+```python
+def forward(self, x):
+    for up in self.up:                 # SincUpsample2, 一層 ConvTranspose1d
+        x = up(x)
+    ...                                # encoder、LSTM 照用官方的 module
+    for decode in self.decoder:
+        x = x + skips.pop(-1)
+        x = decode(x)
+    for down in self.down:             # SincDownsample2, 一層 Conv1d
+        x = down(x)
+    return x
+```
+
+膠水在呼叫的人手上 (`examples/demucs_dns48.py`, `main`). 輸入事先補到合法長度; `length_step` ([4-3](../04_automation/03_probe.qmd#def-length-step)) 讓工具試跑的第二個長度也是合法長度:
+
+```python
+xn, std = model.normalise(x)           # 整段的標準差, 只有 offline 拿得到
+res = streamize(gm, xn, time_dim=-1, length_step=DNS48_PERIOD)
+...
+y_stream = std * torch.cat(outs, -1)
+```
+
+要走 export 的話, 用 `export_for_streaming` 代替 `torch.export.export`. 它把時間軸與 batch 都標成可變, 另外先處理幾個 export 容易出錯的地方, 包括把 `+=` 這類寫入改成看得見的形式 ([4-2](../04_automation/02_normalize.qmd))、把 weight norm 這類參數化折成一般的權重, 並把 `max_pool1d` 與 RNN 換成 export 不會寫死長度的形式.
+
+```python
+gm = export_for_streaming(model, x)    # x 的 batch 至少 2, export 會把大小 1 的維度寫死
+res = streamize(gm, x, time_dim=-1)
+```
+
+上面那個攤平再接 GRU 的模型這樣 export, 轉換就成功了, 和 offline 的差只剩 float32 的捨入 (約 $10^{-7}$).
+
+## 常見誤解: 膠水搬到外面就解決了
+
+膠水搬到外面, 工具就收得下核心, 但解決的也只有核心. 拿 VoiceBank-DEMAND 測試集的 824 段音訊, 把工具轉出的串流和作者手寫的串流版都拿去和官方 offline 比 (`examples/official_streamers.py`). 表裡的「容許範圍內」指最大誤差不超過輸出峰值的十萬分之一.
+
+| 模型 | 串流的做法 | SNR 最差 / 中位數 | 逐 bit 相同 | 容許範圍內 |
+|---|---|---|---|---|
+| Demucs | 工具轉的核心, 標準差用整段的 | 114.0 / 128.5 dB | 0 段 | 824 段 |
+| Demucs | 官方手寫版, 標準差邊跑邊估 | 9.9 / 20.2 dB | 0 段 | 0 段 |
+| GTCRN | 工具轉的 | 112.3 / 136.9 dB | 0 段 | 824 段 |
+| GTCRN | 官方手寫版 | 112.0 / 136.7 dB | 0 段 | 824 段 |
+
+Demucs 的第一列看起來比官方版好得多, 但它的標準差是先看完整段才算的, 真的串流時拿不到. 這個數字證明的是**核心**串流得和原模型一樣, 不是整個 Demucs 能照原樣串流. 前面的 7.7 dB 是 `examples/` 裡的那一段, 換成這 824 段, 官方版的中位數是 20.2 dB.
+
+官方版差的也不只是標準差. 兩邊都拿掉正規化的話, 比的就是同一個函數, 工具轉的中位數是 120.9 dB, 官方版仍只有 47.4 dB. 官方版在 resampling 的接縫處用近似值補還沒到的輸出, 誤差集中在每 256 個取樣點的輸出區塊尾端.
+
+GTCRN 的膠水 (STFT) 本來就在模型外面, 兩種串流和 offline 一樣接近, 工具轉的和官方版彼此比, 中位數是 141.5 dB. 但兩種都沒有一段逐 bit 相同. 串流時每次 conv、GRU 處理的長度和整段一次算不同, float32 的運算順序跟著變, 捨入就不同. 工具保證的是只差浮點數的捨入 ([1-2](../01_problem/02_contract.qmd)), 不是逐 bit 相同. 這個捨入也可能被模型放大. Demucs 拿掉正規化後最差的一段只有 83.2 dB, 同一段改用 float64 跑, 串流和核心的 offline 最大誤差是 4.4e-14, 所以是 float32 的捨入被放大, 不是串流算錯.
+
+膠水分兩種. 補到合法長度這種只在結尾起作用的, 串流時照做, 結果和原模型相同. 正規化這種第一個輸出就要整段的, 只能換掉, 例如用訓練資料估一個固定值, 或像官方手寫版那樣邊跑邊估. 換掉就是另一個模型, 要和原模型比過、聽過, 才知道差多少. 工具保證的只有它拿到的那一段.
+
+## 一句話帶走
+
+> 真實模型先分成**核心**與**膠水**. 核心用 adapter 等價改寫到工具看得懂, 和原模型逐一比對; 膠水留在外面, 只在結尾起作用的照做, 第一個輸出就要整段的只能換掉, 而換掉就是改了模型.
+
+核心交給工具之前, 部署時常還要再做一件事, 就是把它量化成 int8. 量化後的串流該和誰比, 是 [5-2](02_quantize.qmd) 的事.
+
+## 參考資料
+
+- **Demucs**: A. Défossez, G. Synnaeve, Y. Adi, "Real Time Speech Enhancement in the Waveform Domain", Interspeech 2020.
+  論文 [arXiv:2006.12847](https://arxiv.org/abs/2006.12847); 程式與權重 [facebookresearch/denoiser](https://github.com/facebookresearch/denoiser).
+- **GTCRN**: X. Rong, T. Sun, X. Zhang, Y. Hu, C. Zhu, J. Lu, "GTCRN: A Speech Enhancement Model Requiring Ultralow Computational Resources", ICASSP 2024.
+  論文 [IEEE Xplore](https://ieeexplore.ieee.org/document/10448310) (沒有 arXiv 版); 程式與權重 [Xiaobin-Rong/gtcrn](https://github.com/Xiaobin-Rong/gtcrn).

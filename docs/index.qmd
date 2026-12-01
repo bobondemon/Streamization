@@ -1,0 +1,140 @@
+---
+title: "Streamization: offline 模型進, 串流模型出"
+---
+
+模型在 GPU 上訓練時, 通常是一次吃進一整段資料: 給它 6 秒的音訊, 它就一次算出 6 秒的結果.
+很自然, 也很好寫.
+
+但如果要把它放到耳機或手機上做即時處理, 馬上會遇到兩個麻煩:
+
+- **延遲**: 難道要等使用者講完 6 秒, 才開始算第一個結果?
+- **記憶體**: 6 秒 16 kHz 的音訊是 96000 個取樣點, 整段一次算, 中間的計算結果也跟著都是這麼長.
+
+所以實務上會改成收到一小段就算一小段. 麻煩的是, 這件事通常得**手工改寫模型**.
+哪一步要多記一點東西、要記多少、結尾怎麼收, 錯一點點, 結果就和訓練時的模型對不起來,
+而且往往不會報錯, 只是效果默默變差.
+
+Streamization 想做的就是把這件手工改寫的工作自動化, 並且要求結果和原本的模型**一樣**.
+
+## 先定義幾個詞 {#sec-terms}
+
+這本教材假設你用過 PyTorch 寫模型, 其他名詞都會在使用之前先定義. 先從最基本的開始:
+
+[模型]{.term #def-model}
+: 一串運算. 每一個運算 (例如一次卷積、一次相加) 稱為一個 [op]{.term #def-op}.
+
+[時間軸]{.term #def-time}
+: 資料裡代表先後順序的那一維. 沿著這一維的一格稱為一個 [frame]{.term #def-frame}, 很多個 frame 排起來就是一條[序列]{.term #def-seq}.
+  音訊的一個 frame 可以是一個取樣點, 也可以是一個頻譜切片, 端看模型的輸入是什麼.
+
+[Offline]{.term #def-offline}
+: 整條序列一次餵給模型, 一次得到全部輸出.
+
+[Chunk]{.term #def-chunk}
+: 序列中連續的一小段, 例如 4 個 frame.
+
+[串流 (streaming)]{.term #def-streaming}
+: 一次只餵一個 chunk, 算完就輸出, 再等下一個 chunk.
+
+有了這些詞, 目標就能畫成一張圖:
+
+```{dot}
+//| label: fig-offline-streaming
+//| fig-cap: "同一個模型的兩種跑法. 我們要求下面接起來的輸出和上面一樣."
+//| fig-width: 7.5
+//| fig-height: 3.4
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.25; ranksep=0.5;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", margin="0.2,0.08"];
+  edge [color="#57606a"];
+
+  x [label="整條序列", width=1.5];
+  off [label="offline 模型", fillcolor="#ddf4ff", width=1.7];
+  y [label="全部輸出", width=1.5];
+  x -> off -> y;
+
+  c [label="chunk 1\nchunk 2\nchunk 3", width=1.5];
+  st [label="串流模型", fillcolor="#dafbe1", width=1.7];
+  o [label="輸出 1\n輸出 2\n輸出 3", width=1.5];
+  c -> st -> o;
+
+  y -> o [dir=both, style=dashed, constraint=false, label="  要一樣", fontname="Helvetica"];
+  {rank=same; x; c}
+  {rank=same; off; st}
+  {rank=same; y; o}
+}
+```
+
+## 這個 repo 做的事
+
+給它一個 offline 模型和一筆範例輸入, 它會交回兩樣東西:
+
+1. **一個串流模型**: 一段一段地餵, 接起來的輸出和 offline 一樣 (只容許浮點數的誤差), 而且不管你怎麼切都成立.
+2. **一份報表**: 回答部署時一定會被問的兩個問題, 要等多久、要記多少.
+
+那遇到它不會處理的 op 呢? 它會**直接拒絕**, 並且告訴你是哪一個.
+寧可報錯, 也不要給你一個看起來能跑、其實算錯的模型.
+
+## repo 裡有什麼
+
+```{dot}
+//| label: fig-repo
+//| fig-cap: "repo 地圖. 中間是函式庫本體, 左邊是餵給它的模型, 右邊是它產生的東西與檢查."
+//| fig-width: 7.5
+//| fig-height: 2.6
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.35; ranksep=0.55;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", margin="0.2,0.08"];
+  edge [color="#57606a", fontname="Helvetica"];
+
+  user [label="你的 offline 模型", width=2];
+  zoo [label="model_zoo/\n各種測試用的模型", width=2];
+  lib [label="streamization/\n自動轉換", fillcolor="#ddf4ff", width=2];
+  out [label="串流模型 + 報表", fillcolor="#dafbe1", width=2];
+  tests [label="tests/\n和 offline 比對", width=2];
+  ex [label="examples/\n示範用的模型與資料", width=2];
+
+  user -> lib -> out;
+  zoo -> lib;
+  ex -> lib;
+  out -> tests;
+}
+```
+
+| 資料夾 | 放什麼 | 什麼時候會去看 |
+|---|---|---|
+| `streamization/` | 函式庫本體, 入口是 `streamize()` | 想知道它怎麼做到的 |
+| `streamization/ops/` | 一些現成、已經能串流的 op, 可以直接放進你的模型 | 設計新模型時 |
+| `model_zoo/` | 一百多個測試用模型, 也包含故意設計成必須被拒絕的 | 想找一個和你相似的寫法 |
+| `tests/` | 檢查串流和 offline 是否一樣 | 改了函式庫之後 |
+| `examples/` | 從玩具模型到真實的語音增強模型 | 想先跑起來看看 |
+| `docs/` | 這本教材 | 現在 |
+
+## 這本教材怎麼走
+
+五個大章, 每章回答一個問題. 順序是先把觀念想通, 才看工具怎麼把它自動化:
+
+```{mermaid}
+%%| label: fig-book
+%%| fig-cap: "全書的故事線."
+flowchart TD
+    P1["<b>1 問題</b><br/>為什麼不能切開就跑?"]
+    P2["<b>2 一個 op</b><br/>一個 op 要記住什麼?"]
+    P3["<b>3 整個模型</b><br/>很多 op 接起來會怎樣?"]
+    P4["<b>4 自動化</b><br/>工具怎麼替你做完?"]
+    P5["<b>5 上線</b><br/>離裝置還差什麼?"]
+    P1 --> P2 --> P3 --> P4 --> P5
+```
+
+| 你是誰 | 建議讀法 |
+|---|---|
+| 只想先用用看 | [第 1 章概覽](01_problem/index.qmd), 有一個最短的例子 |
+| 設計模型的人, 想知道延遲和記憶體從哪來 | 第 1 → 2 → 3 章 |
+| 想改這個函式庫, 或教它新的 op | 第 1 到 4 章依序讀 |
+| 要把模型放上裝置 | 第 1 → 2 → 3 → 5 章 |
+| 只想查一個名詞或公式 | [附錄](appendix.qmd) |
+
+::: {.callout-note}
+五章與[附錄](appendix.qmd)都寫好了. 讀到一半忘了某個名詞或公式, 可以到附錄查, 每一條都連回它的出處.
+環境怎麼安裝請看 repo 根目錄的 `README_zh.md`.
+:::

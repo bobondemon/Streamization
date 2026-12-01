@@ -1,0 +1,218 @@
+---
+title: "3-4 | 每次餵多少, 記憶體多大"
+---
+
+這一頁繼續用第 3 章的小模型 (@fig-steady-model). 兩個 + 是分支會合的地方, 輸出分別叫 r 和 y.
+
+```{dot}
+//| label: fig-steady-model
+//| fig-cap: "第 3 章的小模型. 每個 node 的最後一行是它的累積 stride S, 即原輸入每走 S 個 frame, 這個 node 才吐 1 個 frame."
+//| fig-width: 4.6
+//| fig-height: 4.6
+digraph {
+  rankdir=TB; bgcolor=transparent; nodesep=0.5; ranksep=0.25;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", fontsize=13, margin="0.2,0.06"];
+  edge [color="#57606a", arrowsize=0.7];
+
+  x  [label="輸入 x\nS = 1"];
+  c1 [label="conv k=3, s=1, p=1\nS = 1"];
+  a1 [label="第一個 +, 輸出 r\nS = 1", fillcolor="#dafbe1", color="#1a7f37"];
+  c2 [label="conv k=4, s=2, p=1\nS = 2", fillcolor="#fff8c5", color="#bf8700"];
+  ct [label="transposed conv k=4, s=2, p=1\nS = 1"];
+  a2 [label="第二個 +, 輸出 y\nS = 1", fillcolor="#dafbe1", color="#1a7f37"];
+
+  x -> c1 -> a1;
+  x -> a1;
+  a1 -> c2 -> ct -> a2;
+  a1 -> a2;
+}
+```
+
+[3-2](02_counts.qmd) 算過, 每次餵 1 個 frame 時, y 每次吐出的是 `0 0 0 1 0 2 0 2 ...`, 每次餵 4 個 frame 時卻是 `1 4 4 4`.
+[3-3](03_branches.qmd) 的第二個 + 為捷徑那條準備的 delay line 也一樣, 每次餵 1 個 frame 時是 2 個、3 個 frame 交替, 每次餵 4 個 frame 時固定是 2 個 frame.
+
+上線時, 我們希望每次呼叫的 tensor 形狀都一樣, 記憶體才能事先配好, 不用每次重新要. 那每次該餵幾個 frame? 跑久了以後, 又要準備多少記憶體?
+
+## 直覺: 每一站都要拿到整數個 frame
+
+產線上 stride 2 的那一站, 每收 2 個 frame 才吐 1 個 frame. 每次只送 1 個 frame 進來, 它就一次吐、一次不吐, 後面每一站跟著忽多忽少.
+每次送 2 個 frame, 它每次都吐 1 個 frame, 整條產線就照同一個節拍走.
+
+所以要找的是一個每次送進去的量, 讓**每一站**每次都拿到同樣的整數個 frame. 只看最後一站不夠, 中間任何一站忽多忽少, 後面就跟著變.
+
+## 定義
+
+[hop]{.term #def-hop}
+: 每次呼叫餵進原輸入的 frame 數. 意思就是每次給的 new chunk 都是 hop 數個 frame.
+
+[min hop]{.term #def-min-hop}
+: 能讓每個 node 跑久之後每次都吐同樣整數個 frame 的最小 hop.
+
+[warm-up]{.term #def-warm-up}
+: 剛開始的幾次呼叫. 有些 node 還沒湊滿第一個視窗, 吐的比之後少, state 也還在長.
+
+[steady state]{.term #def-steady-state}
+: 每次都餵同樣的 hop, 而且 hop 是 min hop 的倍數時, warm-up 之後的狀態. 這時每次呼叫每個 node 吐的 frame 數、每個 state 的大小, 都和上一次一樣.
+  每次餵的 frame 數不固定, 或 hop 不是 min hop 的倍數, 就沒有 steady state.
+
+[keeping buffer]{.term #def-keeping-buffer}
+: 呼叫和呼叫之間必須留著的記憶體, 也就是所有 state 加起來.
+
+[working buffer]{.term #def-working-buffer}
+: 一次呼叫進行中, 同時存在的 tensor 最多佔多少記憶體.\
+  一次呼叫是照 graph 的順序一個 node 一個 node 算, 每個 node 都排在它要用的 node 之後. 一個 node 算出的 tensor 從算出來起就佔著記憶體, 要等最後一個用到它的 node 算完才能釋放.
+  所以每算完一個 node, 都可以把這時還沒釋放的 tensor 加起來, 整次呼叫裡最大的那個值就是 working buffer. 這次餵進來的 chunk 和上一次留下的 state 也算在裡面.
+
+## min hop: 看每個 node 的 $S$
+
+[累積 stride](01_coordinates.qmd#def-cumulative-stride) $S$ 說的是原輸入每走 $S$ 個 frame, 這個 node 才吐 1 個 frame. 所以每次餵 $H$ 個 frame, 它平均每次吐 $H / S$ 個 frame.
+要每次都吐同樣多, $H / S$ 必須是整數. 把 $S$ 寫成最簡分數 $p / q$, $H / S = Hq / p$, 也就是 $H$ 必須是 $p$ 的倍數.
+
+每個 node 都要滿足, 所以
+
+$$
+\text{min hop} = \text{所有 node 的 } S \text{ 的分子的最小公倍數}
+$$
+
+回到 @fig-steady-model, 小模型的 $S$ 只有 1 和 2, min hop 是 2. 注意輸出 y 的 $S$ 是 1, 要求 2 的是中間 stride 2 的 conv (黃色). $S$ 是分數時看分子, 例如 $S = 3/2$ 的 node 每 3 個 frame 輸入吐 2 個 frame, 它要求 3.
+
+把每次餵 1、2、3 個 frame 各跑 8 次 (@fig-steady):
+
+```{dot}
+//| label: fig-steady
+//| fig-cap: "三種 hop 下, 每次呼叫 y 吐幾個 frame, 以及呼叫結束時兩個 state 各存幾個 frame. 灰字是 warm-up; 之後綠色表示每次都一樣, 黃色表示每 2 次呼叫重複一次."
+//| fig-width: 7.5
+//| fig-height: 5.4
+digraph {
+  bgcolor=transparent;
+  node [shape=plaintext, fontname="Helvetica"];
+  t [label=<
+    <table border="0" cellborder="1" cellspacing="2" cellpadding="5" color="#d8dee4">
+      <tr><td border="0" align="right">第幾次呼叫 </td><td border="0"><b>1</b></td><td border="0"><b>2</b></td><td border="0"><b>3</b></td><td border="0"><b>4</b></td><td border="0"><b>5</b></td><td border="0"><b>6</b></td><td border="0"><b>7</b></td><td border="0"><b>8</b></td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>每次餵 1 個 frame</b></td></tr>
+      <tr><td border="0" align="right">y 這次吐 </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#fff8c5">0</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">0</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">conv s=2 的 FIFO </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">第二個 + 的 delay line </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>每次餵 2 個 frame</b></td></tr>
+      <tr><td border="0" align="right">y 這次吐 </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">1</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">conv s=2 的 FIFO </td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="right">第二個 + 的 delay line </td><td><font color="#8c959f">1</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td><td bgcolor="#dafbe1">2</td></tr>
+      <tr><td border="0" align="left" colspan="9"><b>每次餵 3 個 frame</b></td></tr>
+      <tr><td border="0" align="right">y 這次吐 </td><td><font color="#8c959f">0</font></td><td><font color="#8c959f">3</font></td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">4</td></tr>
+      <tr><td border="0" align="right">conv s=2 的 FIFO </td><td><font color="#8c959f">3</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+      <tr><td border="0" align="right">第二個 + 的 delay line </td><td><font color="#8c959f">2</font></td><td><font color="#8c959f">2</font></td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td><td bgcolor="#fff8c5">3</td><td bgcolor="#fff8c5">2</td></tr>
+    </table>
+  >];
+}
+```
+
+每次餵 2 個 frame 時, 第 3 次呼叫起什麼都不變. 每次餵 4 個 frame 也一樣, 第 2 次起每次吐 4 個 frame, 兩個 state 都是 2 個 frame.\
+每次餵 1 或 3 個 frame 時, 跑再久也是兩種形狀輪流. 每次餵 3 個 frame 時, y 平均每次吐 3 個 frame, 是整數, 但 stride 2 的 conv 平均每次吐 1.5 個 frame, 只能 1 個、2 個輪流, 後面跟著變.
+
+為什麼是每 2 次呼叫重複一次? 每次餵 3 個 frame, 2 次就是 6 個 frame, 6 是 min hop 的倍數. 把 2 次呼叫合起來看, 就等於每次餵 6 個 frame, 每次都一樣. stride 2 的 conv 每 2 次呼叫正好多吐 3 個 frame, y 多吐 6 個 frame, state 也回到同樣的大小 (下一節說明為什麼).
+只是這 3 個 frame 分到 2 次呼叫裡, 只能 1 個、2 個輪流.
+一般來說, hop 不是 min hop 的倍數時, 每 $\operatorname{lcm}(\text{hop}, \text{min hop}) / \text{hop}$ 次呼叫湊滿一個 min hop 的倍數, 形狀就以這麼多次呼叫為**週期**重複. 結果還是和 offline 一樣, 只是形狀不固定.
+
+## 為什麼一定會穩定下來
+
+每次餵 $H$ 個 frame ($H$ 是 min hop 的倍數), 第 $m$ 次呼叫結束時 $T = mH$. 把小模型 $H = 2$ 時每個 node 的 $N(T)$ 寫成 $m$ 的式子, 由 3-2 的規則代入 ($m \ge 2$):
+
+| node | $N(2m)$ | 斜率 |
+|---|---|--:|
+| 輸入 x | $2m$ | 2 |
+| conv $k=3$、r | $2m - 1$ | 2 |
+| conv $s=2$ | $m - 1$ | 1 |
+| transposed conv、y | $2m - 3$ | 2 |
+
+每一列都是「斜率 $\times\, m$ + 常數」, 斜率就是 $H / S$. 關鍵在 stride 2 的 conv. 3-2 算出它是 $\lfloor (T - 2)/2 \rfloor$, $T = 2m$ 時是 $\lfloor (2m - 2)/2 \rfloor$, $m$ 的係數是整數, 可以整個從 floor 裡提出來, 得到 $m - 1$.
+若 $H$ 不是 2 的倍數, 例如 $H = 3$, 就是 $\lfloor (3m - 2)/2 \rfloor$, $m$ 的係數 1.5 提不出來, 每次增加的量就會 1、2 輪流. 這正是 min hop 要排除的情況.
+
+至於 $m \ge 2$ 的條件, 是因為規則裡還有 $\max(0, \cdot)$. $T$ 很小時它會起作用, node 還一個 frame 都沒吐, 這段就是 warm-up. $T$ 夠大之後它不再起作用, 上面的式子才成立.
+
+有了這張表, 兩件事就跟著成立:
+
+- **每次吐的 frame 數固定**: 第 $m + 1$ 次呼叫吐 $N(2(m+1)) - N(2m)$ 個 frame, 就是斜率, 和 $m$ 無關. y 每次吐 2 個 frame.
+- **每個 state 的大小固定**: FIFO 和 delay line 的大小都是這些 $N$ 的加減, 斜率相同, 相減就是常數; 尾巴、待丟這類到後來本來就是固定的數. stride 2 的 conv 的 FIFO 是 $p_l + N_\text{輸入} - sN = 1 + (2m - 1) - 2(m - 1) = 2$; 第二個 + 的 delay line 是 $(2m - 1) - (2m - 3) = 2$.
+
+這兩件事對任何模型都成立, 因為每種 op 的規則都只是乘上整數、減掉常數、除以 stride 再取 floor, 以及合流時取最小. 合流的各分支 $S$ 相同 (3-3), 斜率也相同, 取最小仍是同一個斜率.
+
+## 記憶體: keeping buffer 與 working buffer
+
+keeping buffer 是所有 state 加起來, 也就是呼叫和呼叫之間要留著的. 每個 state 在呼叫之間的大小會變, 有三個數要分清楚:
+
+- **開始時**: 還沒呼叫之前就放好的, 即 2-2 的[初始內容](../02_one_op/02_fifo.qmd#def-initial-content).
+- **steady state**: 每次都餵同樣的 hop、hop 又是 min hop 的倍數時, warm-up 之後每次呼叫結束的大小.
+- **呼叫之間的最大值**: 不管怎麼切, 任何一次呼叫結束時可能出現的最大大小.
+
+小模型的 6 個 state, 單位是 frame:
+
+| state | 開始時 | steady state | 呼叫之間的最大值 |
+|---|--:|--:|--:|
+| conv $k=3$ 的 FIFO | 1 | 2 | 2 |
+| 第一個 + 的 delay line | 0 | 1 | 1 |
+| conv $s=2$ 的 FIFO | 1 | 2 | 3 |
+| transposed conv 的[尾巴](../02_one_op/04_output.qmd#def-tail) | 2 | 2 | 2 |
+| transposed conv 的[待丟](../02_one_op/04_output.qmd#def-drop) | 1 | 0 | 1 |
+| 第二個 + 的 delay line | 0 | 2 | 3 |
+
+最大值是對每一個 $T$ 取的, 因為一次呼叫可能結束在任何 $T$. 表裡的 3 出現在 $T$ 是奇數時, 每次餵偶數個 frame 就不會遇到.
+
+這個模型每個 frame 只有 1 個 float32, 也就是 4 bytes. 加起來 keeping buffer 在 steady state 是 36 bytes, 呼叫之間的最大值是 45 bytes (待丟只存一個 1 byte 的計數).
+這三個數說的都是呼叫和呼叫之間. 一次呼叫進行中, 還有中間結果要放, 那是下面的 working buffer.
+
+### working buffer 用量的
+
+keeping buffer 可以從 state 的大小算出來, working buffer 則還要看一次呼叫裡有哪些中間結果、各自活多久, 所以 streamization 直接量. 它先餵幾次讓 state 進入 steady state, 再照定義跑一次呼叫, 記下每個 tensor 在哪個 node 算出、最後被哪個 node 用到, 取每一步還沒釋放的總和的最大值. 小模型量到 116 bytes.
+量的只是每個 node 的輸出, op 內部自己用的暫存不算; 順序也是 graph 現在的順序, 換一種合法的順序, 最大值可能不同.
+
+量的時候算的是 tensor 背後實際配置的那塊記憶體 (storage), 不是 tensor 自己的大小. 這有差, 因為新的 state 是從接起來的 buffer 切出來的一段 (view), 和整個 buffer 共用同一塊記憶體.
+
+以 stride 2 的 conv 為例, 每次餵 2 個 frame. 2-2 看過, 它每次呼叫做的是
+
+```python
+buf = cat([上次的 state, 這次新到的])     # 2 + 2 = 4 個 frame, 配置一塊 16 bytes 的新記憶體
+...                                       # 4 個 frame 湊一個視窗, 吐 1 個 frame, 消耗 2 個 frame
+新的 state = buf 的後 2 個 frame           # narrow, 不複製, 指向那 16 bytes 的後半段
+```
+
+新的 state 自己是 2 個 frame, 8 bytes, 背後卻是整塊 16 bytes. 只要 state 還留著等下一次呼叫, 前半段已經用不到的 8 bytes 也放不掉.
+這塊的大小是「上次的 state + 這次新到的」, 所以跟著 hop 變, 每次餵 4 個 frame 時就是 6 個 frame, 24 bytes. 部署時若要常駐的剛好是 keeping buffer, 就要把 state 複製成獨立的 tensor.
+
+## 在 streamization 裡長這樣
+
+min hop 在 `streamization/analysis.py` 的 `analyze`, 就是對每個 node 的 $S$ 的分子取最小公倍數:
+
+```python
+# min hop
+H = 1
+for name in order:
+    S = infos[name].S
+    if S is not None:
+        H = _lcm(H, S.numerator)
+if hop is None:
+    hop = H
+if hop % H != 0:
+    warnings.warn(f"hop={hop} is not a multiple of the minimal hop {H}: per-call shapes will not be constant")
+```
+
+hop 不是 min hop 的倍數時只給警告, 因為結果仍然對. 三個大小則來自 3-2 模擬出來的陣列. `_pass_counts` 對 $T = 0, 1, \ldots, T_{\max}$ 都算出 state 的 frame 數, `_mk_state` 再從中取兩個數:
+
+```python
+def _mk_state(name, owner, role, shape, time_dim, batch_dim, dtype, frames: np.ndarray, init_frames: int, ...):
+    return StateSpec(...,
+                     init_frames=int(init_frames), ...
+                     steady_frames=int(frames[T_steady]), max_frames=int(frames.max()), ...)
+```
+
+$T_{\max}$ 取成 hop 的倍數, 所以 `frames[T_steady]` 是某次呼叫結束時的大小, 而 `frames.max()` 包含了每一個 $T$.
+
+## 常見誤解: min hop 是最小的 chunk
+
+不是. 任何切法都和 offline 一樣, 每次餵 1、3、5 個 frame 都對. min hop 只保證每次呼叫的形狀固定, 而 min hop 的任何倍數也都可以.
+要不要用 min hop, 看的是部署環境: 需要固定形狀 (例如事先配好記憶體, 或後端只吃固定形狀) 時才非用不可.
+
+## 一句話帶走
+
+> 每次餵 min hop 的倍數, warm-up 之後每個 node 每次吐的 frame 數、每個 state 的大小都固定; 呼叫之間要留 keeping buffer, 呼叫進行中還要再加上中間結果, 也就是 working buffer.
+
+到這裡, 整個網路要等多久、記多少, 都能用手算出來. [第 4 章](../04_automation/index.qmd)看 streamization 怎麼從一個 PyTorch 模型自動算出這些.

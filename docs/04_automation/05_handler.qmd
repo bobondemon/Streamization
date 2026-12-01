@@ -1,0 +1,187 @@
+---
+title: "4-5 | 規則寫在哪, 誰說了算"
+---
+
+::: {.callout-note appearance="simple" icon=false}
+**pipeline 階段 ② 看懂每個 op.** 這一頁講每個 node 的 spec 由誰填、去哪裡找; 填不出來時為什麼寧可拒絕, 是 4-6 的事.
+:::
+
+[4-4](04_spec.qmd) 說好了用什麼描述一個 op, 也就是一份 spec. 可是 spec 不會自己長出來. 看到 graph 裡一個呼叫 `nn.Conv1d` 的 node, 總得有一段程式去讀它的 kernel size、stride、padding, 填成 $w=3, s=1, p_l=p_r=1$ 的 `WINDOW`.
+
+這段程式寫在哪裡? 工具看到一個 node, 怎麼找到它? 如果有兩段程式都說自己管得了這個 op, 又聽誰的?
+
+## 直覺: 一張查表
+
+pipeline 本身不認識任何 op. 它對每個 node 只做一件事, 也就是看這個 node 是呼叫 function、method 還是 module, 到對應的表裡查它呼叫的對象, 查到一個函數, 呼叫它, 拿回一份 spec. 關於 op 的知識全部放在表裡, 和 pipeline 分開.
+
+這樣分開有三個好處:
+
+- **加一個 op 只要在表裡加一列.** 4-4 說過, 後面的步驟只認 11 種 Kind, 所以不必改 pipeline 的任何一步.
+- **使用者也能加.** 自己寫的 op, 在自己的程式裡登記就好, 不用改 streamization ([4-12](12_extend.qmd)).
+- **查不到就是不認識.** 工具不會猜一個沒見過的 op 是 pointwise, 而是報錯, 指出是哪個 node (4-6).
+
+麻煩的是, 同一個 op 可能被登記好幾次. 例如 `torch.reshape` 既在一份「這些都只是搬動維度」的大名單裡, 又有一段專門處理它的程式; 使用者也可能覺得內建的不對, 自己再登記一次. 所以每次登記都要說明自己是哪一級, 查表時**級數小的贏**:
+
+| 級數 | 誰 | 為什麼排在這裡 |
+|---|---|---|
+| 10 | 使用者 | 使用者最了解自己的模型, 一定要能蓋過內建的 |
+| 20 | 明確拒絕 | 已知不能串流的 op, 不能被一般的規則蓋掉 |
+| 30 | 內建 | 每種 op 各自的規則, 會看參數 |
+| 40 | 大範圍名單 | 一次把幾十個 op 歸成 pointwise 或 layout, 比較粗 |
+
+同一級裡, 後登記的贏. 有了級數, 結果就不會因為登記的先後順序而改變.
+
+## 定義
+
+[handler]{.term #def-handler}
+: 表裡查到的那個函數. 讀一個 node, 回傳一份新的 spec, 或是拒絕. 一個 handler 通常管一整族寫法, 例如 `torch.conv1d` 和 `F.conv1d` 共用一個.
+
+[`NodeCtx`]{.term #def-nodectx}
+: handler 唯一拿到的參數, 裝著它判斷時需要的東西, 包括 node 本身和它的參數、呼叫的 module、輸入 node 已經填好的 spec, 以及 4-3 三次 probe 的 shape.
+
+[registry]{.term #def-registry}
+: 那張表. 依 node 呼叫的是 function、method 還是 module, 分成三張.
+
+[priority]{.term #def-priority}
+: 每次登記附上的級數, 也就是上面那張表的 10、20、30、40.
+
+## 圖: 查一次表
+
+```{dot}
+//| label: fig-lookup
+//| fig-cap: "一個 node 查表的過程. 輸入、常數與輸出不必查表, 輸入看有沒有時間軸給 `POINTWISE` 或 `CONST`, 常數一律 `CONST`; 其他三種依 node 的種類查不同的表, 查不到就報錯. module 表用 `isinstance` 比對, 所以子類別也查得到."
+//| fig-width: 6
+//| fig-height: 4.6
+digraph {
+  bgcolor=transparent; rankdir=TB; nodesep=0.3; ranksep=0.4;
+  node [shape=box, style="rounded", fontname="Helvetica", fontsize=15, color="#8c959f", margin="0.18,0.08"];
+  edge [fontname="Courier", fontsize=13, color="#8c959f", arrowsize=0.6];
+  N [label="一個 node"];
+  K [label="node 的種類", shape=diamond];
+  P [label="不查表\n直接給 spec"];
+  TM [label="module 表\nisinstance 比對", color="#0969da"];
+  TF [label="function 表\n用呼叫的物件查", color="#0969da"];
+  TH [label="method 表\n用名字查", color="#0969da"];
+  F [label="查到了嗎", shape=diamond];
+  H [label="handler(ctx)\n回傳 spec 或拒絕", color="#1a7f37"];
+  E [label="UnsupportedOpError", color="#cf222e"];
+  N -> K;
+  K -> P [label=" placeholder\l get_attr\l output\l"];
+  K -> TM [label=" call_module"];
+  K -> TF [label=" call_function"];
+  K -> TH [label=" call_method"];
+  TM -> F; TF -> F; TH -> F;
+  F -> H [label=" 是", fontname="Helvetica"];
+  F -> E [label=" 否", fontname="Helvetica"];
+}
+```
+
+node 的種類是 [4-1](01_capture.qmd) 那張表裡的六種 (`placeholder`, `get_attr`, ..., `call_method`). graph 是照順序一個 node 一個 node 查的, 所以輪到某個 node 時, 它的輸入都已經有 spec 了. 4-4 那個 `x + conv(x)` 是 `SYNC`、`x + 1` 是 `POINTWISE`, 就是 handler 從 `NodeCtx` 裡看到輸入有幾個帶時間軸, 才分得出來.
+
+## 手算: 查三個 node
+
+**一個 conv.** `nn.Conv1d` 是 `call_module`, 查 module 表, 找到 conv 的 handler. 它從 module 讀出 kernel size 3、stride 1、dilation 1、padding 1, 填成 $w = 1 \cdot (3-1) + 1 = 3$, $s=1$, $p_l=p_r=1$ 的 `WINDOW`. 如果 `padding_mode` 不是補 0, 它就拒絕.
+
+**一個 ReLU.** `torch.relu` 是 `call_function`, 查 function 表. 它只登記在大範圍名單裡, 拿到的是通用的 pointwise handler.
+
+**一個 reshape.** `torch.reshape` 登記了兩次:
+
+```text
+torch.reshape registered: layout_spec (priority 40), _view (priority 30)
+```
+
+一次在大範圍名單裡, 拿到通用的 handler `layout_spec`; 一次是內建專門寫給它的 handler `_view`. 查表時級數小的贏, 所以 reshape 用的是 `_view`.\
+兩者不只是名字不同. 大名單的 handler 只回答 `LAYOUT`; 內建的 `_view` 會先檢查這個 reshape 有沒有把時間軸和 batch 或其他維度併在一起, 還會記下「新 shape 裡的時間長度, 串流時要換成這次 chunk 的長度」. 專門的規則看得比較細, 所以排在大名單前面.
+
+**查不到的時候.** `torch.logit` 沒有登記:
+
+```text
+UnsupportedOpError: node 'logit': unknown function logit; use register_pointwise() if it is pointwise along time
+```
+
+它確實是 pointwise, 照錯誤訊息登記就能轉換:
+
+```python
+from streamization.registry import register_pointwise
+register_pointwise(torch.logit)   # 使用者那一級
+```
+
+`register_pointwise` 是最簡單的一種, 只用來宣告 pointwise. 不是 pointwise 的 op, 要自己寫一個 handler, 用 `register_handler` 或 `@handler_for` 登記, 再配上告訴工具怎麼算的另一半; 那是 [4-12](12_extend.qmd) 的事.
+
+## 使用者說了算, 錯了也算
+
+用 `register_pointwise`、`register_handler` 或 `@handler_for` 登記的, 預設都是使用者那一級 (10). 這一級排第一, 連內建的拒絕都蓋得過. 這是刻意的, 但工具也就不會再檢查你說的對不對. `x.flip(-1)` 本來會被拒絕 (`operates along the time axis (not streamable)`), 如果硬把它登記成 pointwise:
+
+```python
+register_pointwise("flip")    # 錯的, 它要看到最後一個 frame
+runner = streamize(model, x).runner()   # x 是 1 到 8
+```
+
+轉換順利完成, 因為 flip 不改長度, [4-3](03_probe.qmd) 的 probe 看不出問題. 但每次餵 4 個 frame, 每段各自倒過來:
+
+```text
+offline: 8 7 6 5 4 3 2 1
+串流:     4 3 2 1 | 8 7 6 5
+```
+
+所以自己登記 op 之後, 要用 [1-2](../01_problem/02_contract.qmd) 的 `verify_equivalence` 換幾種切法比一比. 這個例子它會報 `mismatch at hop=chunks: max abs err 4.0`.
+
+## 常見誤解: 登記了自訂的 module, 它的 handler 就會被用到
+
+自訂的 `nn.Module` 預設不會變成 graph 裡的一個 node. [4-1](01_capture.qmd) 的 tracing 會走進它的 `forward`, 把裡面的運算一個一個記下來. 例如
+
+```python
+class Logit(nn.Module):
+    def forward(self, x):
+        return torch.logit(x)
+```
+
+就算 `register_pointwise(Logit)`, 報錯的仍是裡面那個 node: `node 'logit': unknown function logit`. 查表時只會查到 `torch.logit`, `Logit` 那一列根本沒機會用上.
+要讓它的 handler 生效, 得讓 tracing 把它當成一整塊, 不要走進去, graph 裡才會出現一個呼叫它的 `call_module` node. 怎麼做是 [4-12](12_extend.qmd) 的事.
+
+## 在 streamization 裡長這樣
+
+`streamization/registry/core.py` 的 `extract` 就是 @fig-lookup:
+
+```python
+def extract(ctx, reg=None):
+    ...
+    if n.op == "call_module":
+        m = ctx.module
+        h = reg.lookup_module(m)
+        if h is None:
+            raise ctx.err(f"unknown module type ...")
+        return h(ctx)
+    if n.op == "call_function":
+        h = reg.lookup_function(n.target)
+        ...
+```
+
+handler 照 op 的家族分在 `streamization/registry/handlers/` 底下, 每個檔案用 `install(reg)` 把自己登記進表裡. conv 的在 `window.py`:
+
+```python
+def _conv_module(nd):
+    def h(ctx):
+        a, t = single_time_input(ctx)  # 帶時間軸的輸入
+        m = ctx.module
+        ...                     # 時間是 kernel 第 ki 維
+        k = m.kernel_size[ki]
+        s = m.stride[ki]
+        d = m.dilation[ki]
+        ...                     # 'same'、'valid' 另外算
+        pl = pr = m.padding[ki]
+        return window_spec(ctx, t, k, s, d, pl, pr, ...)
+    return h
+
+def install(reg):
+    reg.module(nn.Conv1d, _conv_module(1))   # 預設是內建, 30
+    ...
+```
+
+級數的比較只有一行, 在 `streamization/registry/tables.py` 的 `Registry._put`, 新登記的級數小於或等於舊的, 就取代它.
+
+## 一句話帶走
+
+> pipeline 不認識任何 op, 它依 node 的種類挑一張表, 再拿 node 呼叫的對象去查, 由查到的 handler 填 spec; 同一個 op 登記多次時級數小的贏, 使用者排第一, 所以使用者說錯了工具也照做.
+
+查不到、或 handler 看了參數之後判定不行, 工具就拒絕. 為什麼寧可拒絕也不猜, 拒絕又分哪幾種? 那是 4-6 的事.

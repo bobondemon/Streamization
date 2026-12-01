@@ -10,7 +10,7 @@ how many frames the stream keeps. Both can be measured:
   tried first: it misses `dense_concat`'s outermost tap for the zoo's own example input.) The measured
   set must lie inside the claimed interval (otherwise the stream would lack data it needs); on a model
   with only integer-rate windows its extremes must equal it. A transposed conv or an upsample makes
-  the claim a superset (PLAN.md, "分數 rate 路徑"), so only the first holds there.
+  the claim a superset (an interval bound, not the dependency set), so only the first holds there.
 * State: after the warm-up, the bytes the runner actually holds equal `keeping_bytes`, and no call
   holds more than `keeping_bytes_max`.
 """

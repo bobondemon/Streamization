@@ -1,0 +1,194 @@
+---
+title: "1-1 | 切口旁為什麼算錯"
+---
+
+[本章概覽](index.qmd)的前兩個問題是第一次為什麼少吐一個 frame, 最後又為什麼要 flush.
+要回答它們, 最快的方法是先做一次錯的: **不做任何轉換, 直接把序列切開來跑.**
+
+## 先做一次錯的
+
+為了能心算, 把 conv 的 3 個權重都設成 1, 也不加 bias. 這樣每一個 frame 輸出就只是三個數字相加:
+
+$$
+y_n = x_{n-1} + x_n + x_{n+1}
+$$
+
+其中 $x_n$ 是第 $n$ frame 輸入, $y_n$ 是第 $n$ frame 輸出, 超出序列的位置補 0 (這就是 `padding=1`).
+輸入取 $1, 2, \dots, 8$, 再切成 4 個 frame 一個 chunk:
+
+| 第幾個 frame | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 輸入 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| offline | 3 | 6 | 9 | 12 | 15 | 18 | 21 | 15 |
+| 直接切開跑 | 3 | 6 | 9 | **7** | **11** | 18 | 21 | 15 |
+
+八個 frame 裡錯了兩個 frame, 而且恰好是切口左右那兩個 frame. 巧合嗎?
+
+## 直覺: 鄰居被切到另一邊了
+
+第 4 frame 輸出要看第 3、4、5 frame 輸入, 第 5 frame 輸出要看第 4、5、6 frame. 這兩個 frame 都得**跨過切口**拿資料:
+
+```{dot}
+//| label: fig-cut
+//| fig-cap: "8 個 frame 切成兩個 chunk, 每個 4 個 frame. 淡色的 frame 和這兩個輸出無關; 紅色虛線是跨過切口的依賴, 直接切開時都被換成了補的 0."
+//| fig-width: 7.5
+//| fig-height: 2.8
+digraph {
+  bgcolor=transparent; newrank=true; nodesep=0.14; ranksep=0.8;
+  node [shape=box, style="rounded,filled", fillcolor="#f6f8fa", color="#8c959f", fontname="Helvetica", width=0.65, margin="0.06,0.05"];
+  edge [color="#8c959f", arrowsize=0.7];
+
+  subgraph cluster_a {
+    label="第 1 個 chunk (4 個 frame)"; fontname="Helvetica"; color="#d0d7de"; margin=10;
+    x1 [label="x1 = 1", color="#d8dee4", fontcolor="#8c959f"];
+    x2 [label="x2 = 2", color="#d8dee4", fontcolor="#8c959f"];
+    x3 [label="x3 = 3"]; x4 [label="x4 = 4"];
+  }
+  subgraph cluster_b {
+    label="第 2 個 chunk (4 個 frame)"; fontname="Helvetica"; color="#d0d7de"; margin=10;
+    x5 [label="x5 = 5"]; x6 [label="x6 = 6"];
+    x7 [label="x7 = 7", color="#d8dee4", fontcolor="#8c959f"];
+    x8 [label="x8 = 8", color="#d8dee4", fontcolor="#8c959f"];
+  }
+  y4 [label="y4\n應該是 12", fillcolor="#ffebe9", width=1.05];
+  y5 [label="y5\n應該是 15", fillcolor="#ffebe9", width=1.05];
+
+  {rank=same; x1; x2; x3; x4; x5; x6; x7; x8}
+  {rank=same; y4; y5}
+  x1 -> x2 -> x3 -> x4 -> x5 -> x6 -> x7 -> x8 [style=invis];
+  x3 -> y4; x4 -> y4;
+  x5 -> y4 [color="#cf222e", style=dashed, penwidth=1.8];
+  x4 -> y5 [color="#cf222e", style=dashed, penwidth=1.8];
+  x5 -> y5; x6 -> y5;
+}
+```
+
+模型並不知道序列被切過. 它看到一個只有 4 個 frame 的輸入, 就老實地在頭尾補 0, 所以算出
+$y_4 = 3 + 4 + 0 = 7$, $y_5 = 0 + 5 + 6 = 11$.
+
+**padding 本身沒有錯, 錯的是補的位置.** 0 只屬於整條序列真正的頭尾, 不屬於每個 chunk 的頭尾.
+
+仔細看, 這兩個 frame 缺的資料一個在未來、一個在過去, 所以解法也不同:
+
+| | 缺的是 | 怎麼辦 |
+|---|---|---|
+| $y_4$ | 未來, $x_5$ 還沒到 | 只能**等**, 這次先不吐, 等它到了再算 |
+| $y_5$ | 過去, $x_4$ 來過, 但沒留下 | 只能**記**, 上次就該把它留著 |
+
+**未來用等的, 過去用記的.** 整本教材幾乎都在回答同一件事, 也就是到底要等幾個 frame、記幾個 frame.
+
+## 定義
+
+「等」和「記」都需要同一樣東西, 即一個能把資訊帶到下次呼叫的地方.
+
+[state]{.term #def-state}
+: 串流模型在兩次呼叫之間留下來的資訊. 在這層 conv, 它就是以後還會用到的那幾個 frame 輸入.
+
+那要留幾個 frame? 第一個 chunk 還算不出 $y_4$, 因為它需要 $x_3, x_4, x_5$, 而 $x_5$ 屬於第二個 chunk.
+所以要先把 $x_3, x_4$ **記**下來, **等** $x_5$ 到了再算, 也就是**留下 2 個 frame**.
+接著算 $y_5$ 需要的 $x_4$ 也已經在裡面, 不必再多留.
+
+唯一的例外是序列開頭: $y_1$ 的左邊只缺一個補的 0, 所以一開始的 state 只有這 1 個 frame.
+
+## 手算一次對的
+
+規則只有三條:
+
+1. 一開始, state 放序列開頭該補的那一個 0.
+2. 每次把 state 和新的 chunk 接起來, 只算三個輸入都到齊的位置, 再留下最後 2 個 frame 當新的 state.
+3. flush 時才補上序列結尾的那一個 0.
+
+```{dot}
+//| label: fig-three-calls
+//| fig-cap: "黃色是 state, 藍字是這次接上去的值 (flush 時是補的 0), 綠色是這次吐出的輸出."
+//| fig-width: 7.5
+//| fig-height: 3.8
+digraph {
+  rankdir=LR; bgcolor=transparent; nodesep=0.3; ranksep=0.45;
+  node [shape=box, style="rounded,filled", color="#8c959f", fontname="Helvetica", margin="0.15,0.07"];
+  edge [color="#57606a", fontname="Helvetica"];
+
+  s0 [label="state\n0", fillcolor="#fff8c5", width=1.2];
+  s1 [label="state\n3  4", fillcolor="#fff8c5", width=1.2];
+  s2 [label="state\n7  8", fillcolor="#fff8c5", width=1.2];
+
+  b1 [label=<第 1 次 feed<br/>0  <font color="#0969da">1  2  3  4</font>>, fillcolor="#f6f8fa", width=2.3];
+  b2 [label=<第 2 次 feed<br/>3  4  <font color="#0969da">5  6  7  8</font>>, fillcolor="#f6f8fa", width=2.3];
+  b3 [label=<flush<br/>7  8  <font color="#0969da">0</font>>, fillcolor="#f6f8fa", width=2.3];
+
+  y1 [label="吐出\n3  6  9", fillcolor="#dafbe1", width=1.8];
+  y2 [label="吐出\n12  15  18  21", fillcolor="#dafbe1", width=1.8];
+  y3 [label="吐出\n15", fillcolor="#dafbe1", width=1.8];
+
+  s0 -> b1 -> y1;
+  s1 -> b2 -> y2;
+  s2 -> b3 -> y3;
+  b1 -> s1 [style=dashed, constraint=false];
+  b2 -> s2 [style=dashed, constraint=false];
+  {rank=same; s0; s1; s2}
+  {rank=same; b1; b2; b3}
+  {rank=same; y1; y2; y3}
+}
+```
+
+接起來是 `3 6 9 12 15 18 21 15`, 和 offline 完全一樣. 概覽的兩個問題也有答案了.
+第一次少吐一個 frame, 是因為它在等未來; 最後要 flush, 是因為只有序列真的結束時, 那個 0 才能補.
+
+把這三條規則直接寫成程式, 不用 streamization, 自己寫迴圈、留 state、補 0. 以下把這段程式稱為[手寫版]{.term #def-handwritten}:
+
+```python
+import torch
+import torch.nn.functional as F
+
+x = torch.arange(1., 9.).view(1, 1, 8)
+w = torch.ones(1, 1, 3)                               # 三個權重都是 1
+
+state, ys = torch.zeros(1, 1, 1), []                  # 開頭補的 0
+for chunk in x.split(4, dim=-1):
+    buf = torch.cat([state, chunk], dim=-1)
+    if buf.shape[-1] >= 3:                            # 湊不齊 3 個 frame 就先不吐
+        ys.append(F.conv1d(buf, w))                   # 注意: 不補 0
+    state = buf[..., -2:]
+ys.append(F.conv1d(F.pad(state, (0, 1)), w))          # 結尾才補 0
+
+print([y.flatten().int().tolist() for y in ys])
+```
+
+```text
+[[3, 6, 9], [12, 15, 18, 21], [15]]
+```
+
+把 `split(4, ...)` 的 4 換成 1、3 或 5, 接起來都還是同一串數字.
+
+## 在 streamization 裡長這樣
+
+工具做的就是同一套動作, 只有一點不同, 即它不是當場算數字, 而是**在轉換時把這些動作寫成模型**, 而且寫兩份,
+一份給 feed 用, 一份給 flush 用. 負責寫的是 `streamization/builder.py` 的 `emit_window`, 和手寫版一行對一行:
+
+```python
+def emit_window(self, ...):
+    ...
+    buf = self.cat([self.state_in[...], x], t)     # cat([state, chunk])
+    if self.final and spec.pr > 0:                 # 只有寫 flush 那一份時
+        buf = self.pad_time(buf, ...)              # 才有 F.pad(state, (0, 1))
+    ...
+    y_full = self.emit_window_compute(...)         # F.conv1d(buf, w)
+    self.env[n] = self.narrow(y_full, ...)         # 只吐到齊的那幾個 frame
+    self.state_out[...] = self.narrow(buf, ...)    # state = buf[..., -2:]
+```
+
+右邊的註解就是手寫版對應的那一行. 讀的時候只要知道 `x` 是這次的 chunk, `t` 是時間軸, `narrow` 是取出其中一段,
+`self.final` 表示正在寫的是不是 flush 用的那一份, `spec.pr` 是右邊要補幾個 frame. 其餘細節是第 4 章的事.
+
+## 常見誤解: 那每次多餵一點重疊的不就好了?
+
+每次把前面幾個 frame 一起餵進去, 並且把切口附近還不可信的輸出丟掉、晚一點再吐, 對這一層 conv 確實可行. 但是:
+
+- 重疊的部分**每次都要整個模型重算一遍**, 而且模型愈深, 需要重疊的範圍通常愈長.
+- 有些 op 會用到**從序列開頭到現在的所有 frame** (例如累加), 重疊多長都不夠.
+
+state 的想法是讓每個 op 只留自己需要的東西, 算過的就不再算. 即使是累加, 也只要記住一個目前的總和.
+
+## 一句話帶走
+
+> 切口不該被模型看見. 缺未來就等, 缺過去就記, padding 只留給序列真正的頭尾.

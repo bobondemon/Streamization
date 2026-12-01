@@ -11,5 +11,5 @@ register separately, so teaching the library a new op needs no library edit eith
 
 There is no `recurrent` module here, and the absence is the point: an RNN's emitter needs
 the state machinery a recipe is not handed, so `builder.emit_rnn` keeps it (see
-`builtin`'s docstring, and ch13 §1.2).
+`builtin`'s docstring).
 """

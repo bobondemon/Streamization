@@ -1,0 +1,32 @@
+/* A term where it is defined: [感受野]{.term #def-rf} */
+.term {
+  font-weight: 700;
+  border-bottom: 2px solid rgba(39, 128, 227, 0.45);
+}
+
+/* wide tables scroll inside the page instead of widening it on a phone */
+main table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Quarto gives Graphviz figures an inline `max-width: none`, which would crop them on a phone */
+main .cell-output-display svg:not(.mermaid-js) {    /* Mermaid's own max-width is its natural size: keep it */
+  max-width: 100% !important;
+  height: auto;
+}
+
+@media (max-width: 576px) {
+  /* CJK wraps after any character, so a column next to a long path would shrink to one character */
+  main td code {
+    word-break: break-all;
+  }
+  main table:has(td code) th,
+  main table:has(td code) td {
+    min-width: 5em;
+  }
+}
+
+/* appendix: keep the "出處" column on one line so the page numbers (2-1, 第 1 章概覽) do not break */
+.appendix-table td:last-child,
+.appendix-table th:last-child { white-space: nowrap; }

@@ -1,15 +1,14 @@
-"""A pure-torch reference for streaming attention: the algebra the future `Kind.ATTN` must implement.
+"""A pure-torch reference for streaming attention: the algebra behind `streamization/ops/attention.py`.
 
-Nothing here touches streamization. It pins down, before any library code exists, the claims the design in
-PLAN.md ("P2 item 10") rests on, so that the implementation can be checked against a reference that is already
-known to be exact:
+Nothing here touches streamization. It pins down the claims that windowed attention rests on, so that the
+implementation can be checked against a reference that is known to be exact:
 
 * the KV cache starts *empty* and grows to the window, rather than being zero-filled like a FIFO: a zero key still
   gets softmax weight, so a zero-initialised cache is wrong (the last test shows it);
 * a banded mask (`past` frames back, `future` frames ahead) makes the output frame j depend on the finite span
   [j - past, j + future]: the receptive field is `a = -past, b = future` exactly like a WINDOW op, so a lookahead
   of `future` frames is answered `future` frames late and the flush answers the rest with the keys that exist;
-* `past=None` (plain causal attention) is exact too, but the state is unbounded: it needs a declared maximum.
+* `past=None` (plain causal attention) is exact too, but the state is unbounded, so the library refuses it.
 """
 from __future__ import annotations
 

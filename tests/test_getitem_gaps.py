@@ -1,4 +1,4 @@
-"""Gaps in the getitem handler that a fresh-pytest-per-mutant run found alive (see PLAN.md, P2 item 8).
+"""Gaps in the getitem handler that a fresh-pytest-per-mutant run found alive.
 
 Each test pins a behaviour nothing else checked: indexing other axes next to a cropped time axis, the exact boundary
 of the unsupported slices, indexing a shape tuple, and reading the final state of an RNN through its (h, c) tuple.
