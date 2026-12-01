@@ -116,7 +116,7 @@ GTCRN 也是語音降噪模型, 但它不吃波形, 吃的是 STFT (把波形每
 
 ## 動態時間軸: 用 export 時
 
-5-2 的量化建立在 [export](../04_automation/01_capture.qmd#def-export) 上. export 預設把長度當成常數, 例如一個模型先把 (batch, 3, 4, $T$) 的特徵攤平成 (batch, 12, $T$), 再接 GRU. 以 16 個 frame export, graph 裡寫的是 `reshape(h, [2, -1, 16])`.
+[5-2](02_quantize.qmd) 的量化建立在 [export](../04_automation/01_capture.qmd#def-export) 上. export 預設把長度當成常數, 例如一個模型先把 (batch, 3, 4, $T$) 的特徵攤平成 (batch, 12, $T$), 再接 GRU. 以 16 個 frame export, graph 裡寫的是 `reshape(h, [2, -1, 16])`.
 `streamize` 換成 32 個 frame 試跑時, `reshape` 只保持元素總數, 寫死的 16 不會跟著變, `-1` 就得到 2 × 12 × 32 / (2 × 16) = 24. 長度變兩倍, channel 也跟著變兩倍, 12 個變 24 個, 到 GRU 才因為 shape 不合報錯:
 
 ```text
@@ -187,7 +187,7 @@ GTCRN 的膠水 (STFT) 本來就在模型外面, 兩種串流和 offline 一樣�
 
 > 真實模型先分成**核心**與**膠水**. 核心用 adapter 等價改寫到工具看得懂, 和原模型逐一比對; 膠水留在外面, 只在結尾起作用的照做, 第一個輸出就要整段的只能換掉, 而換掉就是改了模型.
 
-核心交給工具之前, 部署時常還要再做一件事, 就是把它量化成 int8. 量化後的串流該和誰比, 是 5-2 (撰寫中) 的事.
+核心交給工具之前, 部署時常還要再做一件事, 就是把它量化成 int8. 量化後的串流該和誰比, 是 [5-2](02_quantize.qmd) 的事.
 
 ## 參考資料
 
