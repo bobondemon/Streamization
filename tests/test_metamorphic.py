@@ -2,6 +2,8 @@
 
 * One runner, two chunkings (and an abandoned stream in between): the second run is still the offline
   output. A state that `flush` / `reset` forgets to clear survives into the next run and shows up here.
+* One runner, two runs back to back with no explicit `reset()`: `flush` alone must leave the runner clean.
+  The abandoned-stream test resets by hand, which would hide a `flush` that forgot to.
 * Shift equivariance: prepend P = m * (min_hop) zeros; every output frame whose receptive field lies
   inside the original signal reappears, `P / S` frames later, unchanged (models with a head crop or a
   transposed conv are skipped: padding applied after frames were dropped breaks the premise). It says the stream does not
@@ -10,9 +12,11 @@
 """
 import hypothesis.strategies as st
 import torch
+import torch.nn as nn
 from hypothesis import HealthCheck, assume, given, settings
 from torch.utils._pytree import tree_flatten
 
+import streamization as sz
 from helpers import prepare_stream, tolerances
 from streamization.temporal import Kind
 from strategies import assume_not_degenerate, chunk_sizes, examples
@@ -59,6 +63,37 @@ def test_a_reused_runner_forgets_the_previous_stream(case, data):
     second = runner.run(xd, chunk_sizes=data.draw(chunk_sizes(L, res.min_hop), label="second"))
     assert _close(first, want, rtol, atol)
     assert _close(second, want, rtol, atol)
+
+
+@settings(**_SETTINGS)
+@given(models(), st.data())
+def test_flush_leaves_the_runner_ready_for_the_next_stream(case, data):
+    model, x, time_dim, batch_dim = _valid(case)
+    gm, res, xd = prepare_stream(model, x, time_dim, batch_dim)
+    rtol, atol = tolerances(xd)
+    L = xd.shape[res.time_dim]
+    with torch.no_grad():
+        want = gm(xd)
+    runner = res.runner()
+    first = runner.run(xd, chunk_sizes=data.draw(chunk_sizes(L, res.min_hop), label="first"))
+    # no reset() here: run() ends in flush(), which must clear the states by itself
+    second = runner.run(xd, chunk_sizes=data.draw(chunk_sizes(L, res.min_hop), label="second"))
+    assert _close(first, want, rtol, atol)
+    assert _close(second, want, rtol, atol)
+
+
+def test_flush_resets_a_conv_runner():
+    # a hand-checkable instance of the property above: without the reset in flush, the second run starts
+    # with the first run's tail still in the conv's buffer and emits a stale frame (16 11 6 9 ...)
+    conv = nn.Conv1d(1, 1, 3, padding=1, bias=False)
+    with torch.no_grad():
+        conv.weight.fill_(1.0)
+    x = torch.arange(1.0, 9.0).reshape(1, 1, 8)
+    res = sz.streamize(conv, x, hop=4)
+    runner = res.runner()
+    want = torch.tensor([3.0, 6, 9, 12, 15, 18, 21, 15]).reshape(1, 1, 8)
+    assert torch.equal(runner.run(x, hop=4), want)
+    assert torch.equal(runner.run(x, hop=4), want)
 
 
 @settings(**_SETTINGS)

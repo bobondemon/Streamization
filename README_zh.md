@@ -102,7 +102,7 @@ Distill 文章指出多路徑網路的分支可能有兩種 *misaligned*（未�
 * 沿時間的絕對位置：`T` 是時間長度時的 `torch.arange(T)`（正弦位置編碼、rotary / RoPE 的角度、`Embedding(arange(T))`），以及切到長度的表（`self.pe[:, :T]`，學出來的表或經 `torch.export` 的正弦表）。`streamize` 會把兩者改寫成 int64 的幀計數器（已送入幀數的累加，`Kind.SCAN`，串流多長都精確）以及用它做的 `index_select`，所以有界 attention 前先對 q / k 做 RoPE 也能精確串流。切片的表會限制串流的長度，就像它限制 offline 模型一樣。（以長度切片的 *buffer* 會讓 `fx.symbolic_trace` 本身失敗；請用 `export_for_streaming` 匯出模型，或把表留成 parameter。）以帶時間的 index 做的 `nn.Embedding` / `index_select`，以及只有一個向量帶時間的 `torch.outer`，沿時間都是 pointwise
 * 時間是 batch 維（幀被摺進 batch）時的 `GroupNorm` / `InstanceNorm`；`max / min / median(dim)` 的 `(values, indices)`；`zeros_like / ones_like / full_like`；`weight_norm`（`export_for_streaming` 時烘進權重）
 
-以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、`arange(0, T)` / `table[:T]` 以外的位置寫法，例如 `arange(1, T + 1)` 或 attention mask 之外的兩兩偏移）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`、會透過另一個 tensor（view、`detach`、被寫 view 的 base）讀到或會改動模型所讀模組狀態的 in-place 寫入（`x * self.p.clamp_(0)`：請改用 `clamp`）、改成 out-of-place 就會改變 dtype 的 `+=`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
+以 `UnsupportedOpError` / `AxisTrackingError` 指名 node 拒絕：任何把整條序列的幀混在一起的 op（沿時間的 attention：時間在 key 軸且沒有帶狀 mask 的 `nn.MultiheadAttention` / `F.scaled_dot_product_attention`、`is_causal=True`、沿時間的 softmax / normalisation / reduction、adaptive pooling、把時間合併掉的 flatten、`arange(0, T)` / `table[:T]` 以外的位置寫法，例如 `arange(1, T + 1)` 或 attention mask 之外的兩兩偏移）、沿時間的雙向 RNN、沿摺疊時間軸的 window / RNN / crop、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、linear interpolation、時間軸的 strided / prefix slice、`padding_mode != 'zeros'`、會透過另一個 tensor（view、`detach`、被寫 view 的 base）讀到或會改動模型所讀模組狀態的 in-place 寫入（`x * self.p.clamp_(0)`：請改用 `clamp`）、只由模組狀態算出、又寫回模組狀態的 in-place 寫入（`self.n += 1`，trace 時它會被執行一次而不是被記錄下來；錯誤訊息指名該 buffer，模型的值維持不變）、改成 out-of-place 就會改變 dtype 的 `+=`。未知的 op 也會被拒絕；`streamization.registry.register_pointwise(target)` 可宣告某個 op 沿時間是 pointwise。
 
 ## 教它你自己的 op
 
@@ -248,7 +248,7 @@ ep = steady.export()                                      # 暖機呼叫另有 s
 
 ## Roadmap / TODO
 
-* linear / bilinear interpolation、`ceil_mode` pooling、reflect / replicate / circular padding。
+* linear / bilinear interpolation、`ceil_mode` pooling、有時間 padding 的 `count_include_pad=False`、reflect / replicate padding、沿時間的 STFT / iSTFT。
 * 純因果 attention（KV cache 無上界）與 block-wise attention（目前拒絕；有界視窗 attention 已由 `WindowAttention` 與帶狀 mask 的融合 SDPA 支援）。
 * ~~經 `torch.export` 的帶狀 mask `nn.MultiheadAttention`~~（已完成：它的 out-projection 的 time-major 摺疊 `(T·B, E)` 和 batch-major 摺疊一樣被追蹤）。
 * 對摺進 batch 維的幀做 conv / pool（沿頻率的逐幀 CNN）：和摺疊的 RNN 一樣是逐幀的，但目前會被拒絕，因為 window handler 只在空間軸上找時間。

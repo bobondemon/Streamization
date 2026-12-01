@@ -105,9 +105,9 @@ def _pool_params(ctx, kind, nd, ki, kernel, stride, padding, dilation, ceil_mode
     p = ntuple(padding, nd)[ki]
     d = ntuple(dilation, nd)[ki]
     if ceil_mode:
-        raise ctx.err("ceil_mode=True pooling is not streamable")
+        raise ctx.err("ceil_mode=True pooling is not supported in v1")
     if kind == "avg" and not count_include_pad and p > 0:
-        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not streamable")
+        raise ctx.err("AvgPool with count_include_pad=False and time padding > 0 is not supported in v1")
     return k, s, p, d
 
 
@@ -164,7 +164,10 @@ def _pad_spec(ctx, a, t, pad: tuple, mode: str, value) -> TemporalSpec:
     if isinstance(pl, Node) or isinstance(pr, Node):
         raise ctx.err("dynamic padding amounts are not supported")
     if (pl or pr) and mode != "constant":
-        raise ctx.err(f"pad mode '{mode}' along the time axis is not streamable")
+        # A circular left pad is the end of the sequence, so its first output waits for the whole
+        # stream; reflect / replicate (and a circular right pad) only need lookahead and a flush.
+        why = "is not streamable" if mode == "circular" and pl else "is not supported in v1 (only constant)"
+        raise ctx.err(f"pad mode '{mode}' along the time axis {why}")
     if pl < 0 or pr < 0:
         raise ctx.err("negative (cropping) pad along the time axis is not supported; slice instead")
     spec = window_spec(ctx, t, 1, 1, 1, pl, pr, 0.0 if value is None else float(value), None,

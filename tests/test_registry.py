@@ -58,6 +58,42 @@ def test_pad_fn_spec():
     assert s.kind is Kind.WINDOW and (s.pl, s.pr, s.pad_value) == (2, 0, 1.5)
 
 
+class _FnMod(nn.Module):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def forward(self, x):
+        return self.fn(x)
+
+
+# Bounded state and finite delay, so streamable in principle: the refusal must say the op is
+# not implemented yet, not that it can never stream.
+@pytest.mark.parametrize("model", [
+    _FnMod(lambda x: F.pad(x, (2, 2), mode="reflect")),
+    _FnMod(lambda x: F.pad(x, (2, 0), mode="replicate")),
+    _FnMod(lambda x: F.pad(x, (0, 2), mode="circular")),
+    Seq(nn.ReflectionPad1d(2)), Seq(nn.ReplicationPad1d(2)),
+    Seq(nn.MaxPool1d(3, ceil_mode=True)),
+    Seq(nn.AvgPool1d(3, padding=1, count_include_pad=False)),
+    _FnMod(lambda x: torch.stft(x.flatten(0, 1), 8, 4, return_complex=True)),
+], ids=["reflect", "replicate", "circular_right", "ReflectionPad1d", "ReplicationPad1d", "ceil_mode",
+        "count_include_pad", "stft"])
+def test_not_yet_implemented_refusals_say_so(model):
+    with pytest.raises(UnsupportedOpError, match="not supported in v1") as e:
+        classify(model, torch.randn(1, 2, 30))
+    assert "not streamable" not in str(e.value)
+
+
+# A circular left pad copies the last frames of the sequence: the first output needs the whole stream.
+@pytest.mark.parametrize("model", [
+    _FnMod(lambda x: F.pad(x, (1, 1), mode="circular")), Seq(nn.CircularPad1d(1)),
+], ids=["circular", "CircularPad1d"])
+def test_circular_left_pad_is_not_streamable(model):
+    with pytest.raises(UnsupportedOpError, match="not streamable"):
+        classify(model, torch.randn(1, 2, 30))
+
+
 def test_convt_and_upsample_specs():
     _, infos = classify(Seq(nn.ConvTranspose1d(2, 2, 4, stride=2, padding=1, output_padding=1), nn.Upsample(scale_factor=3)),
                         torch.randn(1, 2, 10))

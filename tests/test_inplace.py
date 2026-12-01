@@ -373,6 +373,53 @@ def test_a_write_into_module_state_that_nothing_reads_streams():
     assert torch.equal(model.gain, torch.full((1, C, 1), 1.5, dtype=torch.float64))
 
 
+class _Counter(nn.Module):
+    """A buffer is no Proxy: tracing runs a write computed from module state alone instead of recording it."""
+
+    def __init__(self, write):
+        super().__init__()
+        self.register_buffer("n", torch.zeros(1, dtype=torch.float64))
+        self.const = torch.zeros(1, dtype=torch.float64)
+        self.write = write
+
+    def forward(self, x):
+        self.write(self)
+        return x * self.n
+
+
+def _iadd(m):
+    m.n += 1
+
+
+def _setitem(m):
+    m.n[0] = 3.0
+
+
+_STATE_WRITES = {"iadd": (_iadd, "n"), "view": (lambda m: m.n[:].add_(1), "n"),
+                 "data": (lambda m: m.n.data.add_(1), "n"), "setitem": (_setitem, "n"),
+                 "constant": (lambda m: m.const.add_(1), "const")}
+
+
+@pytest.mark.parametrize("inference", [False, True])
+@pytest.mark.parametrize("write", _STATE_WRITES)
+def test_a_write_that_tracing_would_run_instead_of_record_is_refused_and_undone(write, inference):
+    f, state = _STATE_WRITES[write]
+    with torch.inference_mode(inference):
+        model = nn.Sequential(_Counter(f))
+        with pytest.raises(UnsupportedOpError, match=STATE) as err:
+            streamize(model, _input())
+    assert err.value.node == f"0.{state}"
+    assert torch.equal(model[0].n, torch.zeros(1, dtype=torch.float64))
+    assert torch.equal(model[0].const, torch.zeros(1, dtype=torch.float64))
+
+
+def test_a_buffer_write_that_export_records_is_refused_and_not_applied():
+    model = _Counter(_iadd)
+    with pytest.raises(UnsupportedOpError, match=STATE):
+        streamize(export_for_streaming(model, _input()), _input())
+    assert torch.equal(model.n, torch.zeros(1, dtype=torch.float64))
+
+
 def test_crops_that_are_disjoint_only_at_the_example_length_are_refused():
     def f(m, x):
         a = x * 2
