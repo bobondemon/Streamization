@@ -1,0 +1,268 @@
+---
+title: "附錄 | 名詞索引與公式表"
+---
+
+這一頁不教新東西. 名詞索引列出前五章定義過的每一個名詞, 照章節與出現的順序排, 點名詞會跳到它的定義, 點出處會跳到那一頁. 公式表收集前面推過或用過的公式, 一樣照章節排.
+找特定的名詞時, 用瀏覽器的頁內搜尋 (Ctrl+F 或 Cmd+F) 最快.
+
+## 名詞索引
+
+### 總覽
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [模型](index.qmd#def-model) | 一串運算 | [總覽](index.qmd) |
+| [op](index.qmd#def-op) | 模型裡的一個運算, 例如一次卷積、一次相加 | [總覽](index.qmd) |
+| [時間軸](index.qmd#def-time) | 資料裡代表先後順序的那一維 | [總覽](index.qmd) |
+| [frame](index.qmd#def-frame) | 時間軸上的一格 | [總覽](index.qmd) |
+| [序列](index.qmd#def-seq) | 很多個 frame 排成的一條 | [總覽](index.qmd) |
+| [Offline](index.qmd#def-offline) | 整條序列一次餵給模型, 一次得到全部輸出 | [總覽](index.qmd) |
+| [Chunk](index.qmd#def-chunk) | 序列中連續的一小段 | [總覽](index.qmd) |
+| [串流 (streaming)](index.qmd#def-streaming) | 一次只餵一個 chunk, 算完就輸出, 再等下一個 | [總覽](index.qmd) |
+:::
+
+### 第 1 章 為什麼不能切開就跑
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [切口](01_problem/index.qmd#def-cut) | 兩個 chunk 相接的地方 | [第 1 章概覽](01_problem/index.qmd) |
+| [batch](01_problem/index.qmd#def-batch) | 一次同時處理幾條序列 | [第 1 章概覽](01_problem/index.qmd) |
+| [channel](01_problem/index.qmd#def-channel) | 每一個 frame 有幾個數值 | [第 1 章概覽](01_problem/index.qmd) |
+| [conv (卷積)](01_problem/index.qmd#def-conv) | 每個 frame 輸出是附近幾個 frame 輸入的加權和 | [第 1 章概覽](01_problem/index.qmd) |
+| [bias](01_problem/index.qmd#def-bias) | conv 加權和之外再加的常數 | [第 1 章概覽](01_problem/index.qmd) |
+| [kernel size](01_problem/index.qmd#def-kernel) | conv 每次看的 frame 數 | [第 1 章概覽](01_problem/index.qmd) |
+| [padding](01_problem/index.qmd#def-padding) | 序列頭尾鄰居不夠時, 在外面補的值 | [第 1 章概覽](01_problem/index.qmd) |
+| [`streamize`](01_problem/index.qmd#def-streamize) | 轉換的入口, 回傳串流模型和報表 | [第 1 章概覽](01_problem/index.qmd) |
+| [runner](01_problem/index.qmd#def-runner) | 一段一段跑串流模型, 並保管兩次之間要記的東西 | [第 1 章概覽](01_problem/index.qmd) |
+| [feed](01_problem/index.qmd#def-feed) | 給 runner 一個 chunk, 拿回目前能確定的輸出 | [第 1 章概覽](01_problem/index.qmd) |
+| [flush](01_problem/index.qmd#def-flush) | 告訴 runner 序列結束了, 拿回剩下的輸出 | [第 1 章概覽](01_problem/index.qmd) |
+| [state](01_problem/01_boundary.qmd#def-state) | 串流模型在兩次呼叫之間留下來的資訊 | [1-1](01_problem/01_boundary.qmd) |
+| [手寫版](01_problem/01_boundary.qmd#def-handwritten) | 1-1 不用工具、自己寫迴圈和 state 的串流程式 | [1-1](01_problem/01_boundary.qmd) |
+| [切法](01_problem/02_contract.qmd#def-chunking) | 把一條序列切成哪些 chunk | [1-2](01_problem/02_contract.qmd) |
+| [chunk invariance](01_problem/02_contract.qmd#def-chunk-invariance) | 串流模型自己在不同切法下接起來的輸出都一樣 | [1-2](01_problem/02_contract.qmd) |
+| [空 chunk](01_problem/02_contract.qmd#def-empty-chunk) | 一個 frame 都沒有的 chunk | [1-2](01_problem/02_contract.qmd) |
+| [精確 (exact)](01_problem/02_contract.qmd#def-exact) | 任何輸入、任何切法, 串流接起來都和 offline 一樣 | [1-2](01_problem/02_contract.qmd) |
+| [容許誤差](01_problem/02_contract.qmd#def-tolerance) | 檢查時視為捨入、當成相等的範圍 | [1-2](01_problem/02_contract.qmd) |
+:::
+
+### 第 2 章 一個 op 要記住什麼
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [pointwise](02_one_op/01_window.qmd#def-pointwise) | 第 j frame 輸出只由第 j frame 輸入決定 | [2-1](02_one_op/01_window.qmd) |
+| [window (視窗)](02_one_op/01_window.qmd#def-window) | 每個 frame 輸出只看一段固定長度的輸入, 逐步右移 | [2-1](02_one_op/01_window.qmd) |
+| [pool](02_one_op/01_window.qmd#def-pool) | 在視窗裡取平均或最大值 | [2-1](02_one_op/01_window.qmd) |
+| [stride](02_one_op/01_window.qmd#def-stride) | 算下一個 frame 輸出時, 視窗往右移幾個 frame | [2-1](02_one_op/01_window.qmd) |
+| [dilation](02_one_op/01_window.qmd#def-dilation) | 視窗裡相鄰兩個被讀到的 frame 相距幾個 frame | [2-1](02_one_op/01_window.qmd) |
+| [視窗寬度](02_one_op/01_window.qmd#def-window-width) | 視窗從頭到尾跨的 frame 數, $w = d(k-1)+1$ | [2-1](02_one_op/01_window.qmd) |
+| [左右 padding](02_one_op/01_window.qmd#def-side-padding) | 開頭與結尾各補幾個 frame, $p_l$ 與 $p_r$ | [2-1](02_one_op/01_window.qmd) |
+| [FIFO](02_one_op/02_fifo.qmd#def-fifo) | 先進先出的暫存區, 視窗類 op 的 state | [2-2](02_one_op/02_fifo.qmd) |
+| [初始內容](02_one_op/02_fifo.qmd#def-initial-content) | 串流開始前放在 FIFO 裡的 $p_l$ 個 frame | [2-2](02_one_op/02_fifo.qmd) |
+| [消耗](02_one_op/02_fifo.qmd#def-consume) | 把 frame 從 FIFO 的左邊丟掉 | [2-2](02_one_op/02_fifo.qmd) |
+| [遞迴 (recurrence)](02_one_op/03_recurrence.qmd#def-recurrence) | 每一步只用上一步的結果和這一個 frame 的輸入 | [2-3](02_one_op/03_recurrence.qmd) |
+| [hidden state](02_one_op/03_recurrence.qmd#def-hidden-state) | 遞迴裡一步一步傳下去、大小固定的摘要 | [2-3](02_one_op/03_recurrence.qmd) |
+| [RNN](02_one_op/03_recurrence.qmd#def-rnn) | 把遞迴的函數換成學出來的, 例如 GRU、LSTM | [2-3](02_one_op/03_recurrence.qmd) |
+| [scan](02_one_op/03_recurrence.qmd#def-scan) | 輸出就是 hidden state 本身的遞迴, 例如 cumsum | [2-3](02_one_op/03_recurrence.qmd) |
+| [指數移動平均 (EMA)](02_one_op/03_recurrence.qmd#def-ema) | 用 scan 做的指數移動平均 | [2-3](02_one_op/03_recurrence.qmd) |
+| [upsample](02_one_op/04_output.qmd#def-upsample) | 每個 frame 複製成 $f$ 個 frame | [2-4](02_one_op/04_output.qmd) |
+| [crop](02_one_op/04_output.qmd#def-crop) | 沿時間軸切掉頭或尾 | [2-4](02_one_op/04_output.qmd) |
+| [transposed conv](02_one_op/04_output.qmd#def-transposed-conv) | 每個 frame 輸入蓋出 $s$ 個 frame 輸出的 conv | [2-4](02_one_op/04_output.qmd) |
+| [overlap-add (重疊相加)](02_one_op/04_output.qmd#def-overlap-add) | transposed conv 蓋到的範圍重疊時把它們加起來 | [2-4](02_one_op/04_output.qmd) |
+| [尾巴 (tail)](02_one_op/04_output.qmd#def-tail) | 值還沒加完的輸出 frame | [2-4](02_one_op/04_output.qmd) |
+| [暫扣 (hold)](02_one_op/04_output.qmd#def-hold) | 值已定、但結束時可能被裁掉, 先扣住不吐的 frame | [2-4](02_one_op/04_output.qmd) |
+| [待丟 (drop)](02_one_op/04_output.qmd#def-drop) | 開頭還要丟掉幾個 frame 的計數 | [2-4](02_one_op/04_output.qmd) |
+| [attention](02_one_op/05_history.qmd#def-attention) | 每個 frame 用 query 去和其他 frame 的 key 比, 取 value 的加權和 | [2-5](02_one_op/05_history.qmd) |
+| [softmax](02_one_op/05_history.qmd#def-softmax) | 把一組分數變成加總為 1 的正權重 | [2-5](02_one_op/05_history.qmd) |
+| [mask](02_one_op/05_history.qmd#def-mask) | 規定每個 frame 能看哪幾個 frame | [2-5](02_one_op/05_history.qmd) |
+| [視窗 attention](02_one_op/05_history.qmd#def-window-attention) | 第 j frame 只看往回 $P$ 個、往後 $F$ 個 frame 的 attention | [2-5](02_one_op/05_history.qmd) |
+| [絕對位置編碼](02_one_op/05_history.qmd#def-absolute-pe) | 把「這是第幾個 frame」的向量加到輸入上 | [2-5](02_one_op/05_history.qmd) |
+| [frame counter](02_one_op/05_history.qmd#def-frame-counter) | 記到目前收了幾個 frame 的整數 state | [2-5](02_one_op/05_history.qmd) |
+| [RoPE](02_one_op/05_history.qmd#def-rope) | 依 frame 編號旋轉 query 與 key 的位置編碼 | [2-5](02_one_op/05_history.qmd) |
+| [相對位置 bias](02_one_op/05_history.qmd#def-relative-bias) | 在 attention 分數上加只看相差幾個 frame 的值 | [2-5](02_one_op/05_history.qmd) |
+:::
+
+### 第 3 章 很多 op 接起來會怎樣
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [graph](03_network/01_coordinates.qmd#def-graph) | 把模型畫成圖, 每個 op 是一個 node | [3-1](03_network/01_coordinates.qmd) |
+| [node](03_network/01_coordinates.qmd#def-node) | graph 裡的一個點, 可以是一個 op, 也可以是輸入或輸出 | [3-1](03_network/01_coordinates.qmd) |
+| [累積 stride](03_network/01_coordinates.qmd#def-cumulative-stride) | node 輸出每走 1 個 frame, 原輸入走幾個 frame | [3-1](03_network/01_coordinates.qmd) |
+| [錨點](03_network/01_coordinates.qmd#def-anchor) | node 輸出的第 j frame 在原輸入上對到的位置 | [3-1](03_network/01_coordinates.qmd) |
+| [$[S, a, b]$](03_network/01_coordinates.qmd#def-sab) | 第 j frame 輸出讀原輸入的哪一段 | [3-1](03_network/01_coordinates.qmd) |
+| [RF (receptive field, 感受野)](03_network/01_coordinates.qmd#def-rf) | 一個 frame 輸出總共讀幾個 frame 原輸入, $b - a + 1$ | [3-1](03_network/01_coordinates.qmd) |
+| [lookahead](03_network/01_coordinates.qmd#def-lookahead) | 比錨點多等的 frame 數, $\max(b, 0)$ | [3-1](03_network/01_coordinates.qmd) |
+| [$N(T)$](03_network/02_counts.qmd#def-nt) | 原輸入收到前 $T$ 個 frame 時, node 累計吐出的 frame 數 | [3-2](03_network/02_counts.qmd) |
+| [出 frame 延遲](03_network/02_counts.qmd#def-emission-delay) | 原輸入到了錨點之後, 還要再收幾個 frame 才吐出 | [3-2](03_network/02_counts.qmd) |
+| [ground truth label](03_network/02_counts.qmd#def-label) | 原輸入每個 frame 對應的正確答案 | [3-2](03_network/02_counts.qmd) |
+| [causal 模型](03_network/02_counts.qmd#def-causal) | 預測第 j frame 的輸出只用到第 j frame 以前的資料 | [3-2](03_network/02_counts.qmd) |
+| [分支](03_network/03_branches.qmd#def-branch) | graph 岔開後各走的一條路 | [3-3](03_network/03_branches.qmd) |
+| [合流](03_network/03_branches.qmd#def-merge) | 各分支會合的 node, 例如 + | [3-3](03_network/03_branches.qmd) |
+| [delay line](03_network/03_branches.qmd#def-delay-line) | 合流點替先到的分支準備的 FIFO | [3-3](03_network/03_branches.qmd) |
+| [中心對齊](03_network/03_branches.qmd#def-centre-aligned) | 合流點各分支的 $[a, b]$ 中點都相同 | [3-3](03_network/03_branches.qmd) |
+| [hop](03_network/04_steady.qmd#def-hop) | 每次呼叫餵進原輸入的 frame 數 | [3-4](03_network/04_steady.qmd) |
+| [min hop](03_network/04_steady.qmd#def-min-hop) | 讓每個 node 跑久之後每次都吐同樣整數個 frame 的最小 hop | [3-4](03_network/04_steady.qmd) |
+| [warm-up](03_network/04_steady.qmd#def-warm-up) | 剛開始、state 還在長的幾次呼叫 | [3-4](03_network/04_steady.qmd) |
+| [steady state](03_network/04_steady.qmd#def-steady-state) | warm-up 之後, 每次呼叫的個數與 state 大小都不變 | [3-4](03_network/04_steady.qmd) |
+| [keeping buffer](03_network/04_steady.qmd#def-keeping-buffer) | 呼叫和呼叫之間必須留著的記憶體, 即所有 state | [3-4](03_network/04_steady.qmd) |
+| [working buffer](03_network/04_steady.qmd#def-working-buffer) | 一次呼叫進行中同時存在的 tensor 最多佔的記憶體 | [3-4](03_network/04_steady.qmd) |
+:::
+
+### 第 4 章 工具怎麼自己算出來
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [pipeline](04_automation/index.qmd#def-pipeline) | 一個階段吃上一個階段產物、依序往下做的流程 | [第 4 章概覽](04_automation/index.qmd) |
+| [tracing](04_automation/01_capture.qmd#def-tracing) | 用替身跑一次 forward, 把運算記成 graph | [4-1](04_automation/01_capture.qmd) |
+| [GraphModule](04_automation/01_capture.qmd#def-graphmodule) | PyTorch 裝 graph 的 module | [4-1](04_automation/01_capture.qmd) |
+| [symbolic trace](04_automation/01_capture.qmd#def-symbolic-trace) | 記到 module 與 Python 函式這一層的 tracing | [4-1](04_automation/01_capture.qmd) |
+| [export](04_automation/01_capture.qmd#def-export) | 拆到 ATen op 的 tracing, 量化流程建立在它上面 | [4-1](04_automation/01_capture.qmd) |
+| [原地寫入 (in-place)](04_automation/02_normalize.qmd#def-inplace) | 直接改寫 tensor 的內容, 不產生新的 tensor | [4-2](04_automation/02_normalize.qmd) |
+| [alias](04_automation/02_normalize.qmd#def-alias) | 兩個 tensor 共用同一塊記憶體 | [4-2](04_automation/02_normalize.qmd) |
+| [等價改寫](04_automation/02_normalize.qmd#def-equivalent-rewrite) | 把圖上一段換成對任何輸入都算出相同數值的另一段 | [4-2](04_automation/02_normalize.qmd) |
+| [正規化](04_automation/02_normalize.qmd#def-normalize) | 4-2 所有整理的總稱 | [4-2](04_automation/02_normalize.qmd) |
+| [probe](04_automation/03_probe.qmd#def-probe) | 實際跑一次模型, 只記每個 node 輸出的 shape | [4-3](04_automation/03_probe.qmd) |
+| [`time_dim` 與 `batch_dim`](04_automation/03_probe.qmd#def-time-dim) | node 輸出中代表時間與 batch 的那一維 | [4-3](04_automation/03_probe.qmd) |
+| [`ShapeRuns`](04_automation/03_probe.qmd#def-shaperuns) | 一個 node 在三次 probe 裡的 shape 與推出的維度 | [4-3](04_automation/03_probe.qmd) |
+| [`length_step`](04_automation/03_probe.qmd#def-length-step) | 告訴工具第二次 probe 要加幾個 frame 的參數 | [4-3](04_automation/03_probe.qmd) |
+| [Kind](04_automation/04_spec.qmd#def-kind) | node 對時間做的事屬於哪一類, 共 11 種 | [4-4](04_automation/04_spec.qmd) |
+| [`TemporalSpec`](04_automation/04_spec.qmd#def-temporal-spec) | 一個 node 對時間做了什麼的完整描述 | [4-4](04_automation/04_spec.qmd) |
+| [handler](04_automation/05_handler.qmd#def-handler) | 讀一個 node、回傳 spec 或拒絕的函數 | [4-5](04_automation/05_handler.qmd) |
+| [`NodeCtx`](04_automation/05_handler.qmd#def-nodectx) | handler 唯一拿到的參數 | [4-5](04_automation/05_handler.qmd) |
+| [registry](04_automation/05_handler.qmd#def-registry) | op 對到 handler 的表 | [4-5](04_automation/05_handler.qmd) |
+| [priority](04_automation/05_handler.qmd#def-priority) | 登記時附上的級數, 數字小的贏 | [4-5](04_automation/05_handler.qmd) |
+| [`UnsupportedOpError`](04_automation/06_refuse.qmd#def-unsupported-op-error) | op 做不到、還不支援或沒登記時的錯誤 | [4-6](04_automation/06_refuse.qmd) |
+| [`AxisTrackingError`](04_automation/06_refuse.qmd#def-axis-tracking-error) | 時間軸追丟或長度和 spec 對不上時的錯誤 | [4-6](04_automation/06_refuse.qmd) |
+| [長度一致性檢查](04_automation/06_refuse.qmd#def-length-check) | 用 spec 算出的長度和 probe 量到的比對 | [4-6](04_automation/06_refuse.qmd) |
+| [analysis](04_automation/07_analysis.qmd#def-analysis) | 把每個 node 的 spec 串起來算出整個網路的數字 | [4-7](04_automation/07_analysis.qmd) |
+| [趟](04_automation/07_analysis.qmd#def-pass) | analysis 把 graph 從頭到尾走的一次 | [4-7](04_automation/07_analysis.qmd) |
+| [`NodeInfo`](04_automation/07_analysis.qmd#def-nodeinfo) | 每個 node 一份、隨 pipeline 填滿的紀錄 | [4-7](04_automation/07_analysis.qmd) |
+| [`AlignmentError`](04_automation/07_analysis.qmd#def-alignment-error) | 合流的分支 $S$ 不同時的錯誤 | [4-7](04_automation/07_analysis.qmd) |
+| [frame 數模擬](04_automation/08_state_spec.qmd#def-count-simulation) | 對每個 $T$ 算出各 node 的 $N(T)$ 與 state 大小 | [4-8](04_automation/08_state_spec.qmd) |
+| [模擬範圍](04_automation/08_state_spec.qmd#def-sim-range) | frame 數模擬要算到多長 | [4-8](04_automation/08_state_spec.qmd) |
+| [`StateSpec`](04_automation/08_state_spec.qmd#def-statespec) | 一份 state 的規格 | [4-8](04_automation/08_state_spec.qmd) |
+| [state role](04_automation/08_state_spec.qmd#def-state-role) | state 在 op 裡扮演的角色 | [4-8](04_automation/08_state_spec.qmd) |
+| [builder](04_automation/09_builder.qmd#def-builder) | 把每個 node 抄成新 graph 裡一小段 node 的階段 | [4-9](04_automation/09_builder.qmd) |
+| [forward graph](04_automation/09_builder.qmd#def-forward-graph) | 每次 feed 時跑的 graph (`forward_gm`) | [4-9](04_automation/09_builder.qmd) |
+| [flush graph](04_automation/09_builder.qmd#def-flush-graph) | 最後一次呼叫跑的 graph (`flush_gm`) | [4-9](04_automation/09_builder.qmd) |
+| [recipe](04_automation/10_recipe.qmd#def-recipe) | 一個 op 在接好的 buffer 上怎麼算的規則 | [4-10](04_automation/10_recipe.qmd) |
+| [`EmitCtx`](04_automation/10_recipe.qmd#def-emitctx) | builder 交給 recipe 的東西 | [4-10](04_automation/10_recipe.qmd) |
+| [wrapper](04_automation/10_recipe.qmd#def-wrapper) | 包住原本 module、把時間軸 padding 改成 0 的薄層 | [4-10](04_automation/10_recipe.qmd) |
+| [`StreamizeResult`](04_automation/11_runtime.qmd#def-streamize-result) | `streamize` 傳回的東西 | [4-11](04_automation/11_runtime.qmd) |
+| [`StaleResultError`](04_automation/11_runtime.qmd#def-stale-result-error) | 凍結副本的來源變了時的錯誤 | [4-11](04_automation/11_runtime.qmd) |
+| [`Report`](04_automation/11_runtime.qmd#def-report) | 轉換結果裡的報表 | [4-11](04_automation/11_runtime.qmd) |
+| [註冊 (register)](04_automation/12_extend.qmd#def-register) | 把 handler 或 recipe 登記到 registry | [4-12](04_automation/12_extend.qmd) |
+| [`scoped`](04_automation/12_extend.qmd#def-scoped) | 區塊內的註冊在離開時全部還原 | [4-12](04_automation/12_extend.qmd) |
+| [leaf module](04_automation/12_extend.qmd#def-leaf-module) | tracing 時不走進去、整個記成一個 node 的 module | [4-12](04_automation/12_extend.qmd) |
+| [oracle](04_automation/13_trust.qmd#def-oracle) | 決定正確答案的東西, 這裡是 offline 模型 | [4-13](04_automation/13_trust.qmd) |
+| [differential test](04_automation/13_trust.qmd#def-differential-test) | 拿兩種應該一樣的做法互相比 | [4-13](04_automation/13_trust.qmd) |
+| [property test](04_automation/13_trust.qmd#def-property-test) | 寫一條對所有例子都成立的性質, 讓工具產生例子 | [4-13](04_automation/13_trust.qmd) |
+| [metamorphic test](04_automation/13_trust.qmd#def-metamorphic-test) | 不知道答案時, 檢查兩次執行之間該有的關係 | [4-13](04_automation/13_trust.qmd) |
+:::
+
+### 第 5 章 離裝置還差什麼
+
+::: {.appendix-table}
+| 名詞 | 一句話 | 出處 |
+|---|---|---|
+| [量化 (quantization)](05_deploy/index.qmd#def-quantization) | 把 float32 換成 int8 這類位數少的整數 | [第 5 章概覽](05_deploy/index.qmd) |
+| [後端 (backend)](05_deploy/index.qmd#def-backend) | 在裝置上實際執行模型的程式庫 | [第 5 章概覽](05_deploy/index.qmd) |
+| [adapter](05_deploy/01_adapt.qmd#def-adapter) | 沿用原模型權重、只重寫工具看不懂的寫法的新 module | [5-1](05_deploy/01_adapt.qmd) |
+| [膠水](05_deploy/01_adapt.qmd#def-glue) | 留在 adapter 外面、由呼叫的人處理的部分 | [5-1](05_deploy/01_adapt.qmd) |
+| [合法長度 (valid length)](05_deploy/01_adapt.qmd#def-valid-length) | 讓每層 stride 大於 1 的 op 都剛好用完輸入的長度 | [5-1](05_deploy/01_adapt.qmd) |
+| [動態時間軸](05_deploy/01_adapt.qmd#def-dynamic-time) | export 時標明時間這一維的長度可變 | [5-1](05_deploy/01_adapt.qmd) |
+| [量化參數](05_deploy/02_quantize.qmd#def-qparams) | scale 與 zero point | [5-2](05_deploy/02_quantize.qmd) |
+| [q/dq](05_deploy/02_quantize.qmd#def-qdq) | `convert_pt2e` 留在 graph 裡的 quantize 與 dequantize | [5-2](05_deploy/02_quantize.qmd) |
+| [校準 (calibration)](05_deploy/02_quantize.qmd#def-calibration) | 跑過代表性資料來決定量化參數 | [5-2](05_deploy/02_quantize.qmd) |
+| [observer](05_deploy/02_quantize.qmd#def-observer) | 校準時記錄統計量的 module | [5-2](05_deploy/02_quantize.qmd) |
+| [PT2E](05_deploy/02_quantize.qmd#def-pt2e) | 建立在 export 上的 PyTorch 量化流程 | [5-2](05_deploy/02_quantize.qmd) |
+| [整數 state](05_deploy/02_quantize.qmd#def-int-state) | 存整數而不是 float 的 state | [5-2](05_deploy/02_quantize.qmd) |
+| [steady graph](05_deploy/03_backend.qmd#def-steady-graph) | `forward_gm` 固定在一個 hop 與 batch 之後的 graph | [5-3](05_deploy/03_backend.qmd) |
+| [warm-up graph](05_deploy/03_backend.qmd#def-warmup-graph) | warm-up 的某一次呼叫固定下來的 graph | [5-3](05_deploy/03_backend.qmd) |
+| [lowering](05_deploy/03_backend.qmd#def-lowering) | 把 shape 固定的 graph 換成後端自己的程式 | [5-3](05_deploy/03_backend.qmd) |
+| [sub-pixel 改寫](05_deploy/03_backend.qmd#def-subpixel) | 把 transposed conv 拆成 $s$ 個 conv 再交錯排好 | [5-3](05_deploy/03_backend.qmd) |
+:::
+
+## 公式表
+
+符號沿用各頁的寫法. $k$ 是 kernel size, $s$ 是 stride, $d$ 是 dilation, $p_l$、$p_r$ 是左右 padding, $w$ 是視窗寬度, $L$ 是輸入長度, $T$ 是原輸入目前收到的 frame 數.
+
+### 第 1 章
+
+::: {.appendix-table}
+| 什麼 | 公式 | 出處 |
+|---|---|---|
+| 串流的值 $\hat{y}$ 和 offline 的值 $y$ 視為相等 | $\lvert \hat{y} - y \rvert \le \text{atol} + \text{rtol} \cdot \lvert y \rvert$ | [1-2](01_problem/02_contract.qmd) |
+:::
+
+### 第 2 章
+
+::: {.appendix-table}
+| 什麼 | 公式 | 出處 |
+|---|---|---|
+| 視窗寬度 | $w = d(k-1)+1$ | [2-1](02_one_op/01_window.qmd) |
+| 視窗的第 $j$ frame 輸出讀的輸入 | $x_{(j-1)s + 1 - p_l + id}$, $i = 0, 1, \dots, k-1$ | [2-1](02_one_op/01_window.qmd) |
+| 視窗輸入 $L$ 個 frame 時的輸出長度 | $\left\lfloor \frac{L + p_l + p_r - w}{s} \right\rfloor + 1$ | [2-1](02_one_op/01_window.qmd) |
+| 收到 $T$ 個 frame 時視窗累計吐出 ($w \ge s$) | $m = \max\left(0, \left\lfloor \frac{p_l + T - w}{s} \right\rfloor + 1\right)$ | [2-2](02_one_op/02_fifo.qmd) |
+| 這時 FIFO 裡的 frame 數 | $p_l + T - ms$ | [2-2](02_one_op/02_fifo.qmd) |
+| 遞迴 | $s_j = f(s_{j-1}, x_j)$ | [2-3](02_one_op/03_recurrence.qmd) |
+| transposed conv 輸入 $L$ 個 frame 時的輸出長度 (`output_padding` 為 0) | $(L-1)s + w - 2p$ | [2-4](02_one_op/04_output.qmd) |
+| softmax 的權重 | $e^{s_i} / \sum_m e^{s_m}$ | [2-5](02_one_op/05_history.qmd) |
+| 加上相對位置 bias 的分數 | $s_{ji} = q_j \cdot k_i / \sqrt{D} + \text{bias}(i - j)$ | [2-5](02_one_op/05_history.qmd) |
+| RoPE 的內積只看相對位置 | $(R_j\, q_j) \cdot (R_i\, k_i) = q_j^\top R_{i-j}\, k_i$ | [2-5](02_one_op/05_history.qmd) |
+:::
+
+### 第 3 章
+
+::: {.appendix-table}
+| 什麼 | 公式 | 出處 |
+|---|---|---|
+| 累積 stride (transposed conv 的 $s_i$ 換成 $1/s_i$) | $S = s_1 s_2 \cdots s_n$ | [3-1](03_network/01_coordinates.qmd) |
+| 第 $j$ frame 輸出的錨點 | $(j-1)S + 1$ | [3-1](03_network/01_coordinates.qmd) |
+| $[S, a, b]$, 第 $j$ frame 輸出讀的原輸入 | 第 $(j-1)S + 1 + a$ 到 $(j-1)S + 1 + b$ frame | [3-1](03_network/01_coordinates.qmd) |
+| RF 與 lookahead | $b - a + 1$, $\max(b, 0)$ | [3-1](03_network/01_coordinates.qmd) |
+| 經過一個視窗 | $S' = sS$, $a' = a - p_l S$, $b' = b + (w - 1 - p_l) S$ | [3-1](03_network/01_coordinates.qmd) |
+| 經過一個 transposed conv | $S' = S/s$, $a' = a + \frac{p - w + 1}{s} S$, $b' = b + \frac{p}{s} S$ | [3-1](03_network/01_coordinates.qmd) |
+| 經過合流 (各分支的 $S$ 必須相同) | $a' = \min(a_1, a_2)$, $b' = \max(b_1, b_2)$ | [3-1](03_network/01_coordinates.qmd) |
+| 經過遞迴 | $a' = -\infty$, $S$ 與 $b$ 不變 | [3-1](03_network/01_coordinates.qmd) |
+| 一次呼叫讓原輸入從 $T_0$ 個 frame 變成 $T_1$ 個 frame 時, node 吐出的 frame 數 | $N(T_1) - N(T_0)$ | [3-2](03_network/02_counts.qmd) |
+| 出 frame 延遲 ($T_j$ 是讓 $N(T) \ge j$ 的最小 $T$) | $T_j - \big((j-1)S + 1\big)$ | [3-2](03_network/02_counts.qmd) |
+| delay line 存的 frame 數 | 這條分支的 $N(T)$ − 合流點的 $N(T)$ | [3-3](03_network/03_branches.qmd) |
+| min hop | 所有 node 的 $S$ 化成最簡分數後, 分子的最小公倍數 | [3-4](03_network/04_steady.qmd) |
+:::
+
+$N(T)$ 由上一個 node 的 $N(T)$ 一站一站算下來, 原輸入是 $N(T) = T$. 下表的 $N$ 是上一個 node 的 $N(T)$ ([3-2](03_network/02_counts.qmd)):
+
+| op | 這個 node 的 $N(T)$ |
+|---|---|
+| pointwise、遞迴 | $N$ |
+| 視窗 | $\max\left(0, \left\lfloor \frac{p_l + N - \max(w, s)}{s} \right\rfloor + 1\right)$ |
+| upsample | $fN$ |
+| crop `x[..., c:]`、`x[..., :-c]` | $\max(0, N - c)$ |
+| transposed conv ($h$ 是暫扣的 frame 數) | $\max(0, sN - p - h)$ |
+| 合流 | 各分支的 $N(T)$ 取最小 |
+
+### 第 4 章
+
+::: {.appendix-table}
+| 什麼 | 公式 | 出處 |
+|---|---|---|
+| `arange(T)` 換成 frame counter 的根據 | $\texttt{arange}(T) = \texttt{cumsum}(1, 1, \dots, 1) - 1$ | [4-2](04_automation/02_normalize.qmd) |
+| 模擬範圍 (再進位到 hop 的倍數) | $T_{\max} = \max\big(4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)$ | [4-8](04_automation/08_state_spec.qmd) |
+:::
+
+### 第 5 章
+
+::: {.appendix-table}
+| 什麼 | 公式 | 出處 |
+|---|---|---|
+| `dns48` 的合法長度 | $85 + 256k$ 個取樣點 | [5-1](05_deploy/01_adapt.qmd) |
+| 量化 (結果截在 −128 到 127) | $q = \mathrm{round}(x / \text{scale}) + \text{zero point}$ | [5-2](05_deploy/02_quantize.qmd) |
+| 還原 | $x' = (q - \text{zero point}) \times \text{scale}$ | [5-2](05_deploy/02_quantize.qmd) |
+| sub-pixel 改寫 ($k=4$, $s=2$, 權重 `1 2 3 4`) | $y_{2t} = 1 \cdot x_t + 3 \cdot x_{t-1}$, $y_{2t+1} = 2 \cdot x_t + 4 \cdot x_{t-1}$ | [5-3](05_deploy/03_backend.qmd) |
+:::

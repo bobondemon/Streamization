@@ -12,6 +12,7 @@ project:
     - 03_network/*.qmd
     - 04_automation/*.qmd
     - 05_deploy/*.qmd
+    - appendix.qmd
 
 engine: markdown
 
@@ -102,6 +103,8 @@ website:
             text: "5-2 量化後還會一樣嗎"
           - href: 05_deploy/03_backend.qmd
             text: "5-3 怎麼交給後端"
+      - href: appendix.qmd
+        text: "附錄 名詞索引與公式表"
 
 format:
   html:
