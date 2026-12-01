@@ -220,7 +220,15 @@ def test_export_steady_after_the_delay(name, hops):
     steady = res.export_steady(hop)
     assert steady.warmup_calls <= -(-warm // hop)
     with torch.no_grad():
-        assert torch.equal(SteadyRunner(res, steady).run(x), res.runner().run(x, hop=hop))
+        # steady calls: the same ops on the same values, bit for bit
+        ref, run = res.runner(), SteadyRunner(res, steady)
+        for k in range(x.shape[-1] // hop):
+            c = x[..., k * hop:(k + 1) * hop]
+            assert torch.equal(run.feed(c), ref.feed(c)), k
+        # the whole run, flush included: a steady state is a strided view where the eager graph had a copy,
+        # so the flush's kernel may round differently in the last bit (seen on Linux CPU, not on macOS)
+        rtol, atol = tolerances(x)
+        torch.testing.assert_close(SteadyRunner(res, steady).run(x), res.runner().run(x, hop=hop), rtol=rtol, atol=atol)
 
 
 def test_export_steady_of_a_delay_is_static():
