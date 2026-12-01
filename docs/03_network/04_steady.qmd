@@ -215,4 +215,4 @@ $T_{\max}$ 取成 hop 的倍數, 所以 `frames[T_steady]` 是某次呼叫結束
 
 > 每次餵 min hop 的倍數, warm-up 之後每個 node 每次吐的 frame 數、每個 state 的大小都固定; 呼叫之間要留 keeping buffer, 呼叫進行中還要再加上中間結果, 也就是 working buffer.
 
-到這裡, 整個網路要等多久、記多少, 都能用手算出來. 第 4 章 (撰寫中) 看 streamization 怎麼從一個 PyTorch 模型自動算出這些.
+到這裡, 整個網路要等多久、記多少, 都能用手算出來. [第 4 章](../04_automation/index.qmd)看 streamization 怎麼從一個 PyTorch 模型自動算出這些.

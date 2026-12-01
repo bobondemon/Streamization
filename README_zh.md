@@ -59,7 +59,9 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 | `pt2e_xnnpack.py` | 在 XNNPACK 上串流 int8 模型 | `pt2e`、`executorch` | 不需要 |
 | `demucs_dns48.py` | pre-trained 的波形語音增強 | `audio` + `denoiser` | 71 MB |
 | `gtcrn_dns3.py` | pre-trained 的頻譜語音增強 | `audio`、`gtcrn` | 很小 |
+| `official_streamers.py` | 和作者手寫的串流版比較（Demucs、GTCRN），約一小時 | `audio`、`gtcrn` + `denoiser` | 71 MB + 132 MB |
 | `gtcrn_pt2e.py` | 在真實資料集上量化 GTCRN，約一小時 | 全部 | 547 MB |
+| `gtcrn_pt2e_rounding.py` | 量化後的串流和 offline 差在哪：逐個 node 找出捨入的源頭，約 40 分鐘 | 全部 | 547 MB |
 | `gtcrn_xnnpack.py` | 在 XNNPACK 上驗證逐 bit 相同，約一小時 | 全部 | 547 MB |
 
 ## 指令

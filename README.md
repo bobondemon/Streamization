@@ -63,7 +63,9 @@ To change a dependency, edit `pyproject.toml`, run `uv lock`, and commit both fi
 | `pt2e_xnnpack.py` | an int8 stream on XNNPACK | `pt2e`, `executorch` | none |
 | `demucs_dns48.py` | pretrained waveform speech enhancement | `audio` + `denoiser` | 71 MB |
 | `gtcrn_dns3.py` | pretrained spectral speech enhancement | `audio`, `gtcrn` | small |
+| `official_streamers.py` | our streams vs the authors' hand-written ones (Demucs, GTCRN), about an hour | `audio`, `gtcrn` + `denoiser` | 71 MB + 132 MB |
 | `gtcrn_pt2e.py` | quantized GTCRN on a real dataset, about an hour | all | 547 MB |
+| `gtcrn_pt2e_rounding.py` | where a quantized stream differs from offline: rounding ties, node by node, about 40 minutes | all | 547 MB |
 | `gtcrn_xnnpack.py` | bit-exactness on XNNPACK, about an hour | all | 547 MB |
 
 ## Commands

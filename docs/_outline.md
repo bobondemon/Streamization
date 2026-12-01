@@ -150,10 +150,10 @@ flowchart TD
 
 | 頁 | 問題 | 名詞 | 圖 | 程式符號 | 要涵蓋 | 狀態 |
 |---|---|---|---|---|---|---|
-| `index` | 離裝置還差什麼? | | mermaid | | | ⬜ |
-| `01_adapt` | 真實模型要先改什麼? | adapter、合法長度、export | dot: 核心與膠水 | `export_for_streaming` | Demucs、GTCRN 各一段; 動態時間軸 | ⬜ |
-| `02_quantize` | 量化後還會一樣嗎? | q/dq、校準、integer state | dot: 存 int8 | `_assign_int_states` | 基準換成量化後的 offline; 哪些 observer 與切法無關; q/dq 捨入 | ⬜ |
-| `03_backend` | 怎麼交給後端? | static graph、lowering、sub-pixel 改寫 | mermaid: 流程 | `export_steady` | 逐 bit 相同的條件: 同 backend 且含 warm-up; flush 仍是 eager | ⬜ |
+| `index` | 離裝置還差什麼? | 量化、後端 | mermaid: 官方模型到裝置 | | 三件事 (官方程式不是為串流寫的、不是 float32、不是 PyTorch), 各配一個 examples 的實測數字 (Demucs 手寫串流版 SNR 7.7 dB; 量化 GTCRN 824 段 335 段逐 bit 相同; XNNPACK eager warm-up 20 段 3 段相同, 全在後端 20 段) | ✅ |
+| `01_adapt` | 真實模型要先改什麼? | adapter、膠水、合法長度、動態時間軸 (export 見 4-1) | dot: 核心與膠水 | `DemucsStreamable.forward`、`export_for_streaming` | 官方 Demucs 的三個錯誤 (`max(length, 1)`、`*other, time = x.shape`、`std`); 每一步問「什麼時候算得出來」分四種; 合法長度的手算 (conv k=2 s=2 + convT, `1..5`, 結尾 feed 一個 0); GTCRN 的四個等價改寫與沿頻率的雙向 GRU; export 寫死 `reshape(h, [2, -1, 16])`, 錯在下游 GRU 才報; 常見誤解: 膠水搬到外面就解決了 (824 段 VoiceBank-DEMAND 比官方手寫串流版: Demucs 工具轉的 128.5 dB 用的是整段標準差, 官方版 20.2 dB, 拿掉正規化仍 47.4 dB; GTCRN 兩者都約 137 dB; 沒有一段逐 bit 相同, float64 下 4.4e-14) | ✅ |
+| `02_quantize` | 量化後還會一樣嗎? | PT2E、量化參數 (scale、zero point)、q/dq、校準、observer、整數 state | dot: 存 int8 (conv 的 FIFO 存 int8, max pool 的 −∞ 留 float) | `pt2e_crnn.py` 的 `main`、`_assign_int_states` | 開頭用量化 GTCRN 的表 (float PESQ 2.872, int8 offline 與串流 1.479, 335/824 逐 bit 相同, SNR 中位 52.5 最差 14.9); 量化是換了一個模型, 基準換成量化後的 offline, 誤差分量化與串流兩段; 常數量化參數是 pointwise, 動態量化像整段標準差被拒; 校準可串流, min/max 與切法無關, 移動平均與 histogram 被拒; 手算 conv(k=3, 權重 0.5 1 0.5) + max pool, 輸入 scale 0.01 zp 0, 權重 64/127, FIFO 存 `-52 100`, keeping 20 vs 32 bytes; 不逐 bit 相同是 q/dq 間的 float 捨入 (64 channel conv 1,024,000 個輸出 4 個差一格, −15.5000029 vs −15.4999952; `gtcrn_pt2e_rounding.py`); GTCRN 直接驗證 (167 個 quantize node 捨入前的值, 一次一段: 824 段 503 段相同, 321 段的 324 個源頭共 361 個值都差一格、離兩格中間 ≤ 0.00026 格); 校準參數可能差最後一個 bit; GTCRN 48 個 state 28 個 int8; 常見誤解: state 存 int8 就是又量化一次 | ✅ |
+| `03_backend` | 怎麼交給後端? | steady graph、warm-up graph、lowering、sub-pixel 改寫 | mermaid: 量化後的 graph 到後端 | `export_steady`、`SteadyRunner`、`gtcrn_xnnpack.py` 的 `lower` 與 `main` | 開頭用 GTCRN int8 XNNPACK (20 段前 32 個 frame, 第一次呼叫在 PyTorch 3 段相同, 全在後端 20 段); steady state 之後凍一張, warm-up 每次各凍一張; 後端整數運算捨入不同, 基準換成後端上的 offline; 手算 conv k=5 p=2 hop 2 (state 2→4, 呼叫 1 吐 0 個 frame, forward_gm 16 個 node → steady 7 個 node, no-op pad/narrow 擋住 dq-conv-q); TCN 201→93 個 node, 10 個 state 剩 4 個; TCN XNNPACK: q/dq vs 後端 offline 5.1% 差一格, eager warm-up 200 個 frame 5 個不同 (都在第 35 frame 前), static 全同; GRU 一直帶著; flush 留在 PyTorch; sub-pixel 手算 k=4 s=2 權重 1 2 3 4 輸入 1 2 3 → 1 2 5 8 9 14 9 12, 尾巴 8 bytes vs FIFO 4 bytes; encoder-decoder 2/4 → 4/4, convert 之後改寫才和原模型逐 bit 相同; hop 須是 min hop 的倍數; 常見誤解: 後端上的串流和 PyTorch 的量化 offline 比就好 | ✅ |
 
 ## 附錄 `appendix.qmd`
 

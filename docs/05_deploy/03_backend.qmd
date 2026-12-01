@@ -1,0 +1,178 @@
+---
+title: "5-3 | 怎麼交給後端"
+---
+
+[5-2](02_quantize.qmd) 的 int8 GTCRN 在 PyTorch 裡串流好了. 放上手機時, 執行它的是 ExecuTorch 加 XNNPACK 這個[後端](index.qmd#def-backend), 它只吃事先轉好的 graph.
+用 VoiceBank-DEMAND 測試集的 20 段音訊 (各取前 32 個 frame), 把串流和同一個後端上的 offline 比:
+
+| 串流怎麼跑 | 和後端上的 offline 逐 bit 相同 |
+|---|---|
+| 第一次呼叫在 PyTorch 跑, 之後交給後端 | 20 段裡 3 段 |
+| 每次呼叫都在後端跑 | 20 段全部 |
+
+只差在第一次呼叫在哪裡跑, 結果就從 3 段變成 20 段. 這一頁要回答兩件事: `forward_gm` 怎麼變成後端吃得下的 graph, 以及為什麼每次呼叫都得交給後端.
+
+## 直覺: 穩定之後, 每次呼叫都一樣
+
+後端偏好每次呼叫 shape 都一樣的 graph. 以 ExecuTorch 為例, 匯出部署檔 (`.pte`) 時就照當時的 shape, 事先排好每個中間結果放在哪塊記憶體, 所以一張 graph 只對應一組 shape. 但 `forward_gm` 的長度是每次呼叫時才算的. 剛開始的幾次呼叫是 [warm-up](../03_network/04_steady.qmd#def-warm-up), FIFO 還在長, 吐出的 frame 數也還在變.
+[3-4](../03_network/04_steady.qmd) 說過, 每次都餵同樣的 [hop](../03_network/04_steady.qmd#def-hop), 而且 hop 是 min hop 的倍數時, warm-up 之後就進入 [steady state](../03_network/04_steady.qmd#def-steady-state), 每次呼叫每個 node 的 shape 都和上一次一樣. 所以:
+
+- warm-up 之後的呼叫, 可以凍成**一張** shape 固定的 graph.
+- warm-up 的每次呼叫 shape 都不同, 但次數有限, 可以**各凍一張**.
+
+第二件事是捨入. 5-2 說過, PyTorch 的 q/dq graph 在兩對 q/dq 之間用 float 算. 後端則把 dequantize → conv → quantize 整段換成整數運算, 捨入的位置不同, 所以結果可能差一格.
+串流的基準因此要再換一次, 換成**同一個後端上的 offline**. 而且每次呼叫都要在後端跑, 只要有一次在 PyTorch 跑, 那次的輸出就可能差一格, 再被 state 帶到之後的呼叫.
+
+## 定義
+
+[steady graph]{.term #def-steady-graph}
+: 把 `forward_gm` 固定在一個 hop、一個 batch 大小與 warm-up 之後的 state 所得到的 graph. 執行時才算的長度都變成常數, 什麼都沒做的 `narrow`、`pad` 被拿掉, steady state 時一定是空的 state 也不再是輸入.
+
+[warm-up graph]{.term #def-warmup-graph}
+: warm-up 的某一次呼叫固定下來的 graph. warm-up 有幾次呼叫, 就有幾張.
+
+[lowering]{.term #def-lowering}
+: 把一張 export 出來、shape 固定的 graph 交給後端的工具鏈, 換成後端自己的程式. 後端認得的片段, 例如 dequantize → conv → quantize, 會被換成它的整數 kernel.
+
+::: {.callout-note}
+## 想多知道 lowering 在做什麼
+這一頁只用到 lowering 的結果. 它在 ExecuTorch + XNNPACK 上怎麼做, 包括 partitioner 怎麼在 graph 上找出 XNNPACK 吃得下的子圖、把它們整塊交給 XNNPACK (稱為 delegate)、q/dq 進了 delegate 之後變成什麼、`.pte` 怎麼照 shape 排記憶體, 在另一份教材 [PT2E 端到端的 M08: XNNPACK／ExecuTorch](https://bobondemon.github.io/pt2e_quantize_and_deploy/m08_xnnpack_executorch/00_overview.html) 有一步一步的說明, 用的正是這一頁的後端.
+:::
+
+[sub-pixel 改寫]{.term #def-subpixel}
+: 把 stride 為 $s$ 的 [transposed conv](../02_one_op/04_output.qmd#def-transposed-conv) 拆成 $s$ 個一般的 conv, 各算出輸出的一個相位 (第 $0, s, 2s, \dots$ frame 是一個相位, 第 $1, s+1, \dots$ frame 是另一個), 再交錯排好. 結果和原本的 transposed conv 相同.
+
+## 圖: 從量化後的 graph 到後端
+
+```{mermaid}
+%%| label: fig-backend-flow
+%%| fig-cap: "交給後端的流程. 方框是產出的東西 (graph 或程式), 膠囊形是函式或流程. 每次 feed 都由後端跑, warm-up 也是; 只有 flush 留在 PyTorch."
+flowchart TD
+    Q["量化後的 graph (5-2)"]
+    P1(["streamize"])
+    F["forward_gm<br/>長度在每次呼叫時才算"]
+    FL["flush_gm<br/>在 PyTorch 跑"]
+    P2(["export_steady(hop, batch_size,<br/>static_warmup=True)"])
+    W[".warmup<br/>W 張 warm-up graph<br/>第 1 到 W 次呼叫各用一張"]
+    S[".gm<br/>一張 steady graph<br/>第 W+1 次起都用它<br/>hop 是 min hop 的倍數"]
+    P3(["lowering"])
+    B["後端的程式<br/>warm-up W 個 + steady 1 個"]
+    P4(["SteadyRunner<br/>每次 feed 正好 hop 個 frame"])
+
+    Q --> P1
+    P1 --> F
+    P1 --> FL
+    F --> P2
+    P2 --> W
+    P2 --> S
+    W --> P3
+    S --> P3
+    P3 --> B
+    B -->|"feed"| P4
+    FL -.->|"flush"| P4
+
+    classDef proc fill:#ddf4ff,stroke:#0969da,color:#1f2328
+    classDef thing fill:#f6f8fa,stroke:#8c959f,color:#1f2328
+    class P1,P2,P3,P4 proc
+    class Q,F,FL,W,S,B thing
+```
+
+## 手算: 一個 conv 的 steady graph
+
+一層 conv ($k=5$, $p=2$, 沒有 bias), 每次餵 2 個 frame. FIFO 一開始放的是左邊的 2 個 padding:
+
+| 呼叫 | 進來的 state | 吐出 | 留下的 state |
+|---|---|---|---|
+| 1 | 2 個 frame | 0 個 frame (湊不滿 5 個 frame) | 4 個 frame |
+| 2 | 4 個 frame | 2 個 frame | 4 個 frame |
+| 3 之後 | 4 個 frame | 2 個 frame | 4 個 frame |
+
+warm-up 只有第 1 次呼叫. 從第 2 次起, 每次都是「4 個 frame 的 state 接上 2 個 frame 的輸入, 吐 2 個 frame, 留 4 個 frame」. `forward_gm` 有 16 個 node, 其中有算長度用的 `sub`、`max`, 還有補 0 個 frame 的 `pad` 和保留全部 frame 的 `narrow`. 固定下來之後剩 7 個 node (`export_steady` 產生的 `gm.code`):
+
+```python
+def forward(self, input_1, s0_conv1d_fifo):
+    cat = torch.cat([s0_conv1d_fifo, input_1], 2)
+    conv1d = torch.conv1d(cat, weight, None, (1,), (0,), (1,), 1)
+    narrow_1 = cat.narrow(2, 2, 4)              # 留下最後 4 個 frame 當新的 state
+    return (conv1d, narrow_1)
+```
+
+拿掉的 `pad` 與 `narrow` 本來什麼都沒做, 但在量化後的 graph 裡, 它們正好夾在 dequantize、conv、quantize 之間, 擋住了後端要認的片段. 拿掉之後, 後端才換得成整數運算.
+`examples/pt2e_xnnpack.py` 的 int8 TCN 從 201 個 node 變成 93 個 node, 10 個 state 裡有 6 個在 steady state 時是空的, 只剩 4 個是輸入.
+
+## 為什麼每次呼叫都要在後端
+
+同一個 int8 TCN, 每次餵 4 個 frame, 共 200 個 frame. 它的 warm-up 只有 1 次呼叫, receptive field 是 31 個 frame:
+
+| 比較 | 結果 |
+|---|---|
+| 後端上的 offline vs PyTorch 的 q/dq offline | 5.1% 的值不同, 最多差一格 |
+| 串流 (第 1 次呼叫在 PyTorch) vs 後端上的 offline | 200 個 frame 裡 5 個不同 (第 2、6、10、18、26 frame) |
+| 串流 (每次都在後端) vs 後端上的 offline | 200 個 frame 全部相同 |
+
+第 1 次呼叫在 PyTorch 跑時, 它的輸出有幾個值和後端差一格, 進了 FIFO. FIFO 只記得最近的幾個 frame, 這些值最晚在 warm-up 之後一個 receptive field (第 35 frame) 就被擠出去, 之後的 frame 又和後端相同.
+GTCRN 有 GRU, 它的 hidden state 會把這一格一直帶下去, 所以開頭那張表裡, 第一次呼叫在 PyTorch 跑時, 20 段只剩 3 段相同.
+
+`static_warmup` 預設是 `False`, 這時 warm-up 那幾次呼叫由 `SteadyRunner` 在 PyTorch 跑 `forward_gm`, 也就是上表第 1 次呼叫在 PyTorch 的情形. 設成 `True` 時, 同一次 `export_steady` 也替每次 warm-up 呼叫做一張 warm-up graph, 一起 lowering, 串流就從第一次呼叫起全在後端. 唯一的例外是 [flush](../01_problem/index.qmd#def-flush), 它仍在 PyTorch 跑. TCN 和 GTCRN 都沒有 lookahead, flush 不吐任何 frame, 所以不受影響; 有 lookahead 的模型, 最後幾個 frame 可能和後端差一格.
+
+## sub-pixel 改寫: 讓 transposed conv 也交得出去
+
+transposed conv 的 state 是[尾巴](../02_one_op/04_output.qmd#def-tail), 存的是加到一半的輸出. 這個加法發生在 transposed conv 之後、quantize 之前, 擋住了 dequantize → conv → quantize 的片段, 尾巴本身也只能存 float.
+sub-pixel 改寫把它換成一般的 conv. 用 $k=4$, $s=2$, 權重 `1 2 3 4`, 輸入 `1 2 3` 手算, 每個輸出只和最近 2 個 frame 輸入有關:
+
+- 偶數相位 $y_{2t} = 1 \cdot x_t + 3 \cdot x_{t-1}$, 是權重 `3 1` 的 conv, 得 `1 5 9 9`.
+- 奇數相位 $y_{2t+1} = 2 \cdot x_t + 4 \cdot x_{t-1}$, 是權重 `4 2` 的 conv, 得 `2 8 14 12`.
+- 交錯排好是 `1 2 5 8 9 14 9 12`, 和原本的 transposed conv 相同.
+
+串流時每次餵 1 個 frame, 兩種寫法每次都吐出 `1 2`、`5 8`、`9 14`, flush 再吐 `9 12`. 不同的是 state, 原本的尾巴存 2 個加到一半的 float (8 bytes); 改寫後只要一條存上一個 frame 輸入的 FIFO (4 bytes), 量化後還能存成 int8.
+
+改寫的時機也有關係. `examples/pt2e_xnnpack.py` 的 encoder-decoder 有兩層 transposed conv:
+
+| 做法 | 後端換得了的 conv | 在後端上和原本的量化模型逐 bit 相同 |
+|---|---|---|
+| 不改寫 | 4 個裡 2 個, 尾巴存 float | 沒有比較 |
+| `prepare_pt2e` 之前改寫 | 4 個全部 | 否, 量化器替每個相位另外選了 scale |
+| `convert_pt2e` 之後改寫 | 4 個全部 | 是, offline 相同, 串流從第 25 frame 起相同 (這個範例的 warm-up 在 PyTorch 跑) |
+
+`convert_pt2e` 之後改寫沿用同一份 int8 權重與 scale, 整數運算和原本的量化模型一樣. `streamize` 對量化過的 transposed conv 預設就這麼做 (`subpixel_convtranspose=None`).
+
+## 程式裡長這樣
+
+`examples/gtcrn_xnnpack.py` 的 `lower` 與 `main`. lowering 用 ExecuTorch 的工具鏈:
+
+```python
+def lower(ep):
+    lo = to_edge_transform_and_lower(ep, partitioner=[XnnpackPartitioner()])
+    program = Runtime.get().load_program(lo.to_executorch().buffer)
+    method = program.load_method("forward")
+    ...
+```
+
+steady graph 與 warm-up graph 各自 export、lowering, 再交給 `SteadyRunner`:
+
+```python
+res = streamize(q, example_input(), time_dim=2)
+st = res.export_steady(hop=1, batch_size=1, static_warmup=True)
+stream_prog, ... = lower(st.export())               # steady graph
+warm_progs = [lower(w.export())[0] for w in st.warmup]
+...
+run = SteadyRunner(res, st, program=stream_prog, warmup_programs=warm_progs)
+y = torch.cat([run.feed(x[:, :, i:i + 1]) for i in range(T)], dim=2)
+```
+
+hop 不是 min hop 的倍數時, `export_steady` 會拒絕, 因為那時每次呼叫的 shape 是週期性變化, 沒有 steady state. 交給 `SteadyRunner` 之後, 每次 feed 都要正好 hop 個 frame.
+
+## 常見誤解: 後端上的串流, 和 PyTorch 的量化 offline 比就好
+
+5-2 說量化後的串流要和量化後的 offline 比. 但在後端上, PyTorch 的量化 offline 又是另一個模型了.
+在 PyTorch 裡跑時, 每一段都是 dequantize → float 的 op (例如 conv) → quantize, 中間的累加用 float, 到 quantize 才捨入成 int8.
+lowering 之後, 後端認出這一段, 整段換成它自己的整數 kernel, 拿 int8 直接做整數的乘加, 再照它自己的做法換回 int8. 換成哪種 kernel、在哪裡捨入, 看後端平台而定, 所以同一個值可能捨到不同的格子. TCN 的兩者有 5.1% 的值差一格.
+已知的一個原因是 bias, q/dq graph 裡的 bias 是 float, XNNPACK 在 lowering 時把它量化成 int32. 這一點和其他可能的來源, 見 M08 概覽的[和 Q/DQ 圖的數值差異](https://bobondemon.github.io/pt2e_quantize_and_deploy/m08_xnnpack_executorch/00_overview.html#和-qdq-圖的數值差異).
+
+拿後端上的串流和 PyTorch 的 offline 比, 到處都會看到差一格, 分不出哪些是後端的捨入、哪些是串流的錯. 要把 offline 也 lowering 到同一個後端, 才比得出逐 bit 相同, 上面的 TCN 是 200 個 frame 全部相同, GTCRN 是 20 段全部相同.
+
+## 一句話帶走
+
+> warm-up 之後每次呼叫的 shape 都一樣, `forward_gm` 就能凍成一張 steady graph, warm-up 的每次呼叫也各凍一張. 後端的捨入和 PyTorch 不同, 所以串流要和**同一個後端上的 offline** 比, 而且每次呼叫都得在後端跑.
+
+第 5 章到這裡, 從官方模型到裝置上的串流走完了一遍. 每一步都換一次基準: 5-1 比的是核心, 5-2 比的是量化後的 offline, 5-3 比的是後端上的 offline.
