@@ -50,7 +50,6 @@ To change a dependency, edit `pyproject.toml`, run `uv lock`, and commit both fi
 | `tests/` | the test suite |
 | `examples/` | runnable scripts (below); downloads go to `examples/data/`, results to `examples/output/` |
 | `docs/` | the book |
-| `docs/backup/` | earlier documentation, frozen and possibly out of date |
 | `CLAUDE.md`, `.claude/skills/` | instructions for Claude |
 
 ### Examples

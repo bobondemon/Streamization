@@ -5,7 +5,7 @@
 project:
   type: website
   output-dir: _site
-  render:                       # explicit, so that backup/ and _outline.md are never built
+  render:                       # explicit, so that _outline.md is never built
     - index.qmd
     - 01_problem/*.qmd
     - 02_one_op/*.qmd

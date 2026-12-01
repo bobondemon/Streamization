@@ -46,7 +46,6 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 | `tests/` | 測試 |
 | `examples/` | 可直接執行的範例（見下表）；下載放在 `examples/data/`，結果放在 `examples/output/` |
 | `docs/` | 教材 |
-| `docs/backup/` | 舊文件，已凍結，內容可能過時 |
 | `CLAUDE.md`、`.claude/skills/` | 給 Claude 的說明 |
 
 ### 範例

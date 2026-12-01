@@ -1,7 +1,7 @@
 # 教材大綱與寫作指引
 
 這份檔案不會 render. 寫或改任何一頁之前先讀它.
-舊文件在 `backup/` (已凍結, 有已知錯誤); 精簡前的 README 與 PLAN 用 `git show cdbd924:README.md`、`git show cdbd924:PLAN.md` 查.
+舊文件 `backup/` 已刪除, 要查用 `git show ae8d58d:docs/backup/...` (有已知錯誤, 不要當成事實引用); 精簡前的 README 與 PLAN 用 `git show cdbd924:README.md`、`git show cdbd924:PLAN.md` 查.
 
 狀態: ✅ 已寫 / ⬜ 未寫
 

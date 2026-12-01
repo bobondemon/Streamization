@@ -100,7 +100,6 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 - Concept and why first, code last. Define a term before using it, figures and overviews included. Snippets show only the lines that matter, `...` for the rest, named by file and symbol, never line numbers.
 - List only written pages in the sidebar.
 - Branches: write each chapter on its own `feat/docs-chNN` (or `feat/docs-appendix`), created from the latest `feat/docs-rewrite`, never from `master`. When the owner says a chapter is done, merge it back with `git merge --no-ff`; start the next chapter from the merged result. `feat/docs-rewrite` goes to `master` only when the owner says so. Ask before pushing.
-- `docs/backup/` is frozen history with known false claims: don't edit it, don't cite it as truth.
 
 ## Conventions
 
