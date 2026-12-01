@@ -35,7 +35,7 @@ title: "4-7 | 第一趟分析: 座標"
 : pipeline 的階段 ③. 把每個 node 的 spec 串起來, 算出整個網路的數字. 它把 graph 從頭到尾走兩次, 每次稱為一[趟]{.term #def-pass} (pass), 第一趟算 $[S, a, b]$, 第二趟 (4-8) 模擬 frame 數、決定 state.
 
 [`NodeInfo`]{.term #def-nodeinfo}
-: 每個 node 一份的紀錄, 隨著 pipeline 一格一格填滿. 階段 ② 填進 [probe](03_probe.qmd#def-probe) 量到的 shape、時間軸與 spec; 第一趟填 $S$、$a$、$b$; 第二趟填每個 $T$ 的 frame 數和這個 node 的 state.
+: 每個 node 一份的紀錄, 隨著 pipeline 一格一格填滿. 階段 ② 填進 [probe](03_probe.qmd#def-probe) 量到的 shape、時間軸與 spec; 第一趟填 $S$、$a$、$b$, 順便記下 4-8 要用的[等待上限](08_state_spec.qmd#def-wait-bound) $d$; 第二趟填每個 $T$ 的 frame 數和這個 node 的 state.
 
 [`AlignmentError`]{.term #def-alignment-error}
 : 合流的分支 $S$ 不同, 也就是兩邊的 frame rate 對不上. 訊息格式和 [`UnsupportedOpError`](06_refuse.qmd#def-unsupported-op-error) 一樣, 指名合流的 node.

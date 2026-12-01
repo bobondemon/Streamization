@@ -113,6 +113,8 @@ tracker = _LiveTracker(result.forward_gm)            # 逐 node 記下輸出佔�
 tracker.run(x, *runner.states)
 ```
 
+暖機要餵到每個 node 都過了 warm-up, 也就是原輸入收到 [4-8](08_state_spec.qmd) 的 $T_\text{warm}$ 個 frame 之後. 每個模型 `streamize` 都會量一次, 所以暖機超過 64 次呼叫的話就不真的餵, 改成直接配好 steady state 大小的 state 再量一次; 這裡只在乎每塊記憶體多大, 不在乎裡面的值.
+
 ## 常見誤解: 序列跑到一半換權重, 之後的輸出就是新模型的
 
 不是. state 裡存的東西, 是用舊的權重算出來的.

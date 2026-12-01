@@ -145,6 +145,7 @@ title: "附錄 | 名詞索引與公式表"
 | [`AlignmentError`](04_automation/07_analysis.qmd#def-alignment-error) | 合流的分支 $S$ 不同時的錯誤 | [4-7](04_automation/07_analysis.qmd) |
 | [frame 數模擬](04_automation/08_state_spec.qmd#def-count-simulation) | 對每個 $T$ 算出各 node 的 $N(T)$ 與 state 大小 | [4-8](04_automation/08_state_spec.qmd) |
 | [模擬範圍](04_automation/08_state_spec.qmd#def-sim-range) | frame 數模擬要算到多長 | [4-8](04_automation/08_state_spec.qmd) |
+| [等待上限](04_automation/08_state_spec.qmd#def-wait-bound) $d$ | 收到 $T$ 個 frame 時至少已吐 $(T - d)/S$ 個 frame 的那個 $d$ | [4-8](04_automation/08_state_spec.qmd) |
 | [`StateSpec`](04_automation/08_state_spec.qmd#def-statespec) | 一份 state 的規格 | [4-8](04_automation/08_state_spec.qmd) |
 | [state role](04_automation/08_state_spec.qmd#def-state-role) | state 在 op 裡扮演的角色 | [4-8](04_automation/08_state_spec.qmd) |
 | [builder](04_automation/09_builder.qmd#def-builder) | 把每個 node 抄成新 graph 裡一小段 node 的階段 | [4-9](04_automation/09_builder.qmd) |
@@ -253,7 +254,8 @@ $N(T)$ 由上一個 node 的 $N(T)$ 一站一站算下來, 原輸入是 $N(T) = 
 | 什麼 | 公式 | 出處 |
 |---|---|---|
 | `arange(T)` 換成 frame counter 的根據 | $\texttt{arange}(T) = \texttt{cumsum}(1, 1, \dots, 1) - 1$ | [4-2](04_automation/02_normalize.qmd) |
-| 模擬範圍 (再進位到 hop 的倍數) | $T_{\max} = \max\big(4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)$ | [4-8](04_automation/08_state_spec.qmd) |
+| 等待上限 | $N(T) \ge (T - d)/S$; warm-up 在 $T_\text{warm} = \max d$ 結束 | [4-8](04_automation/08_state_spec.qmd) |
+| 模擬範圍 (再進位到 hop 的倍數) | $T_{\max} = \max\big(T_\text{warm} + \text{min hop} + \text{hop},\; 4 \cdot \text{hop},\; 2\lceil \text{span} \rceil + 2 \cdot \text{hop},\; 64\big)$ | [4-8](04_automation/08_state_spec.qmd) |
 :::
 
 ### 第 5 章

@@ -26,7 +26,7 @@ uv run --group site quarto render docs                                 # build t
 1. capture and normalize: `tracing.py` (marks `+=`, notes frozen buffer values), `export.normalize_exported`, `inplace.out_of_place`
 2. rewrite to streamable forms: `sdpa_rewrite.py` (banded-mask SDPA -> `window_attention`), `positions.py` (`arange(T)` / `table[:T]` -> int64 frame counter), `rewrite.subpixel_convtranspose` (by default only quantized transposed convs)
 3. classify: `axis.classify_graph` (probes at L, a longer length and B+1; a handler gives each node a `TemporalSpec`; consistency checks)
-4. analyze: `analysis.analyze` (S, a, b; min hop; frame-count simulation; `StateSpec`s; integer states)
+4. analyze: `analysis.analyze` (S, a, b and the emission delay d; min hop; frame-count simulation past `T_warm = max d`; `StateSpec`s; integer states)
 5. build: `builder.build_graphs` (`forward_gm` and `flush_gm` over one shared module dict)
 6. report: `report.Report.from_analysis` (measures the working buffer on a warmed runner)
 
@@ -78,11 +78,10 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 
 ## Known defects (reproduced 2026-11-22)
 
-- `analysis.T_max` ignores crop / hold delays. Beyond 64 frames state sizes are wrong, `export_steady` fails, and `x[..., :-100] + F.pad(x[..., :-101], (0, 1))` streams **silently wrong** at hop 1.
 - `keeping_bytes_max` leaves out the initial state (`F.pad(x, (4, 0))` reports 0 and starts with 16 bytes).
 - A constant RNN `h0` fixes the batch: `init_state` takes another batch size, then `feed` fails.
 - The length probe needs an output length to change: `Conv1d(k=1, stride=64)` with 20 example frames reports "time axis lost".
-- `measure_working_buffer` warms up for at most 64 calls; the report's summary describes only the first output.
+- The report's summary describes only the first output.
 
 ## Limits and open items
 
