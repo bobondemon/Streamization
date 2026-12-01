@@ -7,7 +7,8 @@ English version: [README.md](README.md)
 `streamization` 把 offline 的 PyTorch 序列模型轉成逐 chunk 執行的模型，並回報因此需要的延遲與記憶體。
 把串流的輸出與最後的 flush 接起來，在浮點容許誤差內就是 offline 的輸出。無法串流的 op 會連同 node 名稱一起被拒絕。
 
-本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置）。
+本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
+英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
 
 ## 環境
 
@@ -47,7 +48,8 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 | `model_zoo/` | 回歸測試用的模型，也包含必須被拒絕的模型 |
 | `tests/` | 測試 |
 | `examples/` | 可直接執行的範例（見下表）；下載放在 `examples/data/`，結果放在 `examples/output/` |
-| `docs/` | 教材 |
+| `docs/` | 教材（繁體中文） |
+| `docs/_en/` | 教材的英文版（獨立的 Quarto 專案） |
 | `CLAUDE.md`、`.claude/skills/` | 給 Claude 的說明 |
 
 ### 範例
@@ -74,6 +76,13 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"    # 快速測試，1-2 分鐘
 .venv/bin/python -m pytest -p no:logging -p no:warnings                  # 全部測試，數分鐘
 uv run --group site quarto preview docs                                  # 閱讀教材
+uv run --group site quarto preview docs/_en                              # 閱讀英文版
+```
+
+每個 preview 只有一個語言。要試切換語言，先建出含兩個語言的完整網站（英文版放在 `en/` 底下），再開 `docs/_site/`：
+
+```bash
+uv run --group site quarto render docs && uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 ```
 
 `site` group 第一次安裝時會下載 Quarto（約 240 MB）。

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comments, docstrings, commit messages and this file are English. The book (`docs/`) is Traditional Chinese only; the README has an English and a `_zh` twin.
+The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comments, docstrings, commit messages and this file are English. The book (`docs/`) is Traditional Chinese with an English edition in `docs/_en/`; the README has an English and a `_zh` twin.
 
 ## What this is
 
@@ -15,6 +15,7 @@ uv project, Python 3.10; use `.venv/bin/python` (extras already installed).
 .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"  # fast subset (1-2 min), what CI runs on PRs
 .venv/bin/python examples/crnn.py                                      # examples run from the repo root
 uv run --group site quarto render docs                                 # build the book
+uv run --group site quarto render docs/_en                              # build the English edition (then move docs/_en/_site to docs/_site/en)
 ```
 
 - Skill `test-a-feature` says which test layer to run after a change (also coverage, long property search, mutation caveats).
@@ -72,7 +73,8 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 |---|---|
 | a builtin registry entry (add / remove / rename / reword error) | `.venv/bin/python tests/regen_registry_golden.py`, review the diff by eye, update pinned counts in `tests/test_registry_tables.py` (fingerprints depend on handler names and error strings) |
 | a new op | zoo model, the two hand-maintained lists above, the book page that covers it |
-| a concept or behaviour | the book page that teaches it, and its line in `docs/_outline.md` |
+| a concept or behaviour | the book page that teaches it in both editions (`docs/` and `docs/_en/`), and its line in `docs/_outline.md` |
+| a book page (Chinese) | the same page under `docs/_en/` (same lines, anchors and figure labels), then `python3 docs/check_cjk.py` |
 | environment, folders, examples | `README.md` and `README_zh.md` together, same headings and commands |
 | the version (a release) | `pyproject.toml` and its line in `uv.lock`, the version line in both READMEs, then an annotated `vX.Y.Z` tag on `master` and a GitHub release |
 | something listed below | update or delete its line |
@@ -100,6 +102,7 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 - `docs/_outline.md` is the plan and the writing guide: read it before writing or editing a page.
 - Concept and why first, code last. Define a term before using it, figures and overviews included. Snippets show only the lines that matter, `...` for the rest, named by file and symbol, never line numbers.
 - List only written pages in the sidebar.
+- English edition: `docs/_en/` (the underscore keeps the Chinese project, `quarto preview docs` included, from rendering it with the Chinese sidebar; the site serves it under `en/`) is its own Quarto project mirroring `docs/` page for page (same file names, `#def-` anchors and figure labels, its own `_quarto.yml` sidebar). The Chinese pages are the source; the English glossary is in `docs/_outline.md`. `lang-switch.html` (two copies, `docs/` and `docs/_en/`) maps each page to the same page in the other language.
 - Book changes follow the usual flow (see Conventions). A change in behaviour updates the page that teaches it in the same PR, so the book on `master` always matches the code.
 
 ## Conventions

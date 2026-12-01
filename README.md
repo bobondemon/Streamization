@@ -9,7 +9,8 @@ and memory that takes. Concatenating the streamed outputs and the final flush gi
 floating-point tolerance. An op it cannot stream is refused with the name of the node.
 
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
-in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto).
+in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in
+[`docs/_en/`](docs/_en/index.qmd). Every page has a switch to the same page in the other language.
 
 ## Environment
 
@@ -51,7 +52,8 @@ To change a dependency, edit `pyproject.toml`, run `uv lock`, and commit both fi
 | `model_zoo/` | the models used for regression testing, including ones that must be refused |
 | `tests/` | the test suite |
 | `examples/` | runnable scripts (below); downloads go to `examples/data/`, results to `examples/output/` |
-| `docs/` | the book |
+| `docs/` | the book (Traditional Chinese) |
+| `docs/_en/` | the book, English edition (its own Quarto project) |
 | `CLAUDE.md`, `.claude/skills/` | instructions for Claude |
 
 ### Examples
@@ -78,6 +80,13 @@ Run these from the repository root.
 .venv/bin/python -m pytest -p no:logging -p no:warnings -m "not slow"    # fast tests, 1-2 minutes
 .venv/bin/python -m pytest -p no:logging -p no:warnings                  # all tests, several minutes
 uv run --group site quarto preview docs                                  # read the book
+uv run --group site quarto preview docs/_en                              # read the English edition
+```
+
+Each preview shows one language. To try the language switch, build the whole site with both languages (the English one is served under `en/`) and open `docs/_site/`:
+
+```bash
+uv run --group site quarto render docs && uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 ```
 
 The `site` group downloads Quarto (about 240 MB) the first time it is installed.
