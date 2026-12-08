@@ -96,6 +96,21 @@ def forbidden(reason: str) -> Callable:
     return h
 
 
+def batch_axis_spec(ctx: NodeCtx, t: int, rank: Optional[int], nd: int) -> Optional[TemporalSpec]:
+    """POINTWISE when the time axis is the batch dim of an nd-spatial op (conv, pool, upsample), else None.
+
+    A conv treats its batch rows independently, so with time there every frame is processed on its own and
+    the op is pointwise in time, whatever it does along its spatial dims. This is how the cross-band path of a
+    dual-path or SpatialNet-style model runs: time folded into the batch (handlers/shape.py `_fold_spec`), a
+    conv along frequency on every frame. Its padding, stride and kernel all act within one frame.
+    """
+    if rank is None or rank != nd + 2 or t != 0:
+        return None
+    if ctx.out_time_dim != 0:
+        raise AxisTrackingError(ctx.name, "time axis left the batch dim of a frame-wise op")
+    return TemporalSpec(Kind.POINTWISE, time_dim=0, out_time_dim=0)
+
+
 def spatial_index(ctx: NodeCtx, t: int, rank: int, nd: int) -> int:
     """Index of the time axis within the trailing nd spatial dims."""
     if t < rank - nd:

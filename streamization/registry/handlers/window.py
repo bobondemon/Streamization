@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from ...temporal import NEG_INF, Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import bind_args, const_spec, layout_spec, norm_dim, ntuple, single_time_input, spatial_index, tensor_rank
+from .helpers import batch_axis_spec, bind_args, const_spec, layout_spec, norm_dim, ntuple, single_time_input, spatial_index, tensor_rank
 
 
 def window_spec(ctx, t, k, s, d, pl, pr, pad_value, ki, recipe_args) -> TemporalSpec:
@@ -27,6 +27,9 @@ def _conv_module(nd: int):
             return const_spec(ctx)
         m = ctx.module
         rank = tensor_rank(ctx.in_shape(a))
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         if m.padding_mode != "zeros":
             raise ctx.err(f"padding_mode='{m.padding_mode}' not supported (only zeros)")
@@ -65,6 +68,9 @@ def _conv_fn(nd: int, fn=None):
         if b["input"] is not a:
             raise ctx.err("time axis must be on the conv input, not the weight")
         rank = tensor_rank(ctx.in_shape(a))
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         wshape = ctx.in_shape(b["weight"])
         if wshape is None:
@@ -117,12 +123,15 @@ def _pool_module(kind: str, nd: int):
         if a is None:
             return const_spec(ctx)
         m = ctx.module
+        if getattr(m, "return_indices", False):
+            raise ctx.err("return_indices=True not supported")
         rank = tensor_rank(ctx.in_shape(a))
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         dil = getattr(m, "dilation", 1)
         cip = getattr(m, "count_include_pad", True)
-        if getattr(m, "return_indices", False):
-            raise ctx.err("return_indices=True not supported")
         k, s, p, d = _pool_params(ctx, kind, nd, ki, m.kernel_size, m.stride, m.padding, dil, m.ceil_mode, cip)
         pv = NEG_INF if kind == "max" else 0.0
         return window_spec(ctx, t, k, s, d, p, p, pv, ki,
@@ -140,11 +149,14 @@ def _pool_fn(kind: str, nd: int):
         if a is None:
             return const_spec(ctx)
         rank = tensor_rank(ctx.in_shape(a))
+        if kind == "max" and bind_args(ctx, _MAXPOOL_FN, {"return_indices": False})["return_indices"]:
+            raise ctx.err("return_indices=True not supported")
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         if kind == "max":
             b = bind_args(ctx, _MAXPOOL_FN, {"stride": None, "padding": 0, "dilation": 1, "ceil_mode": False, "return_indices": False})
-            if b["return_indices"]:
-                raise ctx.err("return_indices=True not supported")
             k, s, p, d = _pool_params(ctx, kind, nd, ki, b["kernel_size"], b["stride"], b["padding"], b["dilation"], b["ceil_mode"], True)
         else:
             b = bind_args(ctx, _AVGPOOL_FN, {"stride": None, "padding": 0, "ceil_mode": False, "count_include_pad": True, "divisor_override": None})

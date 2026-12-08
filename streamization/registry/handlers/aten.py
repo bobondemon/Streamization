@@ -28,7 +28,7 @@ from torch.fx import Node
 from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
+from .helpers import batch_axis_spec, bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
 from .pointwise import (_batchnorm_fn, _dim_op, _cumsum, _embedding, _index_select, _layernorm_fn, _linear, _matmul, _outer, _sdpa,
                         _per_sample_norm, _stack)
 from .resample import _convt_fn, upsample_spec
@@ -183,6 +183,9 @@ def _upsample_nearest(mode: str):
         if t is None:
             return const_spec(ctx)
         b = bind_args(ctx, ["input", "size", "scale_factor"], {"size": None, "scale_factor": None})
+        framewise = _framewise_resize(ctx, a, t)
+        if framewise is not None:
+            return framewise
         if b["scale_factor"] is None:
             raise ctx.err("Upsample/interpolate with explicit size is not streamable; use scale_factor")
         return upsample_spec(ctx, a, t, b["size"], b["scale_factor"], mode, None,
@@ -190,9 +193,19 @@ def _upsample_nearest(mode: str):
     return h
 
 
+def _framewise_resize(ctx: NodeCtx, a, t):
+    rank = tensor_rank(ctx.in_shape(a))
+    return batch_axis_spec(ctx, t, rank, rank - 2) if rank is not None else None
+
+
 def _upsample_by_size(ctx: NodeCtx) -> TemporalSpec:
-    if ctx.in_time(ctx.node.args[0]) is None:
+    a = ctx.node.args[0]
+    t = ctx.in_time(a)
+    if t is None:
         return const_spec(ctx)
+    framewise = _framewise_resize(ctx, a, t)       # a size along frequency, on frames folded into the batch
+    if framewise is not None:
+        return framewise
     raise ctx.err("Upsample/interpolate with explicit size is not streamable; use scale_factor")
 
 
