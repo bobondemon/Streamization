@@ -1,9 +1,10 @@
-"""Attention over a bounded window (`WindowAttention` / `window_attention`), and the attention forms that stay refused."""
+"""Attention over a bounded window (`WindowAttention` / `window_attention`), retention (`MultiScaleRetention`), and the attention
+forms that stay refused."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from streamization import UnsupportedOpError, WindowAttention, window_attention
+from streamization import MultiScaleRetention, UnsupportedOpError, WindowAttention, window_attention
 
 from . import randn, register
 
@@ -189,4 +190,42 @@ def mha_time_major_banded():
             o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)           # (B, 2, T, 4)
             o = o.permute(2, 0, 1, 3).reshape(T * B, 8)            # time-major fold: row t*B + b
             return self.out_proj(o).view(T, B, 8).transpose(0, 1)
+    return M()
+
+
+_RET_DECAYS = [1 - 2 ** -d for d in (4, 5, 9, 10)]       # effective lengths 16, 32, 512 and 1024 frames
+
+
+@register("retention_causal", randn(2, 40, 8), time_dim=1, tags={"attention", "retention"})
+def retention_causal():
+    """Multi-scale retention with four decays, residual and LayerNorm: an infinite receptive field in a fixed state."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ret = MultiScaleRetention(8, 4, _RET_DECAYS)
+            self.norm = nn.LayerNorm(8)
+
+        def forward(self, x):
+            return self.norm(x + self.ret(x))
+    return M()
+
+
+@register("retention_narrowband", randn(2, 5, 30, 8), time_dim=2, tags={"attention", "retention", "speech", "no_pt2e"})
+def retention_narrowband():
+    """The narrow-band block of online SpatialNet with retention (oSpatialNet-ret): (B, F, T, H) with frequency folded into the
+    batch, one retention over time per frequency, shared q / k, then a pointwise feed-forward.
+
+    no_pt2e: quantized, chunking flips a rounding here (a few values off by one quantization step), because the offline scan
+    sums in blocks and the stream frame by frame, and a quantize follows in float32. tests/test_retention.py pins that bound."""
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = nn.LayerNorm(8)
+            self.ret = MultiScaleRetention(8, 4, _RET_DECAYS, share_qk=True)
+            self.ff = nn.Sequential(nn.Linear(8, 16), nn.SiLU(), nn.Linear(16, 8))
+
+        def forward(self, x):                                      # (B, F, T, H)
+            B, Fq, T, H = x.shape
+            x = x + self.ret(self.norm(x).reshape(B * Fq, T, H)).reshape(B, Fq, T, H)
+            return x + self.ff(x)
     return M()
