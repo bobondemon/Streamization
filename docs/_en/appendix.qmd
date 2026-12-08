@@ -82,6 +82,7 @@ To find a particular term, your browser's in-page search (Ctrl+F or Cmd+F) is qu
 | [frame counter](02_one_op/05_history.qmd#def-frame-counter) | an integer state counting the frames received so far | [2-5](02_one_op/05_history.qmd) |
 | [RoPE](02_one_op/05_history.qmd#def-rope) | a position encoding rotating query and key by the frame index | [2-5](02_one_op/05_history.qmd) |
 | [relative position bias](02_one_op/05_history.qmd#def-relative-bias) | adds to an attention score a value depending only on how many frames apart | [2-5](02_one_op/05_history.qmd) |
+| [retention](02_one_op/05_history.qmd#def-retention) | attention without softmax, weights depending on distance alone; the past compresses into one matrix per head | [2-5](02_one_op/05_history.qmd) |
 :::
 
 ### Chapter 3 What happens when ops are chained
