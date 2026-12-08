@@ -19,6 +19,7 @@ from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
                     _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
                     _UNARY_MODULES)
 from ..tables import P_FALLBACK
+from ...ops.gated_scan import GATED_SCAN_OPS
 from ...ops.linear_scan import LINEAR_SCAN_OPS
 from torch.fx import Node
 
@@ -91,6 +92,26 @@ def _linear_scan(ctx: NodeCtx) -> TemporalSpec:
         raise AxisTrackingError(ctx.name, "time axis lost in linear_scan")
     return TemporalSpec(Kind.SCAN, time_dim=t, out_time_dim=ctx.out_time_dim,
                         recipe_args={"type": "linear_scan", "decay": float(decay)})
+
+
+def _gated_scan(ctx: NodeCtx) -> TemporalSpec:
+    """streamization::gated_scan(xa, dim): a running sum whose decay changes per frame, with x and its log-decay stacked
+    along dim 0 of xa. Along time it is Kind.SCAN on the one packed input (the stack that built it aligned the pair); `dim`
+    counts in x, so the time axis of xa is one further right than the output's. Along another dim it is pointwise in time."""
+    ta = ctx.time_args()
+    if not ta:
+        return const_spec(ctx)
+    a, t = ta[0]
+    d = ctx.arg(1, "dim")
+    if isinstance(d, Node):
+        raise ctx.err("dynamic dim argument")
+    if t == 0:
+        raise ctx.err("time axis on the pair dim of the packed input")
+    if norm_dim(d, tensor_rank(ctx.in_shape(a)) - 1) != t - 1:
+        return elementwise_spec(ctx)
+    if ctx.out_time_dim != t - 1:
+        raise AxisTrackingError(ctx.name, "time axis lost in gated_scan")
+    return TemporalSpec(Kind.SCAN, time_dim=t, out_time_dim=t - 1, recipe_args={"type": "gated_scan"})
 
 
 def _stack(ctx: NodeCtx) -> TemporalSpec:
@@ -439,6 +460,8 @@ def install(reg) -> None:
     reg.function(torch.cumsum, _cumsum)
     for op in LINEAR_SCAN_OPS:                  # the overload and the packet: fx records whichever the caller wrote
         reg.function(op, _linear_scan)
+    for op in GATED_SCAN_OPS:
+        reg.function(op, _gated_scan)
     reg.method("cumsum", _cumsum)
     reg.function(torch.embedding, _embedding)
     reg.function(F.embedding, _embedding_fn)

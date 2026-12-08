@@ -176,6 +176,18 @@ def retention(q, k, v, decays, normalize=True):
 現成的 layer 是 `MultiScaleRetention`. 它是 retention 的**遞迴形式**. 有些實作訓練時用分塊形式, 每 64 個 frame 一塊, 每一塊再除以一個從資料算出來的 scale.
 這些 scale 本來會被後面的正規化抵銷, 但正規化分母裡的 eps 讓它抵銷不乾淨, 輸出和遞迴形式差了幾個百分點, 而且跟區塊從哪裡切有關. 那是另一個模型, 工具不拿遞迴形式去近似它. 用遞迴形式訓練, offline 和串流才是同一個模型.
 
+衰減率也可以每個 frame 不同.
+
+[selective scan]{.term #def-selective-scan}
+: Mamba 用的 scan. 第 $j$ frame 的 state 是 $h_j = e^{\Delta_j A} \odot h_{j-1} + \Delta_j B_j u_j$, 輸出是 $y_j = C_j \cdot h_j$. $A$ 是負的常數, $\Delta_j$、$B_j$、$C_j$ 由第 $j$ frame 的輸入算出來, 所以衰減 $e^{\Delta_j A}$ 每個 frame 都不同.
+
+它還是 [2-3](03_recurrence.qmd) 的 scan, state 是最後一個 $h$, 大小固定. 只是 `linear_scan` 只收一個常數衰減, 這裡要用 `gated_scan`.
+它也不能寫成 `cumsum` 再取指數, 因為那要算 $e^{-\sum \Delta A}$, 幾個 frame 就溢位. `gated_scan` offline 用 associative scan, 也就是兩兩合併相鄰的區段, 只把衰減彼此相乘, 最多下溢成 0.
+輸入和衰減是兩個隨時間走的張量. `gated_scan` 先用 `torch.stack` 把它們疊成一個再交給 op. 兩者如果到得不一樣晚, 由 stack 負責對齊, 這是[第 3 章](../03_network/index.qmd)合流的問題, op 本身仍然只有一個時間輸入.
+
+現成的 layer 是 `Mamba`, 參數名稱和初始化都跟 `mamba_ssm.Mamba` 一樣, checkpoint 可以直接載入. 和分塊訓練的 retention 不同, mamba_ssm 的 CUDA kernel 算的就是這個遞迴, 所以載入的權重在這裡是同一個函數.
+它的短 conv 只在左邊補零. mamba_ssm 原本兩邊補零再丟掉尾巴, 那樣串流時得先[暫扣](04_output.qmd#def-hold) `d_conv - 1` 個 frame, 確定它們不是被丟掉的尾巴才能輸出, 平白多等這麼久.
+
 ## 常見誤解: causal attention 只看過去, 所以能串流
 
 它確實不看未來, 原則上串流也算得出和 offline 一樣的值. 問題在 state, 因為第 $j$ frame 要看前 $j$ 個 frame 的 key 和 value, 串流越久存得越多.
@@ -186,6 +198,6 @@ streamization 拒絕它. 用 mask 寫的 causal attention, 錯誤訊息會直接
 
 ## 一句話帶走
 
-> 回頭看可以, 但要約好最多看多遠, 或讓權重只看距離; 補出來的位置要遮掉, 第幾個 frame 要用計數器數.
+> 回頭看可以, 但要約好最多看多遠, 或把過去壓成固定大小的 state (權重只看距離, 或衰減由輸入決定); 補出來的位置要遮掉, 第幾個 frame 要用計數器數.
 
 第 2 章每次只看一個 op. 很多 op 接起來之後, 總共要等多久、記多少, 是[第 3 章](../03_network/index.qmd)的問題.

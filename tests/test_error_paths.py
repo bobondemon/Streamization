@@ -71,6 +71,12 @@ def _retention(x, parallel):
     return (((q @ q.transpose(-1, -2)) * torch.where(i[:, None] >= i[None, :], 0.9 ** d, 0.0)) @ q).squeeze(1).transpose(1, 2)
 
 
+def _gated_scan(x, lagged):
+    from streamization import gated_scan
+    g = F.avg_pool1d(x, 3, 1, 1) if lagged else x     # lagged: the decay sees one frame ahead, so x must wait for it
+    return gated_scan(x, -F.softplus(g), -1)
+
+
 def _sdpa(x, causal):
     q = x.transpose(1, 2).unsqueeze(1)                 # (B, 1, T, C): one head, T queries and T keys of width C
     return F.scaled_dot_product_attention(q, q, q, is_causal=causal).squeeze(1).transpose(1, 2)
@@ -111,6 +117,8 @@ _HOSTILE = {
     "sdpa_full": lambda x: _sdpa(x, causal=False),
     "retention": lambda x: _retention(x, parallel=False),
     "retention_parallel": lambda x: _retention(x, parallel=True),
+    "gated_scan": lambda x: _gated_scan(x, lagged=False),
+    "gated_scan_lagged_decay": lambda x: _gated_scan(x, lagged=True),
     "sdpa_causal": lambda x: _sdpa(x, causal=True),
     "attention": _attention,
     "causal_attention": lambda x: _attention(x, causal=True),

@@ -13,7 +13,7 @@ from .export import export_for_streaming
 from .rnn_ops import rnn_ops_to_aten
 from .errors import AlignmentError, AxisTrackingError, StaleResultError, StreamizationError, UnsupportedOpError
 from .ops.layers import CumulativeLayerNorm, CumulativeMean, ExponentialMovingAverage, SlidingWindowStat
-from .ops import MultiScaleRetention, WindowAttention, linear_scan, retention, window_attention
+from .ops import Mamba, MultiScaleRetention, WindowAttention, gated_scan, linear_scan, retention, selective_scan, window_attention
 from .temporal import Kind, NodeInfo, StateSpec, StreamizeResult, TemporalSpec, same_values
 
 
@@ -125,6 +125,6 @@ def _buffers_preserved(gm: torch.nn.Module):
 __all__ = [
     "streamize", "export_for_streaming", "rnn_ops_to_aten", "AlignmentError", "AxisTrackingError", "StaleResultError", "StreamizationError", "UnsupportedOpError",
     "Kind", "NodeInfo", "StateSpec", "StreamizeResult", "TemporalSpec", "CumulativeMean", "CumulativeLayerNorm", "WindowAttention", "window_attention",
-    "MultiScaleRetention", "retention",
+    "MultiScaleRetention", "retention", "Mamba", "selective_scan", "gated_scan",
     "ExponentialMovingAverage", "SlidingWindowStat", "linear_scan",
 ]

@@ -856,7 +856,9 @@
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_tensor.tensor2": "pertensor",
   "torch._ops.quantized_decomposed.quantized_decomposed::quantize_per_token": "pertoken",
+  "torch._ops.streamization.packet.streamization::gated_scan": "gatedscan",
   "torch._ops.streamization.packet.streamization::linear_scan": "linearscan",
+  "torch._ops.streamization.streamization::gated_scan": "gatedscan",
   "torch._ops.streamization.streamization::gru": "rnnfn(lstm=False)",
   "torch._ops.streamization.streamization::linear_scan": "linearscan",
   "torch._ops.streamization.streamization::lstm": "rnnfn(lstm=True)",
@@ -1919,6 +1921,19 @@
     ]
    ],
    []
+  ],
+  "gatedscan": [
+   "gatedscan",
+   [],
+   [
+    "dim",
+    "dynamic dim argument",
+    "gated_scan",
+    "streamization::gated_scan(xa, dim): a running sum whose decay changes per frame, with x and its log-decay stacked\n    along dim 0 of xa. Along time it is Kind.SCAN on the one packed input (the stack that built it aligned the pair); `dim`\n    counts in x, so the time axis of xa is one further right than the output's. Along another dim it is pointwise in time.",
+    "time axis lost in gated_scan",
+    "time axis on the pair dim of the packed input",
+    "type"
+   ]
   ],
   "getattr": [
    "getattr",

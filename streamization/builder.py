@@ -383,6 +383,8 @@ class _Builder:
         x1 = self.pad_time(x, t, rank, 0, self.max_(0, self.sub(1, nfr)))
         if spec.recipe_args["type"] == "linear_scan":
             return self._emit_decay_scan(n, info, x1, acc, nfr)
+        if spec.recipe_args["type"] == "gated_scan":
+            return self._emit_gated_scan(n, info, x1, acc, nfr)
         dtype = spec.recipe_args.get("dtype")
         run = self.g.call_function(torch.cumsum, (x1, t), {} if dtype is None else {"dtype": dtype})
         full = self.g.call_function(operator.add, (run, acc))
@@ -405,6 +407,20 @@ class _Builder:
         self.state_out[info.states[0].name] = self.g.call_function(
             operator.add, (acc, self.g.call_function(operator.mul, (d, self.gt0(nfr)))))
         self.env[n] = self.narrow(full, t, 0, nfr)
+
+    def _emit_gated_scan(self, n: Node, info: NodeInfo, x1: Node, acc: Node, nfr):
+        """s_j = exp(la_j) * s_{j-1} + x_j from s_{-1} = acc: run the op over [(acc, 0), chunk], where the accumulator plays
+        the part of frame 0 (x = acc, la = 0, so s_0 = acc), and drop that frame. The zero frame that pads an empty chunk is
+        the pair (0, 0), which leaves the state as it is, so no gate is needed.
+        """
+        spec = info.spec
+        t, to = spec.time_dim, spec.out_time_dim             # the packed input's time dim, and x's
+        pair = self.g.call_function(torch.stack, ([acc, self.g.call_function(torch.zeros_like, (acc,))], 0))
+        run = self.g.call_function(torch.ops.streamization.gated_scan.default, (self.cat([pair, x1], t), to))
+        n1 = self.max_(nfr, 1)
+        full = self.narrow(run, to, 1, n1)
+        self.state_out[info.states[0].name] = self.narrow(full, to, self.sub(n1, 1), 1)
+        self.env[n] = self.narrow(full, to, 0, nfr)
 
     # ---- CONVT -------------------------------------------------------------------------
     def emit_convt(self, n: Node, info: NodeInfo):
