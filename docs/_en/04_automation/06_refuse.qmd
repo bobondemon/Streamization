@@ -30,7 +30,7 @@ Refusals have very different causes, and the user should do different things abo
 
 1. **It has to wait until the end.** Output frame 1 already needs the last input frame: a whole-sequence mean, a softmax over time, `flip`, a bidirectional RNN. The last frame comes only at flush, so the first output frame has to wait until then too, with the whole input stored meanwhile. Both latency and state grow without bound with the sequence length; that is no longer streaming.
 2. **No waiting, but ever more to remember.** Each output frame looks only at the past, but at **all** of it, and that cannot be squeezed into a summary. The typical case is causal attention: frame $j$'s query has to be compared with $j$ keys before it, and the KV cache keeps growing while streaming. It computes correctly, but as [2-5](../02_one_op/05_history.qmd) said, an unbounded state is not accepted.
-3. **It could be done, it just hasn't been yet.** The state is bounded and the latency finite, but nobody has written its handler and recipe yet: `einsum`, `split`, linear interpolation.
+3. **It could be done, it just hasn't been yet.** The state is bounded and the latency finite, but nobody has written its handler and recipe yet: `split`, linear interpolation.
 
 Add **not known** from 4-5 and **time axis lost** from [4-3](03_probe.qmd), and those are all the reasons the tool refuses.
 
@@ -79,12 +79,13 @@ digraph {
 |---|---|---|---|
 | waits until the end | whole-sequence mean, softmax over time, `flip`, bidirectional RNN, adaptive pooling, attention over the whole sequence, circular padding | `operates along the time axis (not streamable)`, `bidirectional RNN is not streamable` | change the model, e.g. to a unidirectional RNN or finite-window pooling |
 | unbounded state | causal attention | `attention over the time axis is not streamable` | change to window attention; one written with a banded mask is rewritten automatically by [4-2](02_normalize.qmd) |
-| not done yet | `einsum`, `split` / `chunk`, linear interpolation, reflect padding, `ceil_mode` pooling | `einsum is not supported in v1`, `interpolate mode 'linear' is not supported in v1` | switch to a supported construct, e.g. `einsum` to `matmul` |
+| not done yet | `split` / `chunk`, linear interpolation, reflect padding, `ceil_mode` pooling | `split/chunk/unbind are not supported in v1`, `interpolate mode 'linear' is not supported in v1` | switch to a supported construct, e.g. `chunk` to a slice along the channels |
 | not known | an unregistered op | `unknown function logit; use register_pointwise() ...` | register it yourself after checking ([4-5](05_handler.qmd), [4-12](12_extend.qmd)) |
 | time axis lost | a $T \times T$ outer product, taking one step of the time axis with an integer index | `time axis is entangled`, `integer indexing on the time axis removes it` | rewrite that layer so the time axis stays one dimension |
 
 Two things to note. First, the same kind of op can fall into different categories. Both pad the left of the time axis, but reflect pads copies of frames near the start, which can be had by waiting a few frames, so it is "not done yet", with the message `not supported in v1`; circular pads the last few frames, which means waiting until the end, so the message says `not streamable`.
-Second, a refusal depends on what the op does to the **time axis**, not on its name. An `einsum` used only on weights, never touching an input with a time axis, is `CONST` and passes as usual.
+Second, a refusal depends on what the op does to the **time axis**, not on its name. An `einsum` used only on weights, never touching an input with a time axis, is `CONST` and passes as usual; when the time axis only rides along, neither summed away nor paired with a dim of another input, it is pointwise; only summing over time (`btc->bc`) is refused.
+Likewise a conv or a pooling along frequency, with time merged into the batch (one frame per row), computes every frame on its own, so it is pointwise in time too. The cross-band block of SpatialNet-style models is written this way.
 
 ## By hand: what the length check catches
 

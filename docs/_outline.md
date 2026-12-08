@@ -60,7 +60,7 @@ y = r + ConvTranspose(k=4,s=2,p=1)( Conv(k=4,s=2,p=1)(r) )
 | `02_fifo` | 留哪幾個 frame, 結尾怎麼辦? | FIFO、初始內容、消耗 | dot: 三次呼叫 | `emit_window` | 每層自己的 padding (max pool 是 -inf); k<s 時用 max(k,s); 不是固定留 k-1 frame | ✅ |
 | `03_recurrence` | 過去無限長, 怎麼只記一點? | 遞迴、hidden state、RNN、scan、EMA | dot: 攤開的遞迴鏈 | `emit_scan`、`_emit_decay_scan` | 空 chunk 不能推進 state (補的一個 frame 0 也是一個 frame); 過去可壓成摘要, 未來不行 (整段平均、雙向 RNN); `linear_scan` 為何不用 cumsum 湊 | ✅ |
 | `04_output` | 輸出變長或變短時記什麼? | upsample、crop、transposed conv、overlap-add、尾巴、暫扣、待丟 | dot: 重疊相加 | `emit_convt` | 吐之前問「值定了嗎、會留下嗎」; drop、hold (尾巴不夠長時才暫扣); bias 在相加之後才加 (一次餵完測不出來); tail crop 不看未來也要等; 例子遠小於 64 frame | ✅ |
-| `05_history` | 要回頭看一段歷史怎麼辦? | attention、softmax、mask、視窗 attention、絕對位置編碼、frame counter、RoPE、相對位置 bias、retention | dot: 視窗 | `window_attention`、`retention` | 權重看 query, 所以壓不成摘要; retention 拿掉 softmax、權重只看距離, 過去就壓成每個 head 一個矩陣 (2-3 的 scan, `MultiScaleRetention`), 分塊訓練的形式是另一個模型; 三種位置做法: 絕對與 RoPE 都是 pointwise + 計數器 (RoPE 的 key 存轉好的), 相對 bias 只能在分數裡 (`bias` 參數, 有上限才行); 視窗 attention 就是 2-1 的視窗 + 2-2 的 FIFO; 補零的 key 會搶 softmax 權重 (valid channel); 計數器是 2-3 的 scan, 用 int64; 位置表在最後一列之後報錯, 和 offline 一樣; 長串流時位置超出訓練範圍是模型的問題; causal 能算對但 state 無界, 不偷偷截斷 | ✅ |
+| `05_history` | 要回頭看一段歷史怎麼辦? | attention、softmax、mask、視窗 attention、絕對位置編碼、frame counter、RoPE、相對位置 bias、retention | dot: 視窗 | `window_attention`、`retention` | 權重看 query, 所以壓不成摘要; retention 拿掉 softmax、權重只看距離, 過去就壓成每個 head 一個矩陣 (2-3 的 scan, `MultiScaleRetention`), 分塊訓練的形式是另一個模型; 三種位置做法: 絕對與 RoPE 都是 pointwise + 計數器 (RoPE 的 key 存轉好的), 相對 bias 只能在分數裡 (`bias` 參數, 有上限才行); `nn.MultiheadAttention` 匯出後帶狀 mask 一樣改寫, 但和 `is_causal=True` 一起傳時 mask 被丟掉, 是完整 causal; 視窗 attention 就是 2-1 的視窗 + 2-2 的 FIFO; 補零的 key 會搶 softmax 權重 (valid channel); 計數器是 2-3 的 scan, 用 int64; 位置表在最後一列之後報錯, 和 offline 一樣; 長串流時位置超出訓練範圍是模型的問題; causal 能算對但 state 無界, 不偷偷截斷 | ✅ |
 
 ## 3 整個網路 `03_network/`
 
@@ -122,7 +122,7 @@ flowchart TD
 |---|---|---|---|---|---|---|
 | `04_spec` | 用什麼描述一個 op | 上千種寫法為什麼只需要 11 種 Kind (四件事: 座標、計數、state、怎麼接; 為何不多分、不少分); spec 記什麼、刻意不記什麼 (算什麼交給原本的 op, 例外是補的值); 兩個 conv 同一份 spec; 常見誤解: Kind 跟著 node 走, 不跟著 op 名字 | Kind、TemporalSpec | dot: 多對少; 11 種 Kind 對照表 | `Kind`、`TemporalSpec`、`_pass_rf` 的 WINDOW 分支 | ✅ |
 | `05_handler` | 規則寫在哪, 誰說了算 | 「對時間做什麼」為什麼和 pipeline 分開 (加 op 不改 pipeline、使用者能加、查不到就報錯); 多條規則時誰贏 (四級 10/20/30/40, 同級後登記的贏, 和登記順序無關); 查 conv、relu、reshape (大名單 vs 內建 `_view`)、logit 查不到; 使用者那一級蓋得過拒絕, flip 登記成 pointwise 會串錯, 要用 `verify_equivalence`; 常見誤解: 自訂 module 沒變成 leaf, 登記的 handler 用不到 | handler、NodeCtx、registry、priority | mermaid: 查表 | `extract`、`_conv_module` | ✅ |
-| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜 (猜錯默默算錯, flip 的例子; 不做近似); 要等到最後、state 無界、還沒做三類, 加上不認識與時間軸追丟; 支援範圍分類表 (同是左邊 padding, reflect 屬還沒做、circular 要等到最後); 拒絕看時間軸不看名字 (einsum 只用在權重是 CONST); 長度檢查抓到誤登記的 conv; 常見誤解: 通過長度檢查 spec 就對 (flip、pl/pr 寫反) | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | dot: 一個 node 經過的關卡 | `forbidden`、`_check` | ✅ |
+| `06_refuse` | 為什麼寧可拒絕 | 為什麼不猜 (猜錯默默算錯, flip 的例子; 不做近似); 要等到最後、state 無界、還沒做三類, 加上不認識與時間軸追丟; 支援範圍分類表 (同是左邊 padding, reflect 屬還沒做、circular 要等到最後); 拒絕看時間軸不看名字 (einsum 只用在權重是 CONST, 時間只是跟著走的一維是 pointwise; 時間併進 batch 時沿頻率的 conv / pool 是 pointwise); 長度檢查抓到誤登記的 conv; 常見誤解: 通過長度檢查 spec 就對 (flip、pl/pr 寫反) | 長度一致性檢查、UnsupportedOpError、AxisTrackingError | dot: 一個 node 經過的關卡 | `forbidden`、`_check` | ✅ |
 
 **C 算出計畫**
 

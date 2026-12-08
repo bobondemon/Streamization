@@ -215,3 +215,64 @@ def framewise_fold_flatten():
             y = self.fc(y * gate).reshape(f.shape[0], -1)   # (B*T, F*C)
             return y.view(x.shape[0], -1, 6, 4) + x
     return M()
+
+
+@register("online_spatialnet_msa", randn(2, 6, 32, 4), time_dim=2, tags={"speech", "attention", "fold"})
+def online_spatialnet_msa():
+    """One layer of online SpatialNet with masked self-attention (oSpatialNet-MSA) on (B, F, T, C).
+
+    Cross-band: time folded into the batch, (B*T, H, F), a conv along frequency and a grouped linear across
+    frequencies (an einsum), every frame on its own. Narrow-band: frequency folded into the batch, (B*F, T, H),
+    nn.MultiheadAttention's data path written out (fx cannot trace the module) with a causal band mask of W
+    frames built from the length, then a causal T-ConvFFN whose GroupNorm normalises (H, F) per frame. The band
+    must be passed without `is_causal=True`: with it, nn.MultiheadAttention drops the mask (tests/test_framewise.py).
+    """
+    H, heads, W, Fq = 8, 2, 5, 6
+
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.enc = nn.Conv1d(4, H, 3)
+            self.f_norm = nn.LayerNorm(H)
+            self.fconv = nn.Conv1d(H, H, 3, padding="same", groups=2)
+            self.squeeze = nn.Conv1d(H, 2, 1)
+            self.full_w = nn.Parameter(torch.randn(2, Fq, Fq) / Fq ** 0.5)     # one F x F linear per group
+            self.full_b = nn.Parameter(0.1 * torch.randn(2, Fq))
+            self.unsqueeze = nn.Conv1d(2, H, 1)
+            self.norm_mhsa = nn.LayerNorm(H)
+            self.in_proj = nn.Linear(H, 3 * H)
+            self.out_proj = nn.Linear(H, H)
+            self.ffn_in = nn.Conv1d(H, 2 * H, 1)
+            self.tconv = nn.Conv1d(2 * H, 2 * H, 3, groups=4)
+            self.gn = nn.GroupNorm(4, 2 * H)
+            self.ffn_out = nn.Conv1d(2 * H, H, 1)
+            self.dec = nn.Linear(H, 2)
+
+        def forward(self, x):                                   # (B, F, T, C)
+            B, Fq_, T, C = x.shape
+            x = self.enc(F.pad(x.reshape(B * Fq_, T, C).transpose(1, 2), (2, 0)))   # causal encoder over time
+            x = x.transpose(1, 2).reshape(B, Fq_, T, H)
+            # cross-band: (B*T, H, F), every frame on its own
+            y = x.permute(0, 2, 3, 1).reshape(B * T, H, Fq_)
+            y = self.fconv(self.f_norm(y.transpose(1, 2)).transpose(1, 2))
+            x = x + y.reshape(B, T, H, Fq_).permute(0, 3, 1, 2)
+            y = self.squeeze(x.permute(0, 2, 3, 1).reshape(B * T, H, Fq_))          # (B*T, 2, F)
+            y = self.unsqueeze(torch.einsum("...gf,gkf->...gk", y, self.full_w) + self.full_b)
+            x = x + y.reshape(B, T, H, Fq_).permute(0, 3, 1, 2)
+            # narrow-band masked self-attention: (B*F, T, H), frame i attends to frames i-W+1 .. i
+            y = self.norm_mhsa(x).reshape(B * Fq_, T, H)
+            q, k, v = self.in_proj(y).unflatten(-1, (3, heads, H // heads)).permute(2, 0, 3, 1, 4)
+            i = torch.arange(T, device=x.device)
+            rel = i[:, None] - i[None, :]
+            mask = torch.where((rel >= 0) * (rel < W), 0.0, float("-inf")).to(x.dtype)   # a bool mul, as in NBSS
+            o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask).transpose(1, 2).reshape(B * Fq_, T, H)
+            x = x + self.out_proj(o).reshape(B, Fq_, T, H)
+            # T-ConvFFN: causal conv over time, GroupNorm over (H, F) of each frame
+            y = F.silu(self.ffn_in(x.reshape(B * Fq_, T, H).transpose(1, 2)))       # (B*F, 2H, T)
+            y = F.silu(self.tconv(F.pad(y, (2, 0))))
+            y = y.reshape(B, Fq_, -1, T).transpose(1, 3).reshape(B * T, -1, Fq_)    # (B*T, 2H, F)
+            y = self.gn(y).reshape(B, T, -1, Fq_).transpose(1, 3).reshape(B * Fq_, -1, T)
+            y = self.ffn_out(F.silu(y))
+            x = x + y.reshape(B, Fq_, H, T).transpose(2, 3)
+            return self.dec(x)                                  # (B, F, T, 2)
+    return M()

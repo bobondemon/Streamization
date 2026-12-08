@@ -140,6 +140,7 @@ def window_attention(q, k, v, past, future=0, bias=None, scale=None):
 
 `F.pad` 加 `unfold` 就是 2-1 的視窗, softmax 沿著視窗那一維做, 對時間來說是 pointwise. 現成的 layer 是 `WindowAttention` (目前只支援 batch 在第一維).
 若模型用的是 `F.scaled_dot_product_attention` 加一個帶狀的 `attn_mask`, 工具會先認出這個帶狀, 再改寫成 `window_attention`.
+`nn.MultiheadAttention` 用 `export_for_streaming` 匯出後也是這個形式, 只是 mask 不能和 `is_causal=True` 一起傳. 不要 attention 權重時, 它會把 mask 丟掉, 實際算的是完整的 causal attention, 工具因此在 SDPA node 拒絕.
 
 ## 另一條路: 權重不看 query
 
