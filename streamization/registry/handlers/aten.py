@@ -29,7 +29,7 @@ from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
 from .helpers import batch_axis_spec, bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
-from .pointwise import (_batchnorm_fn, _dim_op, _cumsum, _embedding, _index_select, _layernorm_fn, _linear, _matmul, _outer, _sdpa,
+from .pointwise import (_batchnorm_fn, _dim_op, _cumsum, _embedding, _index_select, _layernorm_fn, _einsum, _linear, _matmul, _outer, _sdpa,
                         _per_sample_norm, _stack)
 from .resample import _convt_fn, upsample_spec
 from .shape import _flatten, _size, _view
@@ -85,7 +85,6 @@ _REDUCE = {                                                 # packet -> position
     "std_mean": 1,
 }
 _FORBIDDEN = {
-    "einsum": "einsum is not supported in v1",
     "bmm": "bmm mixes batch/time; use matmul with time as a batch dim",
     "baddbmm": "bmm mixes batch/time; use matmul with time as a batch dim",
     "_native_multi_head_attention": "attention over the time axis is not streamable",
@@ -263,6 +262,7 @@ def install(reg) -> None:
 
     each(["linear"], _linear)
     each(["matmul", "mm"], _matmul)
+    each(["einsum"], _einsum)
     each(["scaled_dot_product_attention"], _sdpa)
     each(["layer_norm"], _layernorm_fn)
     each(["cumsum"], _cumsum)
