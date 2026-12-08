@@ -176,6 +176,18 @@ def retention(q, k, v, decays, normalize=True):
 The ready-made layer is `MultiScaleRetention`. It is retention in its **recurrent form**. Some implementations train in a chunkwise form, blocks of 64 frames, each block divided by a scale computed from the data.
 Those scales would be cancelled by the normalization that follows, but the eps in its denominator leaves them uncancelled, so the output differs from the recurrent form by a few percent and depends on where the blocks start. That is another model, and the tool does not approximate it with the recurrent form. Train in the recurrent form, and offline and streaming are the same model.
 
+The decay can also change from frame to frame.
+
+[selective scan]{.term #def-selective-scan}
+: the scan of Mamba. The state of frame $j$ is $h_j = e^{\Delta_j A} \odot h_{j-1} + \Delta_j B_j u_j$ and the output is $y_j = C_j \cdot h_j$. $A$ is a negative constant, while $\Delta_j$, $B_j$ and $C_j$ are computed from the input of frame $j$, so the decay $e^{\Delta_j A}$ differs in every frame.
+
+It is still the scan of [2-3](03_recurrence.qmd), with the last $h$ as its state, of a fixed size. Only `linear_scan` takes one constant decay, so this needs `gated_scan`.
+Nor can it be written as a `cumsum` followed by an exponential, which needs $e^{-\sum \Delta A}$ and overflows within a few frames. Offline, `gated_scan` runs an associative scan, which merges neighbouring stretches pairwise and only ever multiplies decays together, so at worst they underflow to 0.
+The input and the decay are two tensors that move with time. `gated_scan` first stacks them into one with `torch.stack` and hands that to the op. If the two arrive at different times, the stack aligns them, a question of merging branches for [chapter 3](../03_network/index.qmd), and the op itself still has a single time input.
+
+The ready-made layer is `Mamba`, with the parameter names and initialization of `mamba_ssm.Mamba`, so a checkpoint loads as it is. Unlike retention trained in chunks, the CUDA kernel of mamba_ssm computes this very recurrence, so the loaded weights give the same function here.
+Its short conv pads the left only. mamba_ssm pads both sides and drops the tail, and then the stream has to [hold](04_output.qmd#def-hold) `d_conv - 1` frames until it knows they are not the dropped tail, waiting that long for nothing.
+
 ## Common misconception: causal attention only looks at the past, so it can stream
 
 It does not look at the future, and in principle streaming could compute the same values as offline. The trouble is the state: frame $j$ needs the keys and values of the previous $j$ frames, so the longer the stream, the more is stored.
@@ -186,6 +198,6 @@ The tool never makes such an approximation behind your back. If you want a bound
 
 ## Takeaway
 
-> Looking back is fine, but agree on how far at most, or let the weights depend on distance alone; mask the padded positions, and count which frame it is with a counter.
+> Looking back is fine, but agree on how far at most, or compress the past into a fixed-size state (weights that depend on distance alone, or decays set by the input); mask the padded positions, and count which frame it is with a counter.
 
 Chapter 2 looked at one op at a time. Once many ops are chained, how long to wait and how much to remember in total is the question of [Chapter 3](../03_network/index.qmd).
