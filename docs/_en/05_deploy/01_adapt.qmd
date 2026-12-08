@@ -101,13 +101,13 @@ The information the glue needs is the total length, and the total length becomes
 
 GTCRN is also a speech denoising model, but it does not take a waveform. It takes the spectrum after an STFT (a transform turning every 256 samples of the waveform into one spectral frame), of shape (batch, 257 frequencies, $T$, real and imaginary). The official inference code already keeps the STFT and its inverse outside the model, so its glue is ready-made.
 
-Handing the official module to `streamize` gives `RuntimeError: Tensor type unknown to einops`. It uses `einops.rearrange`, a third-party function that does not recognize the tracing stand-in. The adapter (`GTCRNStreamable`) rewrites it once with the official module and parameter names, so the official weight file loads directly, changing only four constructs the tool cannot handle, each one equivalently:
+Handing the official module to `streamize` gives `RuntimeError: Tensor type unknown to einops`. It uses `einops.rearrange`, a third-party function that does not recognize the tracing stand-in. The adapter (`GTCRNStreamable`) rewrites it once with the official module and parameter names, so the official weight file loads directly, changing only four constructs the tool could not handle at the time, each one equivalently:
 
 | Official construct | Changed to | When given to the tool alone |
 |---|---|---|
 | `nn.Unfold` along the frequency axis | a depthwise conv with one-hot weights | `unfold is not supported` |
 | `einops.rearrange` | `stack`, `transpose`, `flatten` | einops does not recognize the tracing stand-in |
-| `torch.chunk` into halves | slicing with a fixed half length | `split/chunk/unbind are not supported` |
+| `torch.chunk` into halves | slicing with a fixed half length | then `split/chunk/unbind are not supported`; a chunk along the channels is supported now |
 | an all-zero initial RNN state built from `x.shape[0]` | not given; `nn.GRU` pads 0 itself | `unknown function zeros` |
 
 None of the four is a streaming problem; they are just constructs the tool has not learned. Rewriting them into ops it already knows is less work than teaching it new ops ([4-12](../04_automation/12_extend.qmd)), and there is no new rule to prove correct.

@@ -48,12 +48,13 @@ The ops on this page keep three kinds of state:
 |---|---|---|
 | upsample | nothing: values are settled once copied, and all of them stay | nothing |
 | `x[..., c:]` | the first $c$ frames, which will be cut | drop $c$ |
-| `x[..., :-c]` | the last $c$ frames, but which frames are last is not known | hold $c$ frames |
+| `x[..., :-c]` | the last $c$ frames, but which frames are last is not known | hold $c$ frames, less those only flush computes |
 | transposed conv | frames not fully added up; $p$ frames at each end will be cut | tail, drop $p$, sometimes a hold |
 
 Growing does not necessarily mean remembering anything: upsample returns $f$ frames for every frame it receives. Each of the two crops is held up by one of the questions.
 Chunk 1 to 8 as 5+3: `x[..., 2:]` returns `3 4 5` the first time, with drop going from 2 to 0, and `6 7 8` the second time.
 `x[..., :-2]` returns only `1 2 3` the first time and holds `4 5`; the second time it returns `4 5 6` and holds `7 8`; only at flush is it certain that `7 8` are the last two frames, and they are dropped.
+If the frames to cut can only be computed at flush anyway, nothing needs holding. In `conv(x, padding=1)[..., :-1]`, the last output frame of the conv uses the 0 padded on the right, so it only exists at flush, and it is exactly the frame dropped; forward calls hold no frame at all.
 
 ## A transposed conv, step by step
 
@@ -155,7 +156,7 @@ def emit_convt(self, n, info):
     self.env[n] = self.g.call_module(bname, (y, *bias_args))               # add the bias last
 ```
 
-`tau` is $w - s$. The two crops work the same way: drop is in `emit_crop_head`, hold in `emit_crop_tail`.
+`tau` is $w - s$. The two crops work the same way: drop is in `emit_crop_head`, hold in `emit_crop_tail`. How many frames to hold is decided by `_flush_lb` in `streamization/analysis.py`, which counts upstream how many frames flush is sure to bring.
 
 ## Common misconception: no need to see the future, so it can return at once
 

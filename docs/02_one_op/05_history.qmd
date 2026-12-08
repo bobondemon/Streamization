@@ -186,7 +186,7 @@ def retention(q, k, v, decays, normalize=True):
 輸入和衰減是兩個隨時間走的張量. `gated_scan` 先用 `torch.stack` 把它們疊成一個再交給 op. 兩者如果到得不一樣晚, 由 stack 負責對齊, 這是[第 3 章](../03_network/index.qmd)合流的問題, op 本身仍然只有一個時間輸入.
 
 現成的 layer 是 `Mamba`, 參數名稱和初始化都跟 `mamba_ssm.Mamba` 一樣, checkpoint 可以直接載入. 和分塊訓練的 retention 不同, mamba_ssm 的 CUDA kernel 算的就是這個遞迴, 所以載入的權重在這裡是同一個函數.
-它的短 conv 只在左邊補零. mamba_ssm 原本兩邊補零再丟掉尾巴, 那樣串流時得先[暫扣](04_output.qmd#def-hold) `d_conv - 1` 個 frame, 確定它們不是被丟掉的尾巴才能輸出, 平白多等這麼久.
+它的短 conv 只在左邊補零. mamba_ssm 原本兩邊補零再用 `[..., :seqlen]` 切回原長度, 丟掉的 `d_conv - 1` 個 frame 正是右邊補零在 flush 才算出的, 所以也不必[暫扣](04_output.qmd#def-hold), 兩種寫法串流起來一樣快.
 
 ## 常見誤解: causal attention 只看過去, 所以能串流
 
