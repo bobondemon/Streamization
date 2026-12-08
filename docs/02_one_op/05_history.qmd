@@ -142,6 +142,40 @@ def window_attention(q, k, v, past, future=0, bias=None, scale=None):
 若模型用的是 `F.scaled_dot_product_attention` 加一個帶狀的 `attn_mask`, 工具會先認出這個帶狀, 再改寫成 `window_attention`.
 `nn.MultiheadAttention` 用 `export_for_streaming` 匯出後也是這個形式, 只是 mask 不能和 `is_causal=True` 一起傳. 不要 attention 權重時, 它會把 mask 丟掉, 實際算的是完整的 causal attention, 工具因此在 SDPA node 拒絕.
 
+## 另一條路: 權重不看 query
+
+翻筆記之所以要整本留著, 是因為哪一頁重要, 要看現在的 query. 如果每一頁的份量事先就決定好, 例如只看離現在多遠, 那就又回到記帳.
+
+[retention]{.term #def-retention}
+: 拿掉 softmax 的 attention. 第 $j$ frame 看第 $i$ frame ($i \le j$) 時, 分數 $q_j \cdot k_i$ 乘上 $\gamma^{j-i}$ 就直接拿來加權 value, 不做 softmax. $\gamma$ 是 0 到 1 之間的衰減率, 每個 head 一個.
+
+這樣整段過去就能壓成一個矩陣:
+
+$$
+S_j = \gamma S_{j-1} + k_j v_j^\top, \qquad o_j = q_j^\top S_j
+$$
+
+$S_j$ 的大小是 key 的長度乘 value 的長度, 和收過幾個 frame 無關. 它就是 [2-3](03_recurrence.qmd) 的 scan, 只是每一步加上的是一個矩陣.
+所以 retention 和 RNN 一樣, 感受野無限長, state 卻固定, 也不用等. RetNet 另外把第 $j$ frame 的輸出除以 $\sqrt{n_j}$, 其中 $n_j = \sum_{m \le j} \gamma^m$ 也是同一個 scan, 只是每一步加 1.
+
+`streamization/ops/retention.py` 的 `retention` 每個 head 做一次 `linear_scan`:
+
+```python
+def retention(q, k, v, decays, normalize=True):
+    ...
+    for h, g in enumerate(decays):
+        ...
+        kv = (kh.unsqueeze(-1) * vh.unsqueeze(-2)).flatten(-2)       # k_j v_j^T
+        S = linear_scan(kv, g, -2).unflatten(-1, ...)
+        o = (qh.unsqueeze(-1) * S).sum(-2)                           # q_j S_j
+        if normalize:
+            o = o / linear_scan(torch.ones_like(kh[..., :1]), g, -2).sqrt()
+    ...
+```
+
+現成的 layer 是 `MultiScaleRetention`. 它是 retention 的**遞迴形式**. 有些實作訓練時用分塊形式, 每 64 個 frame 一塊, 每一塊再除以一個從資料算出來的 scale.
+這些 scale 本來會被後面的正規化抵銷, 但正規化分母裡的 eps 讓它抵銷不乾淨, 輸出和遞迴形式差了幾個百分點, 而且跟區塊從哪裡切有關. 那是另一個模型, 工具不拿遞迴形式去近似它. 用遞迴形式訓練, offline 和串流才是同一個模型.
+
 ## 常見誤解: causal attention 只看過去, 所以能串流
 
 它確實不看未來, 原則上串流也算得出和 offline 一樣的值. 問題在 state, 因為第 $j$ frame 要看前 $j$ 個 frame 的 key 和 value, 串流越久存得越多.
@@ -152,6 +186,6 @@ streamization 拒絕它. 用 mask 寫的 causal attention, 錯誤訊息會直接
 
 ## 一句話帶走
 
-> 回頭看可以, 但要約好最多看多遠; 補出來的位置要遮掉, 第幾個 frame 要用計數器數.
+> 回頭看可以, 但要約好最多看多遠, 或讓權重只看距離; 補出來的位置要遮掉, 第幾個 frame 要用計數器數.
 
 第 2 章每次只看一個 op. 很多 op 接起來之後, 總共要等多久、記多少, 是[第 3 章](../03_network/index.qmd)的問題.

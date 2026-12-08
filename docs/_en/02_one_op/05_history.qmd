@@ -142,6 +142,40 @@ def window_attention(q, k, v, past, future=0, bias=None, scale=None):
 If a model uses `F.scaled_dot_product_attention` with a banded `attn_mask`, the tool first recognizes the band, then rewrites it into `window_attention`.
 `nn.MultiheadAttention` exported with `export_for_streaming` takes the same form, except that the mask must not be passed together with `is_causal=True`. When no attention weights are wanted, the module drops the mask and computes full causal attention, so the tool refuses it at the SDPA node.
 
+## Another way: weights that ignore the query
+
+Leafing through notes forces you to keep the whole notebook because which page matters depends on the current query. If each page's weight were fixed in advance, say by how far back it is, we would be back to bookkeeping.
+
+[retention]{.term #def-retention}
+: attention without the softmax. When frame $j$ looks at frame $i$ ($i \le j$), the score $q_j \cdot k_i$ times $\gamma^{j-i}$ weighs the value directly, with no softmax. $\gamma$ is a decay between 0 and 1, one per head.
+
+Then the whole past compresses into one matrix:
+
+$$
+S_j = \gamma S_{j-1} + k_j v_j^\top, \qquad o_j = q_j^\top S_j
+$$
+
+$S_j$ is the key length by the value length, whatever the number of frames received. It is the scan of [2-3](03_recurrence.qmd), only each step adds a matrix.
+So retention is like an RNN: an infinite receptive field, yet a fixed state and no waiting. RetNet also divides frame $j$'s output by $\sqrt{n_j}$, where $n_j = \sum_{m \le j} \gamma^m$ is the same scan, adding 1 at each step.
+
+`retention` in `streamization/ops/retention.py` runs one `linear_scan` per head:
+
+```python
+def retention(q, k, v, decays, normalize=True):
+    ...
+    for h, g in enumerate(decays):
+        ...
+        kv = (kh.unsqueeze(-1) * vh.unsqueeze(-2)).flatten(-2)       # k_j v_j^T
+        S = linear_scan(kv, g, -2).unflatten(-1, ...)
+        o = (qh.unsqueeze(-1) * S).sum(-2)                           # q_j S_j
+        if normalize:
+            o = o / linear_scan(torch.ones_like(kh[..., :1]), g, -2).sqrt()
+    ...
+```
+
+The ready-made layer is `MultiScaleRetention`. It is retention in its **recurrent form**. Some implementations train in a chunkwise form, blocks of 64 frames, each block divided by a scale computed from the data.
+Those scales would be cancelled by the normalization that follows, but the eps in its denominator leaves them uncancelled, so the output differs from the recurrent form by a few percent and depends on where the blocks start. That is another model, and the tool does not approximate it with the recurrent form. Train in the recurrent form, and offline and streaming are the same model.
+
 ## Common misconception: causal attention only looks at the past, so it can stream
 
 It does not look at the future, and in principle streaming could compute the same values as offline. The trouble is the state: frame $j$ needs the keys and values of the previous $j$ frames, so the longer the stream, the more is stored.
@@ -152,6 +186,6 @@ The tool never makes such an approximation behind your back. If you want a bound
 
 ## Takeaway
 
-> Looking back is fine, but agree on how far at most; mask the padded positions, and count which frame it is with a counter.
+> Looking back is fine, but agree on how far at most, or let the weights depend on distance alone; mask the padded positions, and count which frame it is with a counter.
 
 Chapter 2 looked at one op at a time. Once many ops are chained, how long to wait and how much to remember in total is the question of [Chapter 3](../03_network/index.qmd).

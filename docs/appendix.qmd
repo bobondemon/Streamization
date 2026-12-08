@@ -82,6 +82,7 @@ title: "附錄 | 名詞索引與公式表"
 | [frame counter](02_one_op/05_history.qmd#def-frame-counter) | 記到目前收了幾個 frame 的整數 state | [2-5](02_one_op/05_history.qmd) |
 | [RoPE](02_one_op/05_history.qmd#def-rope) | 依 frame 編號旋轉 query 與 key 的位置編碼 | [2-5](02_one_op/05_history.qmd) |
 | [相對位置 bias](02_one_op/05_history.qmd#def-relative-bias) | 在 attention 分數上加只看相差幾個 frame 的值 | [2-5](02_one_op/05_history.qmd) |
+| [retention](02_one_op/05_history.qmd#def-retention) | 拿掉 softmax、權重只看距離的 attention, 過去壓成每個 head 一個矩陣 | [2-5](02_one_op/05_history.qmd) |
 :::
 
 ### 第 3 章 很多 op 接起來會怎樣

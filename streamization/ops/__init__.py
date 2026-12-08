@@ -9,6 +9,7 @@ running and sliding statistics over time that have no plain-torch form the tool 
 * `ExponentialMovingAverage`  built on `linear_scan`
 * `SlidingWindowStat`         mean / sum / var / std / max / min over a sliding window (Tensor.unfold, Kind.WINDOW)
 * `window_attention`, `WindowAttention`  attention over `past` frames back and `future` ahead (pad + unfold, Kind.WINDOW)
+* `retention`, `MultiScaleRetention`     RetNet retention in its recurrent form, one `linear_scan` per head (Kind.SCAN)
 
 Where things live: what an op *does to the time axis* is a handler (`registry/handlers/`), how it is *recomputed on a chunk* is a
 recipe (`registry/recipes/builtin.py`), and an op or layer a model *calls* is here. An op of your own goes in your own project and
@@ -19,5 +20,6 @@ Everything here is re-exported from `streamization`.
 from .attention import WindowAttention, window_attention
 from .layers import CumulativeLayerNorm, CumulativeMean, ExponentialMovingAverage, SlidingWindowStat
 from .linear_scan import LINEAR_SCAN_OPS, linear_scan
+from .retention import MultiScaleRetention, retention
 
-__all__ = ["CumulativeLayerNorm", "CumulativeMean", "ExponentialMovingAverage", "SlidingWindowStat", "WindowAttention", "window_attention", "linear_scan", "LINEAR_SCAN_OPS"]
+__all__ = ["CumulativeLayerNorm", "CumulativeMean", "ExponentialMovingAverage", "SlidingWindowStat", "WindowAttention", "window_attention", "MultiScaleRetention", "retention", "linear_scan", "LINEAR_SCAN_OPS"]
