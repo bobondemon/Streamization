@@ -115,12 +115,80 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         return
     if spec.extra.get("placeholder"):
         info.S, info.a, info.b, info.delay = Fraction(1), Fraction(0), Fraction(0), Fraction(0)
+        spec.extra["flush_lb"] = 0
         return
     ins = _time_inputs(node, infos)
     if not ins:
         return
     if spec.extra.get("outputs") is not None:     # RNN module node: treat like its y output
         pass
+    _rf_rule(node, info, infos, ins)
+    spec.extra["flush_lb"] = _flush_lb(spec, ins)
+
+
+def _flush_lb(spec: TemporalSpec, ins: list) -> int:
+    """A lower bound on the frames a node emits only at flush, once it has emitted any in forward calls: the frames that
+    depend on some layer's right padding. A stride-1 window adds its `pr` (offline it gives L + pl + pr - k + 1 frames,
+    forward pl + N - k + 1); a count-preserving op with one time input passes its input's on; a tail crop takes its own
+    off. Anything else (a stride, a merge) counts as 0, which is always a safe bound."""
+    if len(ins) != 1:
+        return 0
+    F_in = ins[0][0].spec.extra.get("flush_lb", 0)
+    k = spec.kind
+    if k in (Kind.POINTWISE, Kind.LAYOUT, Kind.SCAN, Kind.RNN):
+        return F_in
+    if k is Kind.WINDOW and spec.s == 1:
+        return F_in + spec.pr
+    if k is Kind.CROP_TAIL:
+        return max(0, F_in - spec.crop)
+    return 0
+
+
+def _check_length_slice(node: Node, spec: TemporalSpec, src: Node, infos: dict) -> None:
+    """A slice to another tensor's length is a constant crop only if the two lengths differ by a constant for every L
+    (`helpers.length_slice_spec` saw two lengths only). They do when one tensor comes from the other through ops that all
+    keep its frame rate (each adds a constant), or when nothing upstream changes the rate. A stride and an upsample on
+    the way may cancel in the rate yet not in the length (2 * floor(L / 2))."""
+    by_name = {n.name: n for n in node.graph.nodes}
+    read = by_name[spec.extra["length_of"]]
+
+    def ancestors(n: Node) -> set:
+        seen, todo = set(), [n]
+        while todo:
+            a = todo.pop()
+            if a.name not in seen:
+                seen.add(a.name)
+                todo.extend(a.all_input_nodes)
+        return seen
+
+    def descendants(n: Node) -> set:
+        seen, todo = set(), [n]
+        while todo:
+            a = todo.pop()
+            if a.name not in seen:
+                seen.add(a.name)
+                todo.extend(a.users)
+        return seen
+
+    def same_rate(names, S) -> Optional[str]:
+        return next((m for m in names if infos.get(m) is not None and infos[m].S is not None and infos[m].S != S), None)
+
+    up_src, up_read = ancestors(src), ancestors(read)
+    if read.name in up_src:
+        bad = same_rate(up_src & descendants(read), infos[read.name].S)
+    elif src.name in up_read:
+        bad = same_rate(up_read & descendants(src), infos[src.name].S)
+    else:
+        bad = same_rate(up_src | up_read, Fraction(1))
+    if bad is not None:
+        raise UnsupportedOpError(node.name, f"slices the time axis to the length of '{read.name}', but '{bad}' on the way "
+                                            "runs at another frame rate, so the two lengths may differ by a number of "
+                                            "frames that depends on the length")
+
+
+def _rf_rule(node: Node, info: NodeInfo, infos: dict, ins: list) -> None:
+    spec = info.spec
+    k = spec.kind
     src, _ = ins[0]
     S, a, b = src.S, src.a, src.b
     info.delay = src.delay            # what each kind below adds is read off its count rule in `_pass_counts`
@@ -155,8 +223,13 @@ def _pass_rf(node: Node, info: NodeInfo, infos: dict) -> None:
         info.b = b + spec.crop * S
         info.delay += spec.crop * S
     elif k is Kind.CROP_TAIL:
+        if spec.extra.get("length_of"):
+            _check_length_slice(node, spec, next(a for a in node.all_input_nodes if infos[a.name] is src), infos)
+        # Hold back only the dropped frames that forward calls could otherwise emit: those that arrive only at flush
+        # (a padded conv's right padding, say) are dropped there. conv(x, padding=p)[..., :-p] holds nothing.
+        spec.extra["hold"] = max(0, spec.crop - src.spec.extra.get("flush_lb", 0)) if len(ins) == 1 else spec.crop
         info.S, info.a, info.b = S, a, b
-        info.delay += spec.crop * S   # the held frames are not read, so `b` does not see them
+        info.delay += spec.extra["hold"] * S   # the held frames are not read, so `b` does not see them
     elif k in (Kind.RNN, Kind.SCAN):      # every frame so far feeds frame j: `a` is unbounded, the lookahead is the input's
         info.S, info.a, info.b = S, NEG_INF, b
     else:
@@ -261,9 +334,11 @@ def _pass_counts(node: Node, info: NodeInfo, infos: dict, T: np.ndarray, T_stead
         states.append(_mk_state(sname("drop"), node.name, "drop", ("T",), 0, None, torch.int8,
                                 np.maximum(0, spec.crop - N_in), spec.crop, 0.0, T_steady, 1, batch=batch))
     elif k is Kind.CROP_TAIL:
-        info.counts = np.maximum(0, N_in - spec.crop)
-        states.append(_mk_state(sname("hold"), node.name, "hold", src.shape, src_t, src.batch_dim, src.dtype,
-                                np.minimum(N_in, spec.crop), 0, 0.0, T_steady, _frame_numel(src.shape, src_t), batch=batch))
+        hold = spec.extra["hold"]
+        info.counts = np.maximum(0, N_in - hold)
+        if hold > 0:
+            states.append(_mk_state(sname("hold"), node.name, "hold", src.shape, src_t, src.batch_dim, src.dtype,
+                                    np.minimum(N_in, hold), 0, 0.0, T_steady, _frame_numel(src.shape, src_t), batch=batch))
     elif k is Kind.SCAN:
         info.counts = N_in.copy()
         # the accumulator: the last output frame, one frame that starts at zero and is always one frame long

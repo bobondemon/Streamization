@@ -516,12 +516,14 @@ class _Builder:
         src = self._time_src(n, t)
         dec = spec.extra.get("int_state")
         x = self.lookup(dec.q if dec is not None else src)
-        st = info.states[0]
-        buf = self.cat([self.state_in[st.name], x], t)
+        st = info.states[0] if info.states else None          # none when flush alone brings every dropped frame
+        buf = self.cat([self.state_in[st.name], x], t) if st is not None else x
         Lb = self.size(buf, t)
-        m = self.max_(0, self.sub(Lb, spec.crop))
+        # forward keeps `hold` frames back; flush drops all `crop`, the frames it brings included (analysis._flush_lb)
+        m = self.max_(0, self.sub(Lb, spec.crop if self.final else spec.extra["hold"]))
         self.env[n] = self._rest_index(spec, self._decode(dec, self.narrow(buf, t, 0, m)))
-        self.state_out[st.name] = self.narrow(buf, t, m, self.sub(Lb, m))
+        if st is not None:
+            self.state_out[st.name] = self.narrow(buf, t, m, self.sub(Lb, m))
 
 
 def _get_attr(gm, target: str):

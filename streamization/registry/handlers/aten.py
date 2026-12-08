@@ -28,7 +28,7 @@ from torch.fx import Node
 from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import batch_axis_spec, bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim, tensor_rank
+from .helpers import batch_axis_spec, bind_args, const_spec, elementwise_spec, forbidden, layout_spec, length_slice_spec, norm_dim, tensor_rank
 from .pointwise import (_batchnorm_fn, _dim_op, _cumsum, _embedding, _index_select, _layernorm_fn, _einsum, _linear, _matmul, _outer, _sdpa,
                         _per_sample_norm, _stack)
 from .resample import _convt_fn, upsample_spec
@@ -88,8 +88,6 @@ _FORBIDDEN = {
     "bmm": "bmm mixes batch/time; use matmul with time as a batch dim",
     "baddbmm": "bmm mixes batch/time; use matmul with time as a batch dim",
     "_native_multi_head_attention": "attention over the time axis is not streamable",
-    "split": "split/chunk/unbind are not supported in v1", "split_with_sizes": "split/chunk/unbind are not supported in v1",
-    "chunk": "split/chunk/unbind are not supported in v1", "unbind": "split/chunk/unbind are not supported in v1",
     "arange": "arange over a dynamic length",
     "adaptive_avg_pool1d": "adaptive pooling is not streamable", "adaptive_max_pool1d": "adaptive pooling is not streamable",
     "adaptive_avg_pool2d": "adaptive pooling is not streamable", "adaptive_max_pool2d": "adaptive pooling is not streamable",
@@ -131,6 +129,8 @@ def _slice(ctx: NodeCtx) -> TemporalSpec:
     if norm_dim(b["dim"], rank) != t:
         return layout_spec(ctx)
     st, sp, step = b["start"], b["end"], b["step"]
+    if isinstance(sp, Node) and st in (None, 0) and step in (None, 1):
+        return length_slice_spec(ctx, x, t, sp)
     if any(isinstance(v, Node) for v in (st, sp, step)):
         raise ctx.err("slicing the time axis with a dynamic (data-dependent) bound is not streamable")
     if step not in (None, 1):
@@ -253,6 +253,8 @@ def install(reg) -> None:
     each(["cat", "concat", "concatenate"], _dim_op(1, is_cat=True, default_dim=0))
     each(["stack"], _stack)
     each(["glu"], _dim_op(1, default_dim=-1))
+    each(["split", "split_with_sizes", "chunk"], _dim_op(2, default_dim=0))   # a tuple, frame-wise off the time axis
+    each(["unbind"], _dim_op(1, default_dim=0))
     each(["diff"], _dim_op(2, default_dim=-1))
     reg.function(aten.max.other, elementwise_spec)      # max(a, b) is binary, not a reduction
     reg.function(aten.min.other, elementwise_spec)

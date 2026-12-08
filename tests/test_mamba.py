@@ -172,26 +172,28 @@ def test_a_decay_that_waits_for_lookahead_streams_exactly():
     assert any(s.role == "sync" for s in res.state_specs)
 
 
-def test_mamba_ssms_tail_dropping_conv_costs_delay():
-    """Why `Mamba` pads the conv on the left: written as in mamba_ssm (both sides padded, `[..., :-(k - 1)]` for its
-    `[..., :seqlen]`), the stream is exact but holds k - 1 frames until it knows they are not the dropped tail."""
+def test_mamba_ssms_tail_dropping_conv_streams_without_delay():
+    """mamba_ssm's short conv, both sides padded and cut back with `[..., :seqlen]`, streams like the left-padded one
+    `Mamba` uses: the dropped tail is exactly the frames its right padding brings at flush, so nothing is held."""
     class Tail(nn.Module):
         def __init__(self):
             super().__init__()
             self.conv = nn.Conv1d(4, 4, 4, padding=3, groups=4)
 
         def forward(self, x):
-            return self.conv(x)[..., :-3]
+            seqlen = x.shape[-1]
+            return self.conv(x)[..., :seqlen]
 
     class Left(Tail):
         def forward(self, x):
             return F.conv1d(F.pad(x, (3, 0)), self.conv.weight, self.conv.bias, groups=4)
 
     x = torch.randn(2, 4, 30)
-    for model, frames in ((Tail(), [0, 0, 0, 1, 1]), (Left(), [1, 1, 1, 1, 1])):
+    for model in (Tail(), Left()):
         res, _ = assert_streams_equal(model, x)
         run = res.runner()
-        assert [run.feed(x[..., i:i + 1].double()).shape[-1] for i in range(5)] == frames
+        assert [run.feed(x[..., i:i + 1].double()).shape[-1] for i in range(5)] == [1] * 5
+        assert [(s.role, s.max_frames) for s in res.state_specs if s.max_frames] == [("fifo", 3)]
 
 
 def test_quantized_mamba_streams_within_a_quantization_step():

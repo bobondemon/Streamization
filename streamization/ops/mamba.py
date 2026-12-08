@@ -12,10 +12,9 @@ a checkpoint trained with it gives the same function here, up to float rounding.
 `Mamba` mirrors `mamba_ssm.Mamba` (v1, `mamba_ssm/modules/mamba_simple.py`): the same constructor arguments, parameter
 names and initialisation, so its state dict loads. Written for the tool, it differs in form only:
 
-* the short conv pads the left only, where mamba_ssm pads both sides and drops the tail (`conv1d(x)[..., :seqlen]`). Same
-  output; but a dropped tail makes the stream hold that many frames until it knows they are not the last ones, a delay of
-  `d_conv - 1` frames for a conv that is causal anyway;
-* the in / x projections are split with slices (the tool refuses `split` / `chunk`), and no einops;
+* the short conv pads the left only, where mamba_ssm pads both sides and cuts back with `conv1d(x)[..., :seqlen]`. Same
+  output, and the tool streams both without delay (the dropped frames are those the right padding brings at flush);
+* the in / x projections are split with slices, and no einops (fx cannot trace it);
 * there is no `inference_params` / `step()`: streaming is what `streamize` builds from this forward.
 
 The cost is memory offline: the scan materialises h, `d_state` values per channel and frame, where the CUDA kernel keeps it in

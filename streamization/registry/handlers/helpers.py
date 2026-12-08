@@ -47,6 +47,25 @@ def const_spec(ctx: NodeCtx, **extra) -> TemporalSpec:
     return spec
 
 
+def length_slice_spec(ctx: NodeCtx, src: Node, t: int, stop, rest_index=None) -> TemporalSpec:
+    """x[..., :n] along time where n is the time length of a tensor (`y.shape[t]`, `y.size(t)`, ATen `sym_size`), as in
+    `conv(y)[..., :y.shape[-1]]`. When the two probe runs drop the same number of frames c, it is the constant crop
+    `x[..., :-c]` (CROP_TAIL, c >= 0). That holds for every length only if neither tensor was resampled on the way, which
+    the analysis checks (`analysis._check_length_slice`). A bound computed from a length (n - 2, n // 2) stays refused."""
+    info = ctx.info(stop) if isinstance(stop, Node) else None
+    read = info.spec.extra.get("length_of") if info is not None and info.spec is not None else None
+    if read is None:
+        raise ctx.err("slicing the time axis with a dynamic (data-dependent) bound is not streamable")
+    out_t = ctx.out_time_dim
+    if out_t is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in slice")
+    crops = {ctx.in_shape(src, run)[t] - getattr(ctx.runs, run)[out_t] for run in ("base", "longer")}
+    if len(crops) != 1 or min(crops) < 0:
+        raise ctx.err(f"slices the time axis to the length of '{read}', which is not a constant number of frames shorter")
+    return TemporalSpec(Kind.CROP_TAIL, time_dim=t, crop=crops.pop(), out_time_dim=out_t,
+                        extra={"rest_index": rest_index, "length_of": read})
+
+
 def elementwise_spec(ctx: NodeCtx, tensors: Optional[list] = None, check_align: bool = True) -> TemporalSpec:
     """Pointwise op over any number of (broadcasting) tensor inputs."""
     ta = ctx.time_args() if tensors is None else [(a, ctx.in_time(a)) for a in tensors if ctx.in_time(a) is not None]
