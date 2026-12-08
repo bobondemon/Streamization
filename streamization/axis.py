@@ -327,7 +327,10 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
         ctx = registry.NodeCtx(node, gm, infos, runs[node.name])
         # dynamic-length ints may only feed view/reshape/expand
         zero_h0 = framewise_zero_h0(node)
-        for a in ctx.arg_nodes():
+        dyn_err = None          # a slice to a tensor's length may use it; its handler decides (helpers.length_slice_spec)
+        is_slice = node.op == "call_function" and (node.target is operator.getitem or
+                                                    getattr(node.target, "__name__", "").startswith("slice"))
+        for a in node.all_input_nodes:
             ia = infos[a.name]
             if ia.spec is not None and ia.spec.extra.get("dyn_time"):
                 is_int_result = runs[node.name].base is None
@@ -336,7 +339,9 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
                       (is_int_result and getattr(node.target, "__name__", "") in _DYN_OK_INT_FNS))) or \
                      node.op == "output" or zero_h0
                 if not ok:
-                    raise UnsupportedOpError(node.name, f"uses the dynamic time length from '{a.name}' (only view/reshape/expand may)")
+                    dyn_err = dyn_err or UnsupportedOpError(node.name, f"uses the dynamic time length from '{a.name}' (only view/reshape/expand may)")
+                    if not is_slice:
+                        raise dyn_err
             is_tuple_select = node.op == "call_function" and node.target is operator.getitem and ia.spec is not None \
                 and ia.spec.extra.get("outputs") is not None
             if ia.spec is not None and ia.spec.extra.get("final_state") and node.op != "output" and not is_tuple_select:
@@ -349,6 +354,8 @@ def classify_graph(gm: fx.GraphModule, example_input, time_dim: int = -1, batch_
             raise
         if runs[node.name].error is not None:
             raise runs[node.name].error from None
+        if dyn_err is not None and not spec.extra.get("length_of"):
+            raise dyn_err
         _propagate_fold(spec, ctx)
         if zero_h0 and spec.kind is Kind.CONST:
             spec.extra["zero_h0"] = True        # sized by the chunk: rebuilt from the live length in every call

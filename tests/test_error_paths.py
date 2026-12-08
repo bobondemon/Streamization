@@ -117,6 +117,11 @@ _HOSTILE = {
     "sdpa_full": lambda x: _sdpa(x, causal=False),
     "retention": lambda x: _retention(x, parallel=False),
     "retention_parallel": lambda x: _retention(x, parallel=True),
+    "split_channels": lambda x: x * x.split(1, 1)[0],
+    "unbind_channels": lambda x: x + x.unbind(1)[-1].unsqueeze(1),
+    "chunk_over_time": lambda x: x.chunk(2, -1)[0],
+    "length_slice": lambda x: F.pad(x, (1, 2))[..., : x.shape[-1]],        # cut back to the input length: a constant crop
+    "length_slice_resampled": lambda x: x[..., : F.interpolate(F.avg_pool1d(x, 2), scale_factor=2).shape[-1]],  # crop T % 2
     "gated_scan": lambda x: _gated_scan(x, lagged=False),
     "gated_scan_lagged_decay": lambda x: _gated_scan(x, lagged=True),
     "sdpa_causal": lambda x: _sdpa(x, causal=True),

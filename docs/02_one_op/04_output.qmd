@@ -48,12 +48,13 @@ title: "2-4 | 輸出變長或變短時記什麼"
 |---|---|---|
 | upsample | 沒有, 複製完就定了, 也都會留下 | 不用記 |
 | `x[..., c:]` | 前 $c$ 個 frame, 會被裁掉 | 待丟 $c$ |
-| `x[..., :-c]` | 最後 $c$ 個 frame, 但不知道哪幾個 frame 是最後 | 暫扣 $c$ 個 frame |
+| `x[..., :-c]` | 最後 $c$ 個 frame, 但不知道哪幾個 frame 是最後 | 暫扣 $c$ 個 frame, 扣掉 flush 才算得出的 |
 | transposed conv | 還沒加完的 frame; 兩端各 $p$ 個 frame 會被裁掉 | 尾巴、待丟 $p$, 有時要暫扣 |
 
 變長不一定要記東西, upsample 收到一個 frame 就吐 $f$ 個 frame. 兩種 crop 則各差一個問題.
 拿 1 到 8 切成 5+3 來看, `x[..., 2:]` 第一次吐 `3 4 5`, 待丟從 2 變 0; 第二次吐 `6 7 8`.
 `x[..., :-2]` 第一次只吐 `1 2 3`, 扣住 `4 5`; 第二次吐 `4 5 6`, 扣住 `7 8`; flush 時才確定 `7 8` 是最後兩個 frame, 丟掉.
+如果要裁的 frame 本來就要到 flush 才算得出來, 就不必扣. 例如 `conv(x, padding=1)[..., :-1]`, conv 最後 1 個 frame 輸出要用到右邊補的 0, 那個 frame 要到 flush 才有, 丟掉的正是它, 所以 forward 時一個 frame 也不用扣.
 
 ## 走一次 transposed conv
 
@@ -155,7 +156,7 @@ def emit_convt(self, n, info):
     self.env[n] = self.g.call_module(bname, (y, *bias_args))               # 最後才加 bias
 ```
 
-`tau` 就是 $w - s$. 兩種 crop 用的是同樣的做法, 待丟在 `emit_crop_head`, 暫扣在 `emit_crop_tail`.
+`tau` 就是 $w - s$. 兩種 crop 用的是同樣的做法, 待丟在 `emit_crop_head`, 暫扣在 `emit_crop_tail`. 要扣幾個 frame 由 `streamization/analysis.py` 的 `_flush_lb` 決定, 它往上數 flush 一定會補出幾個 frame.
 
 ## 常見誤解: 不用看未來, 就能馬上吐
 

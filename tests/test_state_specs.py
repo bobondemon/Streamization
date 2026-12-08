@@ -101,14 +101,14 @@ EXPECTED = {
     Fifo: [("s0_c_fifo", "c", "fifo", 2, BT, F32, 1, 0.0, 1, 2, 8)],
     Head: [("s0_getitem_drop", "getitem", "drop", 0, ("T",), I8, 3, 0.0, 0, 3, 1)],
     TailHold: [("s0_c_fifo", "c", "fifo", 2, BT, F32, 1, 0.0, 2, 2, 8),
-               ("s1_getitem_hold", "getitem", "hold", 2, BT, F32, 0, 0.0, 2, 2, 8)],
+               ("s1_getitem_hold", "getitem", "hold", 2, BT, F32, 0, 0.0, 1, 1, 8)],    # the conv's padding=1 brings one at flush
     Convt: [("s0_c_tail", "c", "tail", 2, BT, F32, 2, 0.0, 2, 2, 8),
             ("s1_c_drop", "c", "drop", 0, ("T",), I8, 1, 0.0, 0, 1, 1)],
     Sync: [("s0_pad_fifo", "pad", "fifo", 2, BT, F32, 2, 0.0, 0, 0, 8),
            ("s1_a_fifo", "a", "fifo", 2, BT, F32, 1, 0.0, 2, 2, 8),
-           ("s2_getitem_hold", "getitem", "hold", 2, BT, F32, 0, 0.0, 2, 2, 8),
+           ("s2_getitem_hold", "getitem", "hold", 2, BT, F32, 0, 0.0, 1, 1, 8),
            ("s3_b_fifo", "b", "fifo", 2, BT, F32, 2, 0.0, 4, 4, 8),
-           ("s4_add_sync_getitem", "add", "sync", 2, BT, F32, 0, 0.0, 1, 1, 8)],
+           ("s4_add_sync_getitem", "add", "sync", 2, BT, F32, 0, 0.0, 2, 2, 8)],    # the frame the hold no longer keeps
     Pool: [("s0_p_fifo", "p", "fifo", 2, BT, F32, 1, -math.inf, 2, 2, 8)],
     PadValue: [("s0_pad_fifo", "pad", "fifo", 2, BT, F32, 2, 1.5, 0, 0, 8),
                ("s1_c_fifo", "c", "fifo", 2, BT, F32, 0, 0.0, 2, 2, 8)],

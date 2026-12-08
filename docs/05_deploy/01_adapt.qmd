@@ -101,13 +101,13 @@ digraph {
 
 GTCRN 也是語音降噪模型, 但它不吃波形, 吃的是 STFT (把波形每 256 個取樣點變成一個頻譜 frame 的轉換) 之後的頻譜, 形狀是 (batch, 257 個頻率, $T$, 實部與虛部). 官方的推論程式本來就把 STFT 與反轉換放在模型外面, 所以它的膠水是現成的.
 
-官方的 module 交給 `streamize`, 報的是 `RuntimeError: Tensor type unknown to einops`. 它用了 `einops.rearrange` 這個第三方函式, tracing 的替身它不認得. adapter (`GTCRNStreamable`) 照官方的模組名稱與參數名稱重寫一次, 讓官方的權重檔直接載得進來, 只改四個工具處理不了的寫法, 每一個都是等價的:
+官方的 module 交給 `streamize`, 報的是 `RuntimeError: Tensor type unknown to einops`. 它用了 `einops.rearrange` 這個第三方函式, tracing 的替身它不認得. adapter (`GTCRNStreamable`) 照官方的模組名稱與參數名稱重寫一次, 讓官方的權重檔直接載得進來, 只改四個當時工具處理不了的寫法, 每一個都是等價的:
 
 | 官方寫法 | 改成 | 單獨交給工具時 |
 |---|---|---|
 | 沿頻率軸的 `nn.Unfold` | 權重是 one-hot 的 depthwise conv | `unfold is not supported` |
 | `einops.rearrange` | `stack`、`transpose`、`flatten` | einops 不認得 tracing 的替身 |
-| `torch.chunk` 切一半 | 用固定的一半長度切片 | `split/chunk/unbind are not supported` |
+| `torch.chunk` 切一半 | 用固定的一半長度切片 | 當時是 `split/chunk/unbind are not supported`, 沿 channel 切現在已經支援 |
 | 用 `x.shape[0]` 建全 0 的 RNN 初始 state | 不給, `nn.GRU` 自己補 0 | `unknown function zeros` |
 
 這四個都不是串流的問題, 只是工具沒學過的寫法. 改寫成它已經會的 op, 比教它新的 op ([4-12](../04_automation/12_extend.qmd)) 省事, 也不必再證明新的規則是對的.

@@ -9,7 +9,8 @@ that breaks. What varies:
   * batch 1..3, channels 1..4, length 30..150 (rarely a multiple of the cumulative stride);
   * layers: conv (stride / padding / dilation), max / avg pool, same-length residual branch,
     causal conv, crop, activation, transposed conv, upsample, GRU, a cross-band block (time folded into
-    the batch, a conv and an einsum along the channels of every frame), multi-scale retention, a Mamba block;
+    the batch, a conv and an einsum along the channels of every frame), multi-scale retention, a Mamba block, a conv cut back to the input length
+    (`[..., :x.shape[-1]]`), a GLU written with chunk;
   * one or two outputs (the second tapped from the middle of the net, at another rate).
 """
 import hypothesis.strategies as st
@@ -102,6 +103,29 @@ class RetWrap(nn.Module):
         return self.r(x.transpose(1, 2)).transpose(1, 2)
 
 
+class PadCut(nn.Module):
+    """mamba_ssm's short conv: padded on both sides, then cut back to the input length with a length read off the input."""
+
+    def __init__(self, c, k, p):
+        super().__init__()
+        self.conv = nn.Conv1d(c, c, k, padding=p)
+
+    def forward(self, x):
+        return self.conv(x)[..., : x.shape[-1]]
+
+
+class Glu(nn.Module):
+    """A gated linear unit written with chunk along the channels: a tuple of two pieces, both frame-wise."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.proj = nn.Conv1d(c, 2 * c, 1)
+
+    def forward(self, x):
+        a, b = self.proj(x).chunk(2, dim=1)
+        return a * torch.sigmoid(b)
+
+
 class MambaWrap(nn.Module):
     """(B, C, T) -> a Mamba block over time (selective scan, a decay per frame) -> (B, C, T)."""
 
@@ -131,7 +155,7 @@ def layer_specs(draw, family):
     for _ in range(draw(st.integers(1, 6))):
         kinds = ["conv", "conv", "pool", "branch", "act", "crop"]
         if family == "1d":
-            kinds += ["causal", "gru", "attn", "crossband", "ret", "mamba"]
+            kinds += ["causal", "gru", "attn", "crossband", "ret", "mamba", "padcut", "glu"]
         if s >= 2 and family == "1d":
             kinds += ["convt", "up"]
         kind = draw(st.sampled_from(kinds))
@@ -170,6 +194,11 @@ def layer_specs(draw, family):
             specs.append(("ret", draw(st.sampled_from([0.5, 0.9, 0.99, 1.0]))))
         elif kind == "mamba":
             specs.append(("mamba", draw(st.integers(1, 3)), draw(st.integers(1, 4))))
+        elif kind == "padcut":
+            k = draw(st.integers(1, 5))
+            specs.append(("padcut", k, draw(st.integers(k // 2, k + 1))))     # 2p >= k - 1: never shorter than the input
+        elif kind == "glu":
+            specs.append(("glu",))
     return specs
 
 
@@ -209,6 +238,10 @@ def _build_layer(spec, c, family):
         return RetWrap(c, spec[1])
     if kind == "mamba":
         return MambaWrap(c, spec[1], spec[2])
+    if kind == "padcut":
+        return PadCut(c, spec[1], spec[2])
+    if kind == "glu":
+        return Glu(c)
     return GRUWrap(c)
 
 

@@ -112,7 +112,7 @@
   "torch._ops.aten.aten::ceil.int": "elementwisespec",
   "torch._ops.aten.aten::celu": "elementwisespec",
   "torch._ops.aten.aten::channel_shuffle": "forbidden(reason='ChannelShuffle not supported')",
-  "torch._ops.aten.aten::chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.aten::chunk": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.aten::clamp": "elementwisespec",
   "torch._ops.aten.aten::clamp.Tensor": "elementwisespec",
   "torch._ops.aten.aten::clamp_": "inplace",
@@ -495,11 +495,11 @@
   "torch._ops.aten.aten::sort.str": "forbidden(reason='sort is not supported')",
   "torch._ops.aten.aten::sort.values": "forbidden(reason='sort is not supported')",
   "torch._ops.aten.aten::sort.values_stable": "forbidden(reason='sort is not supported')",
-  "torch._ops.aten.aten::split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
-  "torch._ops.aten.aten::split.Tensor": "forbidden(reason='split/chunk/unbind are not supported in v1')",
-  "torch._ops.aten.aten::split.sizes": "forbidden(reason='split/chunk/unbind are not supported in v1')",
-  "torch._ops.aten.aten::split.str": "forbidden(reason='split/chunk/unbind are not supported in v1')",
-  "torch._ops.aten.aten::split_with_sizes": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.aten::split": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.aten::split.Tensor": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.aten::split.sizes": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.aten::split.str": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.aten::split_with_sizes": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.aten::sqrt": "elementwisespec",
   "torch._ops.aten.aten::sqrt.Scalar": "elementwisespec",
   "torch._ops.aten.aten::sqrt.complex": "elementwisespec",
@@ -564,7 +564,7 @@
   "torch._ops.aten.aten::true_divide.Tensor": "elementwisespec",
   "torch._ops.aten.aten::trunc": "elementwisespec",
   "torch._ops.aten.aten::type_as": "elementwisespec",
-  "torch._ops.aten.aten::unbind.int": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.aten::unbind.int": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.aten::unflatten.int": "layoutspec",
   "torch._ops.aten.aten::unfold": "unfold",
   "torch._ops.aten.aten::unsqueeze": "layoutspec",
@@ -639,7 +639,7 @@
   "torch._ops.aten.packet.aten::ceil": "elementwisespec",
   "torch._ops.aten.packet.aten::celu": "elementwisespec",
   "torch._ops.aten.packet.aten::channel_shuffle": "forbidden(reason='ChannelShuffle not supported')",
-  "torch._ops.aten.packet.aten::chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.packet.aten::chunk": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.packet.aten::clamp": "elementwisespec",
   "torch._ops.aten.packet.aten::clamp_": "inplace",
   "torch._ops.aten.packet.aten::clamp_max": "elementwisespec",
@@ -795,8 +795,8 @@
   "torch._ops.aten.packet.aten::softplus": "elementwisespec",
   "torch._ops.aten.packet.aten::softshrink": "elementwisespec",
   "torch._ops.aten.packet.aten::sort": "forbidden(reason='sort is not supported')",
-  "torch._ops.aten.packet.aten::split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
-  "torch._ops.aten.packet.aten::split_with_sizes": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.packet.aten::split": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
+  "torch._ops.aten.packet.aten::split_with_sizes": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch._ops.aten.packet.aten::sqrt": "elementwisespec",
   "torch._ops.aten.packet.aten::square": "elementwisespec",
   "torch._ops.aten.packet.aten::squeeze": "layoutspec",
@@ -820,7 +820,7 @@
   "torch._ops.aten.packet.aten::true_divide": "elementwisespec",
   "torch._ops.aten.packet.aten::trunc": "elementwisespec",
   "torch._ops.aten.packet.aten::type_as": "elementwisespec",
-  "torch._ops.aten.packet.aten::unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch._ops.aten.packet.aten::unbind": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=False)",
   "torch._ops.aten.packet.aten::unflatten": "layoutspec",
   "torch._ops.aten.packet.aten::unfold": "unfold",
   "torch._ops.aten.packet.aten::unsqueeze": "layoutspec",
@@ -880,7 +880,7 @@
   "torch.bmm": "forbidden(reason='bmm mixes batch/time; use matmul with time as a batch dim')",
   "torch.cat": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=True)",
   "torch.ceil": "elementwisespec",
-  "torch.chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.chunk": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch.clamp": "elementwisespec",
   "torch.clip": "elementwisespec",
   "torch.clone": "elementwisespec",
@@ -1007,7 +1007,7 @@
   "torch.sin": "elementwisespec",
   "torch.softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.sort": "forbidden(reason='sort is not supported')",
-  "torch.split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.split": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "torch.sqrt": "elementwisespec",
   "torch.square": "elementwisespec",
   "torch.squeeze": "layoutspec",
@@ -1026,7 +1026,7 @@
   "torch.topk": "forbidden(reason='topk is not supported')",
   "torch.transpose": "layoutspec",
   "torch.true_divide": "elementwisespec",
-  "torch.unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "torch.unbind": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=False)",
   "torch.unsqueeze": "layoutspec",
   "torch.var": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "torch.var_mean": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
@@ -1315,8 +1315,7 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dimop(allownone=False, defaultdim=-1, dimname='dim', dimpos=2, iscat=False)": [
@@ -1348,8 +1347,39 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
+   ]
+  ],
+  "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=False)": [
+   "dimop.<locals>.h",
+   [
+    [
+     "allownone",
+     false
+    ],
+    [
+     "defaultdim",
+     0
+    ],
+    [
+     "dimname",
+     "dim"
+    ],
+    [
+     "dimpos",
+     1
+    ],
+    [
+     "iscat",
+     false
+    ]
+   ],
+   [
+    "_dim_op.<locals>.h.<locals>.<listcomp>",
+    "dynamic dim argument",
+    "operates along the time axis (not streamable)",
+    "outputs",
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=True)": [
@@ -1381,8 +1411,39 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
+   ]
+  ],
+  "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)": [
+   "dimop.<locals>.h",
+   [
+    [
+     "allownone",
+     false
+    ],
+    [
+     "defaultdim",
+     0
+    ],
+    [
+     "dimname",
+     "dim"
+    ],
+    [
+     "dimpos",
+     2
+    ],
+    [
+     "iscat",
+     false
+    ]
+   ],
+   [
+    "_dim_op.<locals>.h.<locals>.<listcomp>",
+    "dynamic dim argument",
+    "operates along the time axis (not streamable)",
+    "outputs",
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)": [
@@ -1414,8 +1475,7 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=True)": [
@@ -1447,8 +1507,7 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)": [
@@ -1480,8 +1539,7 @@
     "dynamic dim argument",
     "operates along the time axis (not streamable)",
     "outputs",
-    "reduction over all dims (including time) is not streamable",
-    "tensors"
+    "reduction over all dims (including time) is not streamable"
    ]
   ],
   "dynamicpertensor": [
@@ -1852,16 +1910,6 @@
    ],
    []
   ],
-  "forbidden(reason='split/chunk/unbind are not supported in v1')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "split/chunk/unbind are not supported in v1"
-    ]
-   ],
-   []
-  ],
   "forbidden(reason='stft over time is not supported in v1')": [
    "forbidden.<locals>.h",
    [
@@ -1961,6 +2009,7 @@
     "rank",
     "rest_index",
     "shape_of",
+    "shape_src",
     "slicing the time axis with a dynamic (data-dependent) bound is not streamable",
     "slicing the time axis with both start and stop is not supported",
     "strided slicing on the time axis is not supported",
@@ -2536,8 +2585,7 @@
    [],
    [
     "_stack.<locals>.<genexpr>",
-    "stack inserts a new axis at `dim` instead of joining along one, so no `dim` is along time: the\n    right-aligned time positions of the inputs and the output are all that must agree.",
-    "tensors"
+    "stack inserts a new axis at `dim` instead of joining along one, so no `dim` is along time: the\n    right-aligned time positions of the inputs and the output are all that must agree."
    ]
   ],
   "unfold": [
@@ -2630,7 +2678,7 @@
   "atan2": "elementwisespec",
   "bool": "elementwisespec",
   "ceil": "elementwisespec",
-  "chunk": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "chunk": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "clamp": "elementwisespec",
   "clamp_": "elementwisespec",
   "clip": "elementwisespec",
@@ -2719,7 +2767,7 @@
   "size": "size",
   "softmax": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=1, iscat=False)",
   "sort": "forbidden(reason='sort is not supported')",
-  "split": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "split": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=2, iscat=False)",
   "sqrt": "elementwisespec",
   "square": "elementwisespec",
   "squeeze": "layoutspec",
@@ -2740,7 +2788,7 @@
   "true_divide": "elementwisespec",
   "type": "elementwisespec",
   "type_as": "elementwisespec",
-  "unbind": "forbidden(reason='split/chunk/unbind are not supported in v1')",
+  "unbind": "dimop(allownone=False, defaultdim=0, dimname='dim', dimpos=1, iscat=False)",
   "unflatten": "layoutspec",
   "unfold": "unfold",
   "unsqueeze": "layoutspec",

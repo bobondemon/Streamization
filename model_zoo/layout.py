@@ -71,6 +71,7 @@ def layout_crop_causal_idiom():
 
 @register("layout_crop_head_and_tail_chain", randn(1, 2, 40), tags={"layout", "crop"})
 def layout_crop_head_and_tail_chain():
+    """The conv's crop drops one frame more than its right padding brings at flush, so one frame is held."""
     class M(nn.Module):
         def __init__(self):
             super().__init__()
@@ -78,7 +79,7 @@ def layout_crop_head_and_tail_chain():
 
         def forward(self, x):
             y = x[..., 3:]
-            y = self.c(y)[..., :-1] + x[..., 3:][..., :-1]
+            y = self.c(y)[..., :-2] + x[..., 3:][..., :-2]
             return y[:, :1, 1:][..., :-2]
     return M()
 

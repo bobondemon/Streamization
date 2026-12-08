@@ -10,7 +10,7 @@ from torch.fx import Node
 from ...errors import AxisTrackingError
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import const_spec, elementwise_spec, layout_spec, norm_dim, single_time_input, tensor_rank
+from .helpers import const_spec, elementwise_spec, layout_spec, length_slice_spec, norm_dim, single_time_input, tensor_rank
 from .names import _INT_ARITH_FNS, _VIEW_METHODS
 from ..tables import P_FALLBACK
 
@@ -40,6 +40,8 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
     if spec_in.extra.get("shape_of") is not None:
         tdim = spec_in.extra["shape_of"]
         dyn = tdim is not None and (not isinstance(idx, int) or norm_dim(idx, spec_in.extra["rank"]) == tdim)
+        if dyn and isinstance(idx, int):          # the time length itself, read off a tensor's shape
+            return const_spec(ctx, dyn_time=True, length_of=spec_in.extra.get("shape_src"))
         return const_spec(ctx, dyn_time=dyn)
     if spec_in.kind is Kind.CONST and spec_in.extra.get("dyn_time"):
         return const_spec(ctx, dyn_time=True)
@@ -82,6 +84,8 @@ def _getitem(ctx: NodeCtx) -> TemporalSpec:
     if not isinstance(time_item, slice):
         raise ctx.err("unsupported index on the time axis")
     st, sp, step = time_item.start, time_item.stop, time_item.step
+    if isinstance(sp, Node) and st in (None, 0) and step in (None, 1):
+        return length_slice_spec(ctx, base, t, sp, rest_index)
     if any(isinstance(v, Node) for v in (st, sp, step)):
         raise ctx.err("slicing the time axis with a dynamic (data-dependent) bound is not streamable")
     if step not in (None, 1):
@@ -109,7 +113,7 @@ def _getattr(ctx: NodeCtx) -> TemporalSpec:
     if attr == "shape":
         t = ctx.in_time(base)
         rank = tensor_rank(ctx.in_shape(base))
-        return const_spec(ctx, shape_of=t, rank=rank)
+        return const_spec(ctx, shape_of=t, rank=rank, shape_src=base.name)
     if attr in ("dtype", "device", "ndim", "is_cuda"):
         return const_spec(ctx)
     if attr in ("values", "indices"):              # the named fields of max / min / median (dim) results
@@ -129,8 +133,10 @@ def _size(ctx: NodeCtx) -> TemporalSpec:
         return const_spec(ctx)
     rank = tensor_rank(ctx.in_shape(base))
     if d is None:
-        return const_spec(ctx, shape_of=t, rank=rank)
-    return const_spec(ctx, dyn_time=norm_dim(d, rank) == t)
+        return const_spec(ctx, shape_of=t, rank=rank, shape_src=base.name)
+    if norm_dim(d, rank) == t:
+        return const_spec(ctx, dyn_time=True, length_of=base.name)
+    return const_spec(ctx, dyn_time=False)
 
 
 def _int_arith(ctx: NodeCtx) -> TemporalSpec:

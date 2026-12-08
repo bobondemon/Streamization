@@ -16,7 +16,7 @@ from .context import NodeCtx
 from .helpers import (bind_args, const_spec, elementwise_spec, forbidden, layout_spec, norm_dim,
                       single_time_input, tensor_rank)
 from .names import (_BINARY_FNS, _BINARY_METHODS, _LAYOUT_FNS, _LAYOUT_METHODS,
-                    _REDUCE_FNS, _REDUCE_METHODS, _UNARY_FNS, _UNARY_METHODS,
+                    _REDUCE_FNS, _REDUCE_METHODS, _SPLIT_FNS, _SPLIT_METHODS, _UNARY_FNS, _UNARY_METHODS,
                     _UNARY_MODULES)
 from ..tables import P_FALLBACK
 from ...ops.gated_scan import GATED_SCAN_OPS
@@ -24,11 +24,20 @@ from ...ops.linear_scan import LINEAR_SCAN_OPS
 from torch.fx import Node
 
 
+def _tensor_list(ctx: NodeCtx) -> list:
+    """The tensors of cat / stack. A tuple node passed whole (`torch.cat(x.chunk(2, 1))`) is refused: its pieces are
+    tracked one getitem at a time."""
+    tensors = ctx.node.args[0] if len(ctx.node.args) > 0 else ctx.node.kwargs["tensors"]
+    if isinstance(tensors, Node):
+        raise ctx.err(f"takes the tuple '{tensors.name}' whole; index its pieces first")
+    return list(tensors)
+
+
 def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_cat: bool = False, default_dim=None):
     """`default_dim` is the op's own default when the argument is omitted (ATen `glu` / `cat`)."""
     def h(ctx: NodeCtx) -> TemporalSpec:
         if is_cat:
-            tensors = list(ctx.node.args[0]) if len(ctx.node.args) > 0 else list(ctx.node.kwargs["tensors"])
+            tensors = _tensor_list(ctx)
             ta = [(x, ctx.in_time(x)) for x in tensors if isinstance(x, Node) and ctx.in_time(x) is not None]
         else:
             tensors = None
@@ -50,7 +59,8 @@ def _dim_op(dim_pos: int, allow_none: bool = False, dim_name: str = "dim", is_ca
                 raise ctx.err("dynamic dim argument")
             if norm_dim(dd, rank) == t:
                 raise ctx.err("operates along the time axis (not streamable)")
-        if isinstance(ctx.runs.time_dim, tuple):        # max / min / median with a dim: (values, indices), both frame-wise
+        if isinstance(ctx.runs.time_dim, tuple):        # max / min / median with a dim: (values, indices); split / chunk /
+                                                        # unbind: one output per piece; all frame-wise
             spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=ctx.runs.time_dim[0])
             spec.extra["outputs"] = list(ctx.runs.time_dim)
             return spec
@@ -117,7 +127,7 @@ def _gated_scan(ctx: NodeCtx) -> TemporalSpec:
 def _stack(ctx: NodeCtx) -> TemporalSpec:
     """stack inserts a new axis at `dim` instead of joining along one, so no `dim` is along time: the
     right-aligned time positions of the inputs and the output are all that must agree."""
-    tensors = list(ctx.node.args[0]) if len(ctx.node.args) > 0 else list(ctx.node.kwargs["tensors"])
+    tensors = _tensor_list(ctx)
     if not any(isinstance(x, Node) and ctx.in_time(x) is not None for x in tensors):
         return const_spec(ctx)
     return elementwise_spec(ctx, tensors, check_align=True)
@@ -454,6 +464,10 @@ def install(reg) -> None:
         reg.function(f, _dim_op(pos))
     for m, pos in _REDUCE_METHODS.items():
         reg.method(m, _dim_op(pos))
+    for f, pos in _SPLIT_FNS.items():
+        reg.function(f, _dim_op(pos, default_dim=0))
+    for m, pos in _SPLIT_METHODS.items():
+        reg.method(m, _dim_op(pos, default_dim=0))
     for f in (torch.cat, torch.concat):
         reg.function(f, _dim_op(1, is_cat=True))
     reg.function(torch.stack, _stack)

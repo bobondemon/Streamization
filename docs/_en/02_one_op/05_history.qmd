@@ -186,7 +186,7 @@ Nor can it be written as a `cumsum` followed by an exponential, which needs $e^{
 The input and the decay are two tensors that move with time. `gated_scan` first stacks them into one with `torch.stack` and hands that to the op. If the two arrive at different times, the stack aligns them, a question of merging branches for [chapter 3](../03_network/index.qmd), and the op itself still has a single time input.
 
 The ready-made layer is `Mamba`, with the parameter names and initialization of `mamba_ssm.Mamba`, so a checkpoint loads as it is. Unlike retention trained in chunks, the CUDA kernel of mamba_ssm computes this very recurrence, so the loaded weights give the same function here.
-Its short conv pads the left only. mamba_ssm pads both sides and drops the tail, and then the stream has to [hold](04_output.qmd#def-hold) `d_conv - 1` frames until it knows they are not the dropped tail, waiting that long for nothing.
+Its short conv pads the left only. mamba_ssm pads both sides and cuts back with `[..., :seqlen]`; the `d_conv - 1` frames it drops are exactly those the right padding computes at flush, so nothing needs a [hold](04_output.qmd#def-hold) either, and both forms stream equally fast.
 
 ## Common misconception: causal attention only looks at the past, so it can stream
 

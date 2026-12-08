@@ -58,11 +58,14 @@ _REDUCE_METHODS = {
     "cumprod": 1, "logsumexp": 1, "argmax": 1, "argmin": 1, "softmax": 1, "log_softmax": 1, "flip": 1,
     "roll": 2, "norm": 2, "any": 1, "all": 1, "median": 1, "diff": 2,
 }
+# split / chunk / unbind: frame-wise off the time axis (a tuple of outputs, each with its time axis); along it they
+# depend on the length and stay refused. Position of `dim`, whose default is 0.
+_SPLIT_FNS = {torch.split: 2, torch.chunk: 2, torch.unbind: 1}
+_SPLIT_METHODS = {"split": 2, "chunk": 2, "unbind": 1}
 _FORBIDDEN_FNS = {
     torch.bmm: "bmm mixes batch/time; use matmul with time as a batch dim",
     F.multi_head_attention_forward: "attention over the time axis is not streamable",
-    torch.split: "split/chunk/unbind are not supported in v1", torch.chunk: "split/chunk/unbind are not supported in v1",
-    torch.unbind: "split/chunk/unbind are not supported in v1", torch.arange: "arange over a dynamic length",
+    torch.arange: "arange over a dynamic length",
     F.adaptive_avg_pool1d: "adaptive pooling is not streamable", F.adaptive_max_pool1d: "adaptive pooling is not streamable",
     F.adaptive_avg_pool2d: "adaptive pooling is not streamable", F.adaptive_max_pool2d: "adaptive pooling is not streamable",
     F.fold: "fold/unfold are not supported", F.unfold: "fold/unfold are not supported",
@@ -70,9 +73,7 @@ _FORBIDDEN_FNS = {
     torch.istft: "istft is not supported in v1", torch.gather: "gather/scatter are not supported",
     torch.sort: "sort is not supported", torch.topk: "topk is not supported",
 }
-_FORBIDDEN_METHODS = {"split": "split/chunk/unbind are not supported in v1", "chunk": "split/chunk/unbind are not supported in v1",
-                      "unbind": "split/chunk/unbind are not supported in v1",
-                      "sort": "sort is not supported", "topk": "topk is not supported", "gather": "gather is not supported",
+_FORBIDDEN_METHODS = {"sort": "sort is not supported", "topk": "topk is not supported", "gather": "gather is not supported",
                       "repeat": "repeat is not supported",
                       "repeat_interleave": "repeat_interleave is not supported", "tile": "tile is not supported",
                       "item": "item() is not supported", "tolist": "tolist() is not supported", "numpy": "numpy() is not supported"}
