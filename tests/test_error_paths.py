@@ -90,6 +90,7 @@ _HOSTILE = {
     "strided_slice": lambda x: x[..., ::2],
     "inner_slice": lambda x: x[..., 2:-2],
     "cat_along_time": lambda x: torch.cat([x, x], -1),
+    "einsum_over_time": lambda x: x * torch.einsum("bct->bc", x).unsqueeze(-1),
     # fused attention. `attention` / `causal_attention` below are built from primitives (a matmul of two
     # time-bearing operands is a T x T tensor); `sdpa_full` reads the whole sequence and `sdpa_causal` keeps an
     # unbounded KV cache. All four stay refused: only a

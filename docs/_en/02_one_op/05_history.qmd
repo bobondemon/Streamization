@@ -140,6 +140,7 @@ def window_attention(q, k, v, past, future=0, bias=None, scale=None):
 
 `F.pad` plus `unfold` is the window of 2-1, and softmax runs along the window dimension, which is pointwise as far as time is concerned. The ready-made layer is `WindowAttention` (for now it only supports batch in the first dimension).
 If a model uses `F.scaled_dot_product_attention` with a banded `attn_mask`, the tool first recognizes the band, then rewrites it into `window_attention`.
+`nn.MultiheadAttention` exported with `export_for_streaming` takes the same form, except that the mask must not be passed together with `is_causal=True`. When no attention weights are wanted, the module drops the mask and computes full causal attention, so the tool refuses it at the SDPA node.
 
 ## Common misconception: causal attention only looks at the past, so it can stream
 

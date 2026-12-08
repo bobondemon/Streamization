@@ -59,7 +59,6 @@ _REDUCE_METHODS = {
     "roll": 2, "norm": 2, "any": 1, "all": 1, "median": 1, "diff": 2,
 }
 _FORBIDDEN_FNS = {
-    torch.einsum: "einsum is not supported in v1",
     torch.bmm: "bmm mixes batch/time; use matmul with time as a batch dim",
     F.multi_head_attention_forward: "attention over the time axis is not streamable",
     torch.split: "split/chunk/unbind are not supported in v1", torch.chunk: "split/chunk/unbind are not supported in v1",

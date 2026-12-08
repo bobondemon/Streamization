@@ -8,7 +8,8 @@ that breaks. What varies:
     with 2D convs / pools over the time axis (time_dim=2);
   * batch 1..3, channels 1..4, length 30..150 (rarely a multiple of the cumulative stride);
   * layers: conv (stride / padding / dilation), max / avg pool, same-length residual branch,
-    causal conv, crop, activation, transposed conv, upsample, GRU;
+    causal conv, crop, activation, transposed conv, upsample, GRU, a cross-band block (time folded into
+    the batch, a conv and an einsum along the channels of every frame);
   * one or two outputs (the second tapped from the middle of the net, at another rate).
 """
 import hypothesis.strategies as st
@@ -75,6 +76,21 @@ class TwoOut(nn.Module):
 _ACTS = ["relu", "tanh", "gelu", "bn", "prelu"]
 
 
+class CrossBand(nn.Module):
+    """(B, C, T): every frame on its own, time folded into the batch: a conv and an einsum along the channels."""
+
+    def __init__(self, c, k):
+        super().__init__()
+        self.conv = nn.Conv1d(1, 1, k, padding="same")
+        self.w = nn.Parameter(torch.randn(c, c) / c ** 0.5)
+
+    def forward(self, x):
+        B, C, T = x.shape
+        y = self.conv(x.transpose(1, 2).reshape(B * T, 1, C))
+        y = torch.einsum("...c,dc->...d", y, self.w)
+        return x + y.reshape(B, T, C).transpose(1, 2)
+
+
 class AttnWrap(nn.Module):
     """(B, C, T) -> windowed self-attention over time -> (B, C, T): one head, so any channel count works."""
 
@@ -93,7 +109,7 @@ def layer_specs(draw, family):
     for _ in range(draw(st.integers(1, 6))):
         kinds = ["conv", "conv", "pool", "branch", "act", "crop"]
         if family == "1d":
-            kinds += ["causal", "gru", "attn"]
+            kinds += ["causal", "gru", "attn", "crossband"]
         if s >= 2 and family == "1d":
             kinds += ["convt", "up"]
         kind = draw(st.sampled_from(kinds))
@@ -126,6 +142,8 @@ def layer_specs(draw, family):
             specs.append(("gru",))
         elif kind == "attn":
             specs.append(("attn", draw(st.integers(0, 6)), draw(st.integers(0, 4))))
+        elif kind == "crossband":
+            specs.append(("crossband", draw(st.integers(1, 4))))
     return specs
 
 
@@ -159,6 +177,8 @@ def _build_layer(spec, c, family):
         return nn.Upsample(scale_factor=2)
     if kind == "attn":
         return AttnWrap(c, spec[1], spec[2])
+    if kind == "crossband":
+        return CrossBand(c, spec[1])
     return GRUWrap(c)
 
 

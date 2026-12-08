@@ -163,8 +163,8 @@
   "torch._ops.aten.aten::div_.Tensor": "inplace",
   "torch._ops.aten.aten::div_.Tensor_mode": "inplace",
   "torch._ops.aten.aten::dropout": "elementwisespec",
-  "torch._ops.aten.aten::einsum": "forbidden(reason='einsum is not supported in v1')",
-  "torch._ops.aten.aten::einsum.sublist": "forbidden(reason='einsum is not supported in v1')",
+  "torch._ops.aten.aten::einsum": "einsum",
+  "torch._ops.aten.aten::einsum.sublist": "einsum",
   "torch._ops.aten.aten::elu": "elementwisespec",
   "torch._ops.aten.aten::embedding": "embedding",
   "torch._ops.aten.aten::empty.memory_format": "constspec",
@@ -665,7 +665,7 @@
   "torch._ops.aten.packet.aten::div": "elementwisespec",
   "torch._ops.aten.packet.aten::div_": "inplace",
   "torch._ops.aten.packet.aten::dropout": "elementwisespec",
-  "torch._ops.aten.packet.aten::einsum": "forbidden(reason='einsum is not supported in v1')",
+  "torch._ops.aten.packet.aten::einsum": "einsum",
   "torch._ops.aten.packet.aten::elu": "elementwisespec",
   "torch._ops.aten.packet.aten::embedding": "embedding",
   "torch._ops.aten.packet.aten::empty": "constspec",
@@ -896,7 +896,7 @@
   "torch.diff": "dimop(allownone=False, defaultdim=None, dimname='dim', dimpos=2, iscat=False)",
   "torch.div": "elementwisespec",
   "torch.dropout": "elementwisespec",
-  "torch.einsum": "forbidden(reason='einsum is not supported in v1')",
+  "torch.einsum": "einsum",
   "torch.embedding": "embedding",
   "torch.eq": "elementwisespec",
   "torch.erf": "elementwisespec",
@@ -1489,6 +1489,33 @@
     "dynamic per-tensor quantization takes its scale from the whole sequence (time included); use static quantization or per-token dynamic quantization"
    ]
   ],
+  "einsum": [
+   "einsum",
+   [],
+   [
+    " ('",
+    "' does not match its operands (",
+    "')",
+    ")",
+    ", the probe at ",
+    "_einsum.<locals>.<genexpr>",
+    "_einsum.<locals>.<listcomp>",
+    "einsum contracts over the time axis ('",
+    "einsum equation '",
+    "einsum equation must be a constant string",
+    "einsum of more than one time-bearing operand",
+    "einsum operand of unknown rank",
+    "einsum pairs the time axis with a dim of operand ",
+    "einsum puts the time axis at dim ",
+    "einsum takes a diagonal over the time axis ('",
+    "einsum, pointwise in time when the time axis only rides along as a batch dim.\n\n    Exactly one operand may carry time, its time dim's label must occur once in it, reach the output, and meet no\n    dim of another operand other than a broadcast one of size 1. A contracted, diagonal or paired time label\n    would mix frames, and is refused. A grouped linear layer `einsum(\"...gh,gkh->...gk\", x, W)` with time in\n    the ellipsis streams; so does one with time under a letter of its own.\n    ",
+    "equation",
+    "operands",
+    "tensors",
+    "time axis lost in einsum",
+    "time_inputs"
+   ]
+  ],
   "elementwisespec": [
    "elementwisespec",
    [],
@@ -1679,16 +1706,6 @@
     [
      "reason",
      "circular pad is not streamable"
-    ]
-   ],
-   []
-  ],
-  "forbidden(reason='einsum is not supported in v1')": [
-   "forbidden.<locals>.h",
-   [
-    [
-     "reason",
-     "einsum is not supported in v1"
     ]
    ],
    []

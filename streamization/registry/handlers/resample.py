@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from ...temporal import Kind, TemporalSpec
 from .context import NodeCtx
-from .helpers import bind_args, const_spec, ntuple, single_time_input, spatial_index, tensor_rank
+from .helpers import batch_axis_spec, bind_args, const_spec, ntuple, single_time_input, spatial_index, tensor_rank
 
 
 def convt_spec(ctx, t, k, s, d, p, op, ki, recipe_args) -> TemporalSpec:
@@ -27,6 +27,9 @@ def _convt_module(nd: int):
         if len(ctx.node.args) > 1 and ctx.node.args[1] is not None or "output_size" in ctx.node.kwargs:
             raise ctx.err("ConvTranspose with explicit output_size is not supported")
         rank = tensor_rank(ctx.in_shape(a))
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         return convt_spec(ctx, t, m.kernel_size[ki], m.stride[ki], m.dilation[ki], m.padding[ki],
                            m.output_padding[ki], ki, {"type": "convt_module", "nd": nd, "target": ctx.node.target})
@@ -43,6 +46,9 @@ def _convt_fn(nd: int):
             return const_spec(ctx)
         b = bind_args(ctx, _CONVT_FN_NAMES, {"bias": None, "stride": 1, "padding": 0, "output_padding": 0, "groups": 1, "dilation": 1})
         rank = tensor_rank(ctx.in_shape(a))
+        framewise = batch_axis_spec(ctx, t, rank, nd)
+        if framewise is not None:
+            return framewise
         ki = spatial_index(ctx, t, rank, nd)
         wshape = ctx.in_shape(b["weight"])
         k = wshape[2 + ki]
@@ -53,6 +59,10 @@ def _convt_fn(nd: int):
 
 
 def upsample_spec(ctx, a, t, size, scale_factor, mode, align_corners, recipe_args) -> TemporalSpec:
+    rank = tensor_rank(ctx.in_shape(a))
+    framewise = batch_axis_spec(ctx, t, rank, rank - 2) if rank is not None else None
+    if framewise is not None:                   # size and mode act within a frame
+        return framewise
     if size is not None:
         raise ctx.err("Upsample/interpolate with explicit size is not streamable; use scale_factor")
     if mode not in ("nearest", "nearest-exact"):

@@ -136,6 +136,82 @@ def _matmul(ctx: NodeCtx) -> TemporalSpec:
     return spec
 
 
+def _einsum_labels(equation: str, ranks: list) -> tuple:
+    """Per-dim labels of every operand and of the output of an einsum `equation`.
+
+    A letter labels its dim; the dims an ellipsis covers are labelled ('...', k), k counted from the right end of
+    that ellipsis, because the ellipses of the operands broadcast right-aligned. An implicit output is torch's:
+    the ellipsis, then the letters that occur once, in alphabetical order.
+    """
+    eq = equation.replace(" ", "")
+    lhs, arrow, rhs = eq.partition("->")
+    terms = lhs.split(",")
+    if len(terms) != len(ranks):
+        raise ValueError(f"equation has {len(terms)} operands, the call {len(ranks)}")
+
+    def expand(term: str, rank: int) -> list:
+        if "..." not in term:
+            return list(term)
+        head, tail = term.split("...")
+        n = rank - len(head) - len(tail)
+        return list(head) + [("...", k) for k in reversed(range(n))] + list(tail)
+
+    ins = [expand(term, r) for term, r in zip(terms, ranks)]
+    n_ell = max([sum(isinstance(l, tuple) for l in lab) for lab in ins] + [0])
+    if not arrow:
+        letters = [c for term in terms for c in term.replace(".", "")]
+        rhs = ("..." if any("..." in term for term in terms) else "") + \
+            "".join(sorted(c for c in set(letters) if letters.count(c) == 1))
+    return ins, expand(rhs, len(rhs.replace("...", "")) + (n_ell if "..." in rhs else 0))
+
+
+def _einsum(ctx: NodeCtx) -> TemporalSpec:
+    """einsum, pointwise in time when the time axis only rides along as a batch dim.
+
+    Exactly one operand may carry time, its time dim's label must occur once in it, reach the output, and meet no
+    dim of another operand other than a broadcast one of size 1. A contracted, diagonal or paired time label
+    would mix frames, and is refused. A grouped linear layer `einsum("...gh,gkh->...gk", x, W)` with time in
+    the ellipsis streams; so does one with time under a letter of its own.
+    """
+    args = list(ctx.node.args)
+    eq = args[0] if args else ctx.node.kwargs.get("equation")
+    ops = args[1:] if len(args) > 1 else list(ctx.node.kwargs.get("tensors", ctx.node.kwargs.get("operands", [])))
+    if len(ops) == 1 and isinstance(ops[0], (list, tuple)):       # einsum(eq, [a, b]) and aten.einsum(eq, tensors)
+        ops = list(ops[0])
+    ta = [(i, o, ctx.in_time(o)) for i, o in enumerate(ops) if isinstance(o, Node) and ctx.in_time(o) is not None]
+    if not ta:
+        return const_spec(ctx)
+    if not isinstance(eq, str):
+        raise ctx.err("einsum equation must be a constant string")
+    if len(ta) > 1:
+        raise ctx.err("einsum of more than one time-bearing operand")
+    i, a, t = ta[0]
+    shapes = [ctx.in_shape(o) if isinstance(o, Node) else None for o in ops]
+    ranks = [tensor_rank(s) for s in shapes]
+    if any(r is None for r in ranks):
+        raise ctx.err("einsum operand of unknown rank")
+    try:
+        ins, out = _einsum_labels(eq, ranks)
+    except ValueError as e:
+        raise ctx.err(f"einsum equation '{eq}' does not match its operands ({e})")
+    label = ins[i][t]
+    if ins[i].count(label) > 1:
+        raise ctx.err(f"einsum takes a diagonal over the time axis ('{eq}')")
+    if label not in out:
+        raise ctx.err(f"einsum contracts over the time axis ('{eq}')")
+    for j, lab in enumerate(ins):
+        if j != i and label in lab and shapes[j][lab.index(label)] != 1:
+            raise ctx.err(f"einsum pairs the time axis with a dim of operand {j} ('{eq}')")
+    out_t = ctx.out_time_dim
+    if out_t is None:
+        raise AxisTrackingError(ctx.name, "time axis lost in einsum")
+    if out_t != out.index(label):
+        raise AxisTrackingError(ctx.name, f"einsum puts the time axis at dim {out.index(label)}, the probe at {out_t}")
+    spec = TemporalSpec(Kind.POINTWISE, time_dim=t, out_time_dim=out_t)
+    spec.extra["time_inputs"] = [(a.name, t)]
+    return spec
+
+
 def lookup_spec(ctx: NodeCtx, table, index) -> TemporalSpec:
     """Rows of a table without time, picked by a time-bearing index: output frame j is table[index_j], pointwise.
 
@@ -373,6 +449,7 @@ def install(reg) -> None:
         reg.function(f, _outer)
     reg.method("outer", _outer)
 
+    reg.function(torch.einsum, _einsum)
     reg.function(torch.matmul, _matmul)
     reg.function(operator.matmul, _matmul)
     reg.method("matmul", _matmul)
