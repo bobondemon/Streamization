@@ -1,12 +1,16 @@
-# Streamization — Offline models in, real-time streaming models out. Exactly.
+# Streamization — Is your model really streamable? Find out, and get its exact stateful form.
 
 繁體中文版：[README_zh.md](README_zh.md)
 
 Current release: **v1.0.0** ([release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.0.0)). The version is set in `pyproject.toml`.
 
-`streamization` turns an offline PyTorch sequence model into one that runs chunk by chunk, and reports the delay
-and memory that takes. Concatenating the streamed outputs and the final flush gives the offline output up to
-floating-point tolerance. An op it cannot stream is refused with the name of the node.
+Whether a sequence model can run chunk by chunk is a property of the model, not of how its code is written.
+`streamization` takes the model as you write and train it, over the whole sequence, and checks every op for two
+bounds: how far ahead it has to look, and how much it has to remember between calls. If both are bounded, it builds
+the stateful chunk-by-chunk form and reports the delay and memory that takes. Concatenating the streamed outputs
+and the final flush gives the offline output up to floating-point tolerance, however the input is cut. An op that
+cannot stream, or that it does not handle yet, is refused with the name of the node. It does not make a model
+streamable, and it does not approximate one that is not.
 
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
 in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in
