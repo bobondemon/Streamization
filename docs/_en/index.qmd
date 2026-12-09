@@ -1,5 +1,5 @@
 ---
-title: "Streamization: an offline model in, a streaming model out"
+title: "Streamization: is your model really streamable?"
 ---
 
 When a model is trained on a GPU, it usually takes in a whole stretch of data at once: give it 6 seconds of audio and it computes 6 seconds of results in one go.
@@ -15,6 +15,8 @@ Which step has to remember a bit more, how much it has to remember, how to wrap 
 and often nothing raises an error. The quality just quietly gets worse.
 
 Streamization automates this hand rewriting, and requires the result to be **the same** as the original model.
+But not every model can be changed this way. If some result can only be computed once the end of the whole stretch is seen, no rewriting helps: you can only wait until the user is done.
+So Streamization first has to answer one question: can your model really be computed piece by piece? If it can, it then produces that version for you.
 
 ## A few words first {#sec-terms}
 
@@ -67,12 +69,21 @@ digraph {
 
 ## What this repo does
 
-Give it an offline model and an example input, and it hands back two things:
+Give it an offline model and an example input, that is, the code you normally write and train, and it first checks whether the model can stream.
+Whether a model can stream is a property of the model itself, not of how its code is written. What it looks at is whether two things are bounded for every op:
 
-1. **A streaming model**: feed it piece by piece, and the joined outputs equal the offline output (up to floating-point error), however you cut the input.
+- **How much to wait**: to compute the output for one frame, how many input frames ahead it has to look at most. Looking a few frames ahead is fine; the only cost is outputting a little later.
+  If it has to see the end of the sequence (for example, an average over the whole sequence, or a bidirectional RNN), it can only wait until the end.
+- **How much to remember**: how much has to be kept between two calls. An RNN can see far into the past, but keeps only a fixed-size summary, so it is fine.
+  If one more copy has to be kept for every frame that arrives (for example, attention where every output looks back at all past frames), memory keeps growing.
+
+If both are bounded for every op, it hands back two things:
+
+1. **A streaming model**: feed it piece by piece, and what has to be remembered between calls is carried to the next one. The joined outputs equal the offline output (up to floating-point error), however you cut the input.
 2. **A report**: it answers the two questions any deployment will ask, how long to wait and how much to remember.
 
-And for an op it does not know how to handle? It **refuses outright**, and tells you which one.
+If even one op cannot stream, or is one it does not handle yet, it **refuses outright**, and tells you which one.
+It does not make a model that cannot stream into one that can, nor approximate one that is close enough.
 Better an error than a model that looks like it runs but computes the wrong thing.
 
 ## What is in the repo
@@ -89,7 +100,7 @@ digraph {
 
   user [label="your offline model", width=2];
   zoo [label="model_zoo/\nall kinds of test models", width=2];
-  lib [label="streamization/\nautomatic conversion", fillcolor="#ddf4ff", width=2];
+  lib [label="streamization/\ncheck + convert", fillcolor="#ddf4ff", width=2];
   out [label="streaming model + report", fillcolor="#dafbe1", width=2];
   tests [label="tests/\ncompare with offline", width=2];
   ex [label="examples/\ndemo models and data", width=2];

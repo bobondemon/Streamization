@@ -1,11 +1,14 @@
-# Streamization — 串流化：offline 模型進，即時串流模型出，結果分毫不差。
+# Streamization — 串流化：你的模型真的能串流嗎？查個清楚，再拿到它分毫不差的 stateful 版本。
 
 English version: [README.md](README.md)
 
 目前版本：**v1.0.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.0.0)）。版本號定義在 `pyproject.toml`。
 
-`streamization` 把 offline 的 PyTorch 序列模型轉成逐 chunk 執行的模型，並回報因此需要的延遲與記憶體。
-把串流的輸出與最後的 flush 接起來，在浮點容許誤差內就是 offline 的輸出。無法串流的 op 會連同 node 名稱一起被拒絕。
+序列模型能不能逐 chunk 執行，是模型本身的性質，和程式怎麼寫無關。
+`streamization` 拿你平常寫、平常訓練的那份模型（一次吃整條序列），逐一檢查每個 op 的兩個上限：最多要往後看多遠，以及兩次呼叫之間要記住多少。
+兩者都有上限的話，它會產生逐 chunk 執行的 stateful 版本，並回報因此需要的延遲與記憶體。
+把串流的輸出與最後的 flush 接起來，不論怎麼切，在浮點容許誤差內都是 offline 的輸出。
+無法串流、或還不會處理的 op，會連同 node 名稱一起被拒絕。它不會把不能串流的模型變成能串流，也不會用近似湊出一個差不多的版本。
 
 本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
 英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。

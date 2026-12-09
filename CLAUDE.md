@@ -4,7 +4,7 @@ The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comm
 
 ## What this is
 
-`streamization` turns an offline `nn.Module` or `torch.fx.GraphModule` (also a `torch.export` / PT2E-quantized graph) into a chunk-by-chunk streaming model: `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
+"Is your model really streamable? Find out, and get its exact stateful form." `streamization` takes a model written over the whole sequence (`nn.Module`, `torch.fx.GraphModule`, a `torch.export` / PT2E-quantized graph), checks that every op has bounded lookahead and bounded state, and if so builds its stateful chunk-by-chunk form. It never makes a model streamable or approximates one; streamability is a property of the model, not of its code. `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
 
 ## Commands
 

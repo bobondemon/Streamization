@@ -1,4 +1,8 @@
-"""streamization: turn an offline torch.fx.GraphModule into a streaming one."""
+"""streamization: is your model really streamable? Find out, and get its exact stateful form.
+
+`streamize` checks every op of a whole-sequence model for bounded lookahead and bounded state, then builds the
+chunk-by-chunk forward / flush GraphModules, or refuses naming the node that cannot stream.
+"""
 from __future__ import annotations
 
 from contextlib import contextmanager
