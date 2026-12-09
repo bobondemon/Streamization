@@ -61,6 +61,7 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 |---|---|---|---|
 | `crnn.py` | 報表與串流的完整流程；從這個開始 | 不需要 | 不需要 |
 | `rf_backbones.py` | receptive field 對照公開的參考數字 | 不需要 | 不需要 |
+| `ospatialnet.py` | online SpatialNet 沿時間用 attention、retention 或 Mamba，以及會被拒絕的一般 causal attention | 不需要 | 不需要 |
 | `pt2e_crnn.py` | 用串流資料校正，再串流 int8 模型 | `pt2e` | 不需要 |
 | `pt2e_xnnpack.py` | 在 XNNPACK 上串流 int8 模型 | `pt2e`、`executorch` | 不需要 |
 | `demucs_dns48.py` | pre-trained 的波形語音增強 | `audio` + `denoiser` | 71 MB |

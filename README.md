@@ -66,6 +66,7 @@ To change a dependency, edit `pyproject.toml`, run `uv lock`, and commit both fi
 |---|---|---|---|
 | `crnn.py` | report and streaming, end to end; start here | none | none |
 | `rf_backbones.py` | receptive fields against a published reference | none | none |
+| `ospatialnet.py` | online SpatialNet with attention, retention or Mamba over time, and the plain causal attention that is refused | none | none |
 | `pt2e_crnn.py` | calibrate on a stream, then stream the int8 model | `pt2e` | none |
 | `pt2e_xnnpack.py` | an int8 stream on XNNPACK | `pt2e`, `executorch` | none |
 | `demucs_dns48.py` | pretrained waveform speech enhancement | `audio` + `denoiser` | 71 MB |
