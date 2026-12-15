@@ -2,7 +2,7 @@
 
 English version: [README.md](README.md)
 
-目前版本：**v1.0.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.0.0)）。版本號定義在 `pyproject.toml`。
+目前版本：**v1.1.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.1.0)）。版本號定義在 `pyproject.toml`。
 
 序列模型能不能逐 chunk 執行，是模型本身的性質，和程式怎麼寫無關。
 `streamization` 拿你平常寫、平常訓練的那份模型（一次吃整條序列），逐一檢查每個 op 的兩個上限：最多要往後看多遠，以及兩次呼叫之間要記住多少。
