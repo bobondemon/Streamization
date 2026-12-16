@@ -10,7 +10,7 @@ rather than rewritten by hand, with *exact parity* to the offline output however
 floating-point rounding). The line above was the project's first title, and it is still the shortest pitch: find out
 whether the model streams, and if it does, get that form.
 
-Current release: **v1.1.0** ([release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.1.0)). The version is set in `pyproject.toml`.
+Current release: **v1.2.0** ([release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.2.0)). The version is set in `pyproject.toml`.
 
 Whether a sequence model can run chunk by chunk is a property of the model, not of how its code is written.
 `streamization` takes the model as you write and train it, over the whole sequence, and checks every op for two

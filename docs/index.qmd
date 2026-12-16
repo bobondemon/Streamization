@@ -1,5 +1,5 @@
 ---
-title: "STEP: 你的模型真的能串流嗎?"
+title: "STEP (Stateful Transformation with Exact Parity): 你的模型真的能串流嗎?"
 ---
 
 模型在 GPU 上訓練時, 通常是一次吃進一整段資料: 給它 6 秒的音訊, 它就一次算出 6 秒的結果.
