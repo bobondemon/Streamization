@@ -23,6 +23,7 @@ streamable, and it does not approximate one that is not.
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
 in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in
 [`docs/_en/`](docs/_en/index.qmd). Every page has a switch to the same page in the other language.
+Read it online at <https://bobondemon.github.io/Streamization/> (English: <https://bobondemon.github.io/Streamization/en/>).
 
 ## Environment
 
@@ -103,3 +104,5 @@ uv run --group site quarto render docs && uv run --group site quarto render docs
 ```
 
 The `site` group downloads Quarto (about 240 MB) the first time it is installed.
+On every push to `master` that touches the book, the `Book` workflow (`.github/workflows/book.yml`) runs these same
+steps and publishes the site to GitHub Pages, so the online book always matches `master`.
