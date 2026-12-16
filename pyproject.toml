@@ -1,7 +1,7 @@
 [project]
 name = "streamization"
 version = "1.1.0"
-description = "Is your model really streamable? Check a PyTorch sequence model (nn.Module, fx.GraphModule or torch.export program) and, if it streams, get its exact stateful chunk-by-chunk GraphModule with delay / buffer analysis."
+description = "STEP (Stateful Transformation with Exact Parity): is your model really streamable? Check a PyTorch sequence model (nn.Module, fx.GraphModule or torch.export program) and, if it streams, get its exact stateful chunk-by-chunk GraphModule with delay / buffer analysis."
 requires-python = ">=3.10"
 dependencies = ["torch>=2.1", "numpy"]
 

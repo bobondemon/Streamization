@@ -4,7 +4,7 @@ The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comm
 
 ## What this is
 
-"Is your model really streamable? Find out, and get its exact stateful form." `streamization` takes a model written over the whole sequence (`nn.Module`, `torch.fx.GraphModule`, a `torch.export` / PT2E-quantized graph), checks that every op has bounded lookahead and bounded state, and if so builds its stateful chunk-by-chunk form. It never makes a model streamable or approximates one; streamability is a property of the model, not of its code. `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
+STEP, "Stateful Transformation with Exact Parity" (the project and book title; its original title "Is your model really streamable? Find out, and get its exact stateful form." stays as the tagline). Its package `streamization` takes a model written over the whole sequence (`nn.Module`, `torch.fx.GraphModule`, a `torch.export` / PT2E-quantized graph), checks that every op has bounded lookahead and bounded state, and if so builds its stateful chunk-by-chunk form. It never makes a model streamable or approximates one; streamability is a property of the model, not of its code. `streamize(model, example_input, ...)` -> `forward_gm`, `flush_gm`, state specs, an analysis `Report`. Contract: `concat(stream outputs) + flush` is allclose to offline for **any** chunking, or the model is refused naming the node. Entry point and signature: `streamization/__init__.py`.
 
 ## Commands
 

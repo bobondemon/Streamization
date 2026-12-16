@@ -1,6 +1,14 @@
-# Streamization — Is your model really streamable? Find out, and get its exact stateful form.
+# STEP: Stateful Transformation with Exact Parity
 
 繁體中文版：[README_zh.md](README_zh.md)
+
+> **Is your model really streamable? Find out, and get its exact stateful form.**
+
+STEP is the project; its Python package is `streamization` (`import streamization`), the name the code and the
+folders use. The acronym says what you get back: a *stateful* chunk-by-chunk form, *transformed* from your own model
+rather than rewritten by hand, with *exact parity* to the offline output however the input is cut (up to
+floating-point rounding). The line above was the project's first title, and it is still the shortest pitch: find out
+whether the model streams, and if it does, get that form.
 
 Current release: **v1.1.0** ([release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.1.0)). The version is set in `pyproject.toml`.
 

@@ -20,7 +20,7 @@ engine: markdown
 lang: en
 
 website:
-  title: "Streamization: Streaming, from the Concepts Up"
+  title: "STEP: Stateful Transformation with Exact Parity"
   page-navigation: true
   navbar:
     background: primary
