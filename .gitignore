@@ -22,6 +22,9 @@ mutants/
 # Quarto
 docs/_site/
 docs/.quarto/
+# The front-page film: a release asset (book-media), fetched by book.yml, never committed
+docs/media/
+docs/_en/media/
 
 # Claude desktop app: local preview servers
 .claude/launch.json

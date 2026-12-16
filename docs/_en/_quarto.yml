@@ -3,9 +3,13 @@
 # Code blocks are static: nothing runs at render time.
 #   preview:  uv run --group site quarto preview docs/_en
 #   build:    uv run --group site quarto render docs/_en   (writes docs/_en/_site/; move it to docs/_site/en/)
+# The front-page film is not in git: it is a release asset, fetched into media/ (gitignored) by book.yml.
+#   locally:  gh release download book-media --pattern 'step_en.*' --dir docs/_en/media
 project:
   type: website
   output-dir: _site
+  resources:                    # media/ holds the film; raw HTML is not scanned for resources
+    - media/
   render:                       # explicit, like the Chinese edition
     - index.qmd
     - 01_problem/*.qmd
