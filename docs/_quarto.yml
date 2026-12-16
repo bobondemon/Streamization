@@ -23,7 +23,7 @@ lang: zh-Hant                   # Pandoc's name for it; the language file keeps 
 language: _language-zh-TW.yml
 
 website:
-  title: "Streamization：從觀念理解串流化"
+  title: "STEP: 分毫不差的 Stateful 轉換"
   page-navigation: true
   navbar:
     background: primary

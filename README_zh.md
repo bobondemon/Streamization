@@ -1,6 +1,13 @@
-# Streamization — 串流化：你的模型真的能串流嗎？查個清楚，再拿到它分毫不差的 stateful 版本。
+# STEP: 分毫不差的 Stateful 轉換
 
 English version: [README.md](README.md)
+
+> **你的模型真的能串流嗎？查個清楚，再拿到它分毫不差的 stateful 版本。**
+
+STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Python 套件叫 `streamization`（`import streamization`），程式碼與資料夾用的都是這個名字。
+縮寫說的就是你拿到的東西：逐 chunk 執行的 stateful 版本，從你自己的模型轉換（transformation）而來，不是手工改寫，
+而且不論輸入怎麼切，輸出都和 offline 分毫不差（exact parity，只差浮點數捨入）。
+上面那句是專案原本的標題，也仍是最短的介紹：先查清楚模型能不能串流，能的話再拿到那個版本。
 
 目前版本：**v1.1.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.1.0)）。版本號定義在 `pyproject.toml`。
 

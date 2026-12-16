@@ -1,5 +1,5 @@
 ---
-title: "Streamization: is your model really streamable?"
+title: "STEP: is your model really streamable?"
 ---
 
 When a model is trained on a GPU, it usually takes in a whole stretch of data at once: give it 6 seconds of audio and it computes 6 seconds of results in one go.
@@ -14,9 +14,9 @@ So in practice the model is changed to compute a little whenever a little arrive
 Which step has to remember a bit more, how much it has to remember, how to wrap up at the end: get any of it slightly wrong and the result no longer matches the trained model,
 and often nothing raises an error. The quality just quietly gets worse.
 
-Streamization automates this hand rewriting, and requires the result to be **the same** as the original model.
+STEP automates this hand rewriting, and requires the result to be **the same** as the original model.
 But not every model can be changed this way. If some result can only be computed once the end of the whole stretch is seen, no rewriting helps: you can only wait until the user is done.
-So Streamization first has to answer one question: can your model really be computed piece by piece? If it can, it then produces that version for you.
+So STEP first has to answer one question: can your model really be computed piece by piece? If it can, it then produces that version for you.
 
 ## A few words first {#sec-terms}
 
@@ -85,6 +85,13 @@ If both are bounded for every op, it hands back two things:
 If even one op cannot stream, or is one it does not handle yet, it **refuses outright**, and tells you which one.
 It does not make a model that cannot stream into one that can, nor approximate one that is close enough.
 Better an error than a model that looks like it runs but computes the wrong thing.
+
+## Where the name comes from {#sec-name}
+
+The project is called STEP, short for Stateful Transformation with Exact Parity, and the name describes the streaming model handed back above.
+Stateful means it carries memory from one call to the next; transformation means it is converted from your model, not rewritten by hand; exact parity means it matches offline however the input is cut (up to floating-point error).
+The package in the code is called `streamization`, the name used by the folders below and by the code in every chapter.
+The project's original title, "Is your model really streamable? Find out, and get its exact stateful form", says the same thing: find out first, and convert if it can stream.
 
 ## What is in the repo
 
