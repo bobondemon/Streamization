@@ -10,8 +10,9 @@
 project:
   type: website
   output-dir: _site
-  resources:                    # media/ holds the film; raw HTML is not scanned for resources
-    - media/
+  resources:                    # the film; raw HTML is not scanned for resources. Exact names: a bare
+    - media/step_zh.mp4         # `media/` also matches _en/media/ and copies the English film here too
+    - media/step_zh.png
   render:                       # explicit, so that _outline.md is never built
     - index.qmd
     - 01_problem/*.qmd
