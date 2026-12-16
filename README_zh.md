@@ -19,6 +19,7 @@ STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Pyt
 
 本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
 英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
+線上閱讀：<https://bobondemon.github.io/Streamization/>（英文版：<https://bobondemon.github.io/Streamization/en/>）。
 
 ## 環境
 
@@ -97,3 +98,5 @@ uv run --group site quarto render docs && uv run --group site quarto render docs
 ```
 
 `site` group 第一次安裝時會下載 Quarto（約 240 MB）。
+每次推到 `master` 的改動只要碰到教材，`Book` workflow（`.github/workflows/book.yml`）就會跑同樣的步驟，
+把網站發佈到 GitHub Pages，所以線上的教材永遠和 `master` 一致。

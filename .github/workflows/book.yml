@@ -1,0 +1,54 @@
+# Build the book and publish it to GitHub Pages: the Chinese edition at the site root, the English one under en/.
+# Runs on every push to master that touches the book, so the published book always matches master.
+# Code blocks are static (engine: markdown), so only the `site` dependency group (quarto-cli) is installed: no torch.
+# Needs Settings -> Pages -> Source: "GitHub Actions" on the repository.
+name: Book
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/**"
+      - ".github/workflows/book.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits rather than cancelling one already publishing.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --only-group site
+      # The same three steps as the build comment in docs/_quarto.yml.
+      - run: .venv/bin/quarto render docs
+      - run: .venv/bin/quarto render docs/_en
+      - run: rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
