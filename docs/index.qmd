@@ -67,6 +67,14 @@ digraph {
 }
 ```
 
+想先看它動起來的話, 下面這支動畫 (約 4 分鐘) 用一個最小的 conv 走一遍: 直接切開為什麼會算錯, 串流版本怎麼只記一點點 state 就和 offline 一樣, 以及做不到時 STEP 怎麼拒絕.
+
+```{=html}
+<video controls preload="metadata" poster="media/step_zh.png" style="width: 100%">
+  <source src="media/step_zh.mp4" type="video/mp4">
+</video>
+```
+
 ## 這個 repo 做的事
 
 給它一個 offline 模型和一筆範例輸入, 也就是你平常寫、平常訓練的那份程式, 它先檢查這個模型能不能串流.

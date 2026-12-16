@@ -67,6 +67,14 @@ digraph {
 }
 ```
 
+To see it in motion first, this animation (about 4 minutes) walks through the smallest conv: why cutting it apart computes wrong, how the streaming version matches offline while keeping only a little state, and how STEP refuses when it cannot.
+
+```{=html}
+<video controls preload="metadata" poster="media/step_en.png" style="width: 100%">
+  <source src="media/step_en.mp4" type="video/mp4">
+</video>
+```
+
 ## What this repo does
 
 Give it an offline model and an example input, that is, the code you normally write and train, and it first checks whether the model can stream.

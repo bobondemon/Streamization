@@ -5,9 +5,13 @@
 #   build:    uv run --group site quarto render docs      (writes docs/_site/)
 #             uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 # Plan and writing guide: _outline.md. List only pages that exist, both here and in the sidebar.
+# The front-page film is not in git: it is a release asset, fetched into media/ (gitignored) by book.yml.
+#   locally:  gh release download book-media --pattern 'step_zh.*' --dir docs/media
 project:
   type: website
   output-dir: _site
+  resources:                    # media/ holds the film; raw HTML is not scanned for resources
+    - media/
   render:                       # explicit, so that _outline.md is never built
     - index.qmd
     - 01_problem/*.qmd
