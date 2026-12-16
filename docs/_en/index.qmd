@@ -1,5 +1,5 @@
 ---
-title: "STEP: is your model really streamable?"
+title: "STEP (Stateful Transformation with Exact Parity): is your model really streamable?"
 ---
 
 When a model is trained on a GPU, it usually takes in a whole stretch of data at once: give it 6 seconds of audio and it computes 6 seconds of results in one go.
