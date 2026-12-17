@@ -19,7 +19,7 @@ STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Pyt
 
 一支約 4 分鐘的動畫用最小的例子走一遍：conv 直接切開為什麼會算錯，串流版本怎麼只記一點點 state 就和 offline 一樣，以及做不到時 STEP 怎麼拒絕。
 
-https://github.com/user-attachments/assets/110d2357-d8ca-4028-ab44-9d11b20f19a3
+https://github.com/user-attachments/assets/0e516105-6324-4301-b864-4876f5889261
 
 本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
 英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
