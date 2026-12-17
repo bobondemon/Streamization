@@ -30,6 +30,12 @@ language: _language-zh-TW.yml
 website:
   title: "STEP: 分毫不差的 Stateful 轉換"
   page-navigation: true
+  # Link previews (LinkedIn, Slack, ...): absolute URLs, the film's poster as the card image.
+  site-url: https://bobondemon.github.io/Streamization/
+  description: "把在整段序列上寫好的模型, 轉成逐塊餵入的 stateful 串流形式: 任何切法都和離線結果一致, 做不到就指名拒絕。"
+  image: media/step_zh.png
+  open-graph: true
+  twitter-card: true
   navbar:
     background: primary
     right:

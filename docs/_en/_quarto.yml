@@ -27,6 +27,12 @@ lang: en
 website:
   title: "STEP: Stateful Transformation with Exact Parity"
   page-navigation: true
+  # Link previews (LinkedIn, Slack, ...): absolute URLs, the film's poster as the card image.
+  site-url: https://bobondemon.github.io/Streamization/en/
+  description: "Turn a model written over the whole sequence into its stateful, chunk-by-chunk form: any chunking matches the offline output, or the model is refused, naming the node."
+  image: media/step_en.png
+  open-graph: true
+  twitter-card: true
   navbar:
     background: primary
     right:
