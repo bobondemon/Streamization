@@ -6,13 +6,14 @@
 #             uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 # Plan and writing guide: _outline.md. List only pages that exist, both here and in the sidebar.
 # The front-page film is not in git: it is a release asset, fetched into media/ (gitignored) by book.yml.
-#   locally:  gh release download book-media --pattern 'step_zh.*' --dir docs/media
+#   locally:  gh release download book-media --pattern 'step_zh.*' --pattern 'card_zh.png' --dir docs/media
 project:
   type: website
   output-dir: _site
   resources:                    # the film; raw HTML is not scanned for resources. Exact names: a bare
     - media/step_zh.mp4         # `media/` also matches _en/media/ and copies the English film here too
     - media/step_zh.png
+    - media/card_zh.png
   render:                       # explicit, so that _outline.md is never built
     - index.qmd
     - 01_problem/*.qmd
@@ -30,10 +31,10 @@ language: _language-zh-TW.yml
 website:
   title: "STEP: 分毫不差的 Stateful 轉換"
   page-navigation: true
-  # Link previews (LinkedIn, Slack, ...): absolute URLs, the film's poster as the card image.
+  # Link previews (LinkedIn, Slack, ...): absolute URLs; the card image is 1.91:1 (2400x1260), so nothing is cropped.
   site-url: https://bobondemon.github.io/Streamization/
   description: "把在整段序列上寫好的模型, 轉成逐塊餵入的 stateful 串流形式: 任何切法都和離線結果一致, 做不到就指名拒絕。"
-  image: media/step_zh.png
+  image: media/card_zh.png
   open-graph: true
   twitter-card: true
   navbar:

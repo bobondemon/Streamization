@@ -37,8 +37,8 @@ jobs:
       # The front-page film is a release asset, kept out of git so re-renders never grow the history.
       # Replacing it does not trigger this workflow: run it by hand (workflow_dispatch) afterwards.
       - run: |
-          gh release download book-media --pattern 'step_zh.*' --dir docs/media
-          gh release download book-media --pattern 'step_en.*' --dir docs/_en/media
+          gh release download book-media --pattern 'step_zh.*' --pattern 'card_zh.png' --dir docs/media
+          gh release download book-media --pattern 'step_en.*' --pattern 'card_en.png' --dir docs/_en/media
         env:
           GH_TOKEN: ${{ github.token }}
       # The same three steps as the build comment in docs/_quarto.yml.
