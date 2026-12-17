@@ -111,3 +111,7 @@ uv run --group site quarto render docs && uv run --group site quarto render docs
 The `site` group downloads Quarto (about 240 MB) the first time it is installed.
 On every push to `master` that touches the book, the `Book` workflow (`.github/workflows/book.yml`) runs these same
 steps and publishes the site to GitHub Pages, so the online book always matches `master`.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE).

@@ -3,6 +3,8 @@ name = "streamization"
 version = "1.2.0"
 description = "STEP (Stateful Transformation with Exact Parity): is your model really streamable? Check a PyTorch sequence model (nn.Module, fx.GraphModule or torch.export program) and, if it streams, get its exact stateful chunk-by-chunk GraphModule with delay / buffer analysis."
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["torch>=2.1", "numpy"]
 
 [project.optional-dependencies]
@@ -19,7 +21,7 @@ gtcrn = ["einops",             # the official GTCRN code, the reference in tests
 site = ["quarto-cli==1.11.9"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]   # 77: the SPDX `license` string (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

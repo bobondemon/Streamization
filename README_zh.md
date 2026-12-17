@@ -104,3 +104,7 @@ uv run --group site quarto render docs && uv run --group site quarto render docs
 `site` group 第一次安裝時會下載 Quarto（約 240 MB）。
 每次推到 `master` 的改動只要碰到教材，`Book` workflow（`.github/workflows/book.yml`）就會跑同樣的步驟，
 把網站發佈到 GitHub Pages，所以線上的教材永遠和 `master` 一致。
+
+## 授權
+
+MIT，見 [`LICENSE`](LICENSE)。
