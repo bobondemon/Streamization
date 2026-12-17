@@ -4,13 +4,14 @@
 #   preview:  uv run --group site quarto preview docs/_en
 #   build:    uv run --group site quarto render docs/_en   (writes docs/_en/_site/; move it to docs/_site/en/)
 # The front-page film is not in git: it is a release asset, fetched into media/ (gitignored) by book.yml.
-#   locally:  gh release download book-media --pattern 'step_en.*' --dir docs/_en/media
+#   locally:  gh release download book-media --pattern 'step_en.*' --pattern 'card_en.png' --dir docs/_en/media
 project:
   type: website
   output-dir: _site
   resources:                    # the film; raw HTML is not scanned for resources (exact names, as in ../_quarto.yml)
     - media/step_en.mp4
     - media/step_en.png
+    - media/card_en.png
   render:                       # explicit, like the Chinese edition
     - index.qmd
     - 01_problem/*.qmd
@@ -27,6 +28,12 @@ lang: en
 website:
   title: "STEP: Stateful Transformation with Exact Parity"
   page-navigation: true
+  # Link previews (LinkedIn, Slack, ...): absolute URLs; the card image is 1.91:1 (2400x1260), so nothing is cropped.
+  site-url: https://bobondemon.github.io/Streamization/en/
+  description: "Turn a model written over the whole sequence into its stateful, chunk-by-chunk form: any chunking matches the offline output, or the model is refused, naming the node."
+  image: media/card_en.png
+  open-graph: true
+  twitter-card: true
   navbar:
     background: primary
     right:
