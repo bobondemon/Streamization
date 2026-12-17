@@ -23,7 +23,7 @@ streamable, and it does not approximate one that is not.
 A four-minute animation walks through the idea on the smallest example: why cutting a conv apart computes wrong,
 how the stream matches offline with a little state, and how STEP refuses what cannot stream.
 
-https://github.com/user-attachments/assets/afd79c2f-b775-4ac9-9602-786eed56dcb8
+https://github.com/user-attachments/assets/0e4c3a21-ce6f-4ae3-aa90-8a7c21b20530
 
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
 in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in
