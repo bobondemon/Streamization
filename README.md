@@ -25,10 +25,44 @@ how the stream matches offline with a little state, and how STEP refuses what ca
 
 https://github.com/user-attachments/assets/2459e1ba-d036-4069-a04a-e6f9be480031
 
-This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
+This page covers a minimal example, the environment and the folders. The concepts, the usage and the design are taught in the book
 in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in
 [`docs/_en/`](docs/_en/index.qmd). Every page has a switch to the same page in the other language.
 Read it online at <https://bobondemon.github.io/Streamization/> (English: <https://bobondemon.github.io/Streamization/en/>).
+
+## Quick start
+
+`streamize` gives back two graphs: `forward_gm` takes one chunk and the carried state, and `flush_gm` is called
+once at the end to emit the frames the model was still waiting for. Cut the input however you like: the
+concatenated outputs match the offline model.
+
+```python
+import torch
+from torch import nn
+from streamization import streamize
+
+model = nn.Sequential(
+    nn.Conv1d(1, 8, kernel_size=5, padding=2), nn.ReLU(),
+    nn.Conv1d(8, 1, kernel_size=3, padding=1),
+).eval()
+x = torch.randn(1, 1, 200)                       # (batch, channels, time)
+
+result = streamize(model, x, time_dim=-1)        # refused, naming the node, if it cannot stream
+
+state = result.init_state()
+outs = []
+for chunk in x.split([7, 50, 1, 142], dim=-1):   # any chunking
+    y, *state = result.forward_gm(chunk, *state) # one chunk in, state carried to the next call
+    outs.append(y)
+y, *_ = result.flush_gm(x[..., :0], *state)      # once at the end: the frames still held
+outs.append(y)
+print(torch.allclose(torch.cat(outs, dim=-1), model(x), atol=1e-6))  # True
+
+print(result.analysis)   # the report: per node, its window, delay and state; then lookahead and buffer sizes
+```
+
+`result.runner()` wraps the loop: `result.runner().run(x, chunk_sizes=[7, 50, 1, 142])` streams and concatenates
+in one call. `result.analysis.to_dict()` gives the report as data.
 
 ## Environment
 

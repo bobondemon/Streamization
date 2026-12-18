@@ -21,9 +21,42 @@ STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Pyt
 
 https://github.com/user-attachments/assets/99fd25e5-a63b-4bc4-953c-a4df76d1cf6a
 
-本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
+本頁只有一個最小範例，以及環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
 英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
 線上閱讀：<https://bobondemon.github.io/Streamization/>（英文版：<https://bobondemon.github.io/Streamization/en/>）。
+
+## 快速上手
+
+`streamize` 會產生兩張圖：`forward_gm` 每次吃一個 chunk 和上一次留下的 state，`flush_gm` 在最後呼叫一次，
+把模型還在等的那幾個 frame 吐出來。輸入怎麼切都可以，接起來的輸出都和 offline 模型一樣。
+
+```python
+import torch
+from torch import nn
+from streamization import streamize
+
+model = nn.Sequential(
+    nn.Conv1d(1, 8, kernel_size=5, padding=2), nn.ReLU(),
+    nn.Conv1d(8, 1, kernel_size=3, padding=1),
+).eval()
+x = torch.randn(1, 1, 200)                       # (batch, channels, time)
+
+result = streamize(model, x, time_dim=-1)        # 不能串流就拒絕，並指出是哪個 node
+
+state = result.init_state()
+outs = []
+for chunk in x.split([7, 50, 1, 142], dim=-1):   # 任意切法
+    y, *state = result.forward_gm(chunk, *state) # 吃一個 chunk，state 帶到下一次
+    outs.append(y)
+y, *_ = result.flush_gm(x[..., :0], *state)      # 最後一次：吐出還留著的 frame
+outs.append(y)
+print(torch.allclose(torch.cat(outs, dim=-1), model(x), atol=1e-6))  # True
+
+print(result.analysis)   # 報告：每個 node 的 window、延遲與 state，最後是 lookahead 與 buffer 大小
+```
+
+`result.runner()` 把迴圈包好了：`result.runner().run(x, chunk_sizes=[7, 50, 1, 142])` 一次串流完並接好輸出。
+`result.analysis.to_dict()` 則把報告轉成資料。
 
 ## 環境
 
