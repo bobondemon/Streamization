@@ -67,7 +67,7 @@ digraph {
 }
 ```
 
-To see it in motion first, this animation (about 4 minutes) walks through the smallest conv: why cutting it apart computes wrong, how the streaming version matches offline while keeping only a little state, and how STEP refuses when it cannot.
+To see it in motion first, this animation (about 2 minutes) walks through the smallest conv: why cutting it apart computes wrong, how the streaming version matches offline while keeping only a little state, and how STEP refuses when it cannot.
 
 ```{=html}
 <video controls preload="metadata" poster="media/step_en.png" style="width: 100%">

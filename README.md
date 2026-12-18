@@ -20,10 +20,10 @@ and the final flush gives the offline output up to floating-point tolerance, how
 cannot stream, or that it does not handle yet, is refused with the name of the node. It does not make a model
 streamable, and it does not approximate one that is not.
 
-A four-minute animation walks through the idea on the smallest example: why cutting a conv apart computes wrong,
+A two-minute animation walks through the idea on the smallest example: why cutting a conv apart computes wrong,
 how the stream matches offline with a little state, and how STEP refuses what cannot stream.
 
-https://github.com/user-attachments/assets/0e4c3a21-ce6f-4ae3-aa90-8a7c21b20530
+https://github.com/user-attachments/assets/2459e1ba-d036-4069-a04a-e6f9be480031
 
 This page covers the environment and the folders. The concepts, the usage and the design are taught in the book
 in [`docs/`](docs/index.qmd) (Traditional Chinese, built with Quarto), with an English edition in

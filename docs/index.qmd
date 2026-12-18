@@ -67,7 +67,7 @@ digraph {
 }
 ```
 
-想先看它動起來的話, 下面這支動畫 (約 4 分鐘) 用一個最小的 conv 走一遍: 直接切開為什麼會算錯, 串流版本怎麼只記一點點 state 就和 offline 一樣, 以及做不到時 STEP 怎麼拒絕.
+想先看它動起來的話, 下面這支動畫 (約 2 分鐘) 用一個最小的 conv 走一遍: 直接切開為什麼會算錯, 串流版本怎麼只記一點點 state 就和 offline 一樣, 以及做不到時 STEP 怎麼拒絕.
 
 ```{=html}
 <video controls preload="metadata" poster="media/step_zh.png" style="width: 100%">

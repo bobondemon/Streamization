@@ -17,9 +17,9 @@ STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Pyt
 把串流的輸出與最後的 flush 接起來，不論怎麼切，在浮點容許誤差內都是 offline 的輸出。
 無法串流、或還不會處理的 op，會連同 node 名稱一起被拒絕。它不會把不能串流的模型變成能串流，也不會用近似湊出一個差不多的版本。
 
-一支約 4 分鐘的動畫用最小的例子走一遍：conv 直接切開為什麼會算錯，串流版本怎麼只記一點點 state 就和 offline 一樣，以及做不到時 STEP 怎麼拒絕。
+一支約 2 分鐘的動畫用最小的例子走一遍：conv 直接切開為什麼會算錯，串流版本怎麼只記一點點 state 就和 offline 一樣，以及做不到時 STEP 怎麼拒絕。
 
-https://github.com/user-attachments/assets/0e516105-6324-4301-b864-4876f5889261
+https://github.com/user-attachments/assets/99fd25e5-a63b-4bc4-953c-a4df76d1cf6a
 
 本頁只講環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
 英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
