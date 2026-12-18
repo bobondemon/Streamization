@@ -91,7 +91,7 @@ uv pip install --python .venv/bin/python --no-deps denoiser
 | `examples/` | 可直接執行的範例（見下表）；下載放在 `examples/data/`，結果放在 `examples/output/` |
 | `docs/` | 教材（繁體中文） |
 | `docs/_en/` | 教材的英文版（獨立的 Quarto 專案） |
-| `CLAUDE.md`、`.claude/skills/` | 給 Claude 的說明 |
+| `CLAUDE.md`、`.claude/skills/` | 給 Claude 的說明；`AGENTS.md` 連到 `CLAUDE.md`，給其他 coding agent 用 |
 
 ### 範例
 

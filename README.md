@@ -97,7 +97,7 @@ To change a dependency, edit `pyproject.toml`, run `uv lock`, and commit both fi
 | `examples/` | runnable scripts (below); downloads go to `examples/data/`, results to `examples/output/` |
 | `docs/` | the book (Traditional Chinese) |
 | `docs/_en/` | the book, English edition (its own Quarto project) |
-| `CLAUDE.md`, `.claude/skills/` | instructions for Claude |
+| `CLAUDE.md`, `.claude/skills/` | instructions for Claude; `AGENTS.md` links to `CLAUDE.md` for other coding agents |
 
 ### Examples
 

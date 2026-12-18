@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The owner chats in Traditional Chinese: reply in Traditional Chinese. Code, comments, docstrings, commit messages and this file are English. The book (`docs/`) is Traditional Chinese with an English edition in `docs/_en/`; the README has an English and a `_zh` twin.
+Code, comments, docstrings, commit messages and this file are English. The book (`docs/`) is Traditional Chinese with an English edition in `docs/_en/`; the README has an English and a `_zh` twin.
 
 ## What this is
 
