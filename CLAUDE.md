@@ -76,7 +76,7 @@ Shared types (`Kind`, `TemporalSpec`, `StateSpec`, `NodeInfo`, `StreamizeResult`
 | a concept or behaviour | the book page that teaches it in both editions (`docs/` and `docs/_en/`), and its line in `docs/_outline.md` |
 | a book page (Chinese) | the same page under `docs/_en/` (same lines, anchors and figure labels), then `python3 docs/check_cjk.py` |
 | environment, folders, examples | `README.md` and `README_zh.md` together, same headings and commands |
-| the version (a release) | `pyproject.toml` and its line in `uv.lock`, the version line in both READMEs, then an annotated `vX.Y.Z` tag on `master` and a GitHub release |
+| the version (a release) | `pyproject.toml` and its line in `uv.lock`, the version line in both READMEs, `version` and `date-released` in `CITATION.cff`, then an annotated `vX.Y.Z` tag on `master` and a GitHub release |
 | something listed below | update or delete its line |
 
 ## Known defects (reproduced 2026-12-01)

@@ -112,6 +112,21 @@ The `site` group downloads Quarto (about 240 MB) the first time it is installed.
 On every push to `master` that touches the book, the `Book` workflow (`.github/workflows/book.yml`) runs these same
 steps and publishes the site to GitHub Pages, so the online book always matches `master`.
 
+## Citation
+
+If you use STEP in your research, please cite it. GitHub's "Cite this repository" button (from
+[`CITATION.cff`](CITATION.cff)) gives the same entry in other formats.
+
+```bibtex
+@software{chen2026step,
+  author  = {Chen, Chih-Sheng},
+  title   = {{STEP}: Stateful Transformation with Exact Parity},
+  year    = {2026},
+  url     = {https://github.com/bobondemon/Streamization},
+  license = {MIT}
+}
+```
+
 ## License
 
 MIT, see [`LICENSE`](LICENSE).

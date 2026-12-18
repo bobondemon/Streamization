@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use STEP in your research, please cite it as below."
+title: "STEP: Stateful Transformation with Exact Parity"
+abstract: >-
+  Is your model really streamable? STEP checks a PyTorch sequence model
+  (nn.Module, fx.GraphModule or torch.export program) for bounded lookahead
+  and bounded state, and if it streams, builds its exact stateful
+  chunk-by-chunk form with delay and buffer analysis.
+type: software
+authors:
+  - family-names: Chen
+    given-names: Chih-Sheng
+version: 1.2.0
+date-released: 2026-12-16
+license: MIT
+repository-code: "https://github.com/bobondemon/Streamization"
+url: "https://bobondemon.github.io/Streamization/"
+keywords:
+  - streaming inference
+  - stateful model
+  - PyTorch
+  - torch.fx
+  - torch.export
