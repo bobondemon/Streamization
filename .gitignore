@@ -28,3 +28,7 @@ docs/_en/media/
 
 # Claude desktop app: local preview servers
 .claude/launch.json
+
+# Claude Code: personal instructions and settings, kept out of the shared ones
+CLAUDE.local.md
+.claude/settings.local.json
