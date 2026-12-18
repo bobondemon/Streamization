@@ -105,6 +105,21 @@ uv run --group site quarto render docs && uv run --group site quarto render docs
 每次推到 `master` 的改動只要碰到教材，`Book` workflow（`.github/workflows/book.yml`）就會跑同樣的步驟，
 把網站發佈到 GitHub Pages，所以線上的教材永遠和 `master` 一致。
 
+## 引用
+
+如果你的研究用到 STEP，請引用它。GitHub 頁面上的「Cite this repository」按鈕（來自
+[`CITATION.cff`](CITATION.cff)）也提供其他格式。
+
+```bibtex
+@software{chen2026step,
+  author  = {Chen, Chih-Sheng},
+  title   = {{STEP}: Stateful Transformation with Exact Parity},
+  year    = {2026},
+  url     = {https://github.com/bobondemon/Streamization},
+  license = {MIT}
+}
+```
+
 ## 授權
 
 MIT，見 [`LICENSE`](LICENSE)。
