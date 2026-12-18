@@ -4,31 +4,24 @@ English version: [README.md](README.md)
 
 > **你的模型真的能串流嗎？查個清楚，再拿到它分毫不差的 stateful 版本。**
 
-STEP 是專案的名字，全名 Stateful Transformation with Exact Parity；Python 套件叫 `streamization`（`import streamization`），程式碼與資料夾用的都是這個名字。
-縮寫說的就是你拿到的東西：逐 chunk 執行的 stateful 版本，從你自己的模型轉換（transformation）而來，不是手工改寫，
-而且不論輸入怎麼切，輸出都和 offline 分毫不差（exact parity，只差浮點數捨入）。
-上面那句是專案原本的標題，也仍是最短的介紹：先查清楚模型能不能串流，能的話再拿到那個版本。
+序列模型能不能逐 chunk 執行，是模型本身的性質，和程式怎麼寫無關。STEP 拿你平常寫、平常訓練的那份模型（一次吃整條序列），
+逐一檢查每個 op 的兩個上限：最多要往後看多遠，以及兩次呼叫之間要記住多少。兩者都有上限的話，它會產生逐 chunk 執行的
+stateful 版本，並回報需要的延遲與記憶體；不論輸入怎麼切，串流輸出都和 offline 一樣（只差浮點數捨入）。
+做不到、或有還不支援的 op 時，它會拒絕並指出是哪個 node，絕不近似。
 
-目前版本：**v1.2.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.2.0)）。版本號定義在 `pyproject.toml`。
+Python 套件叫 `streamization`。目前版本：**v1.2.0**（[release notes](https://github.com/bobondemon/Streamization/releases/tag/v1.2.0)）。
 
-序列模型能不能逐 chunk 執行，是模型本身的性質，和程式怎麼寫無關。
-`streamization` 拿你平常寫、平常訓練的那份模型（一次吃整條序列），逐一檢查每個 op 的兩個上限：最多要往後看多遠，以及兩次呼叫之間要記住多少。
-兩者都有上限的話，它會產生逐 chunk 執行的 stateful 版本，並回報因此需要的延遲與記憶體。
-把串流的輸出與最後的 flush 接起來，不論怎麼切，在浮點容許誤差內都是 offline 的輸出。
-無法串流、或還不會處理的 op，會連同 node 名稱一起被拒絕。它不會把不能串流的模型變成能串流，也不會用近似湊出一個差不多的版本。
-
-一支約 2 分鐘的動畫用最小的例子走一遍：conv 直接切開為什麼會算錯，串流版本怎麼只記一點點 state 就和 offline 一樣，以及做不到時 STEP 怎麼拒絕。
+一支約 2 分鐘的動畫用最小的例子說明這個概念：
 
 https://github.com/user-attachments/assets/99fd25e5-a63b-4bc4-953c-a4df76d1cf6a
 
-本頁只有一個最小範例，以及環境與資料夾。觀念、用法與設計寫在 [`docs/`](docs/index.qmd) 的教材裡（繁體中文，以 Quarto 建置），
-英文版在 [`docs/_en/`](docs/_en/index.qmd)。每一頁都有按鈕切換到另一個語言的同一頁。
-線上閱讀：<https://bobondemon.github.io/Streamization/>（英文版：<https://bobondemon.github.io/Streamization/en/>）。
+觀念、用法與設計寫在教材裡：<https://bobondemon.github.io/Streamization/>（英文版：<https://bobondemon.github.io/Streamization/en/>），
+原始檔在 [`docs/`](docs/index.qmd) 與 [`docs/_en/`](docs/_en/index.qmd)。
 
 ## 快速上手
 
-`streamize` 會產生兩張圖：`forward_gm` 每次吃一個 chunk 和上一次留下的 state，`flush_gm` 在最後呼叫一次，
-把模型還在等的那幾個 frame 吐出來。輸入怎麼切都可以，接起來的輸出都和 offline 模型一樣。
+`streamize` 會產生兩張圖：`forward_gm` 每次吃一個 chunk 和上一次留下的 state；`flush_gm` 在最後呼叫一次，
+吐出模型還在等的那幾個 frame。
 
 ```python
 import torch
@@ -128,15 +121,13 @@ uv run --group site quarto preview docs                                  # 閱�
 uv run --group site quarto preview docs/_en                              # 閱讀英文版
 ```
 
-每個 preview 只有一個語言。要試切換語言，先建出含兩個語言的完整網站（英文版放在 `en/` 底下），再開 `docs/_site/`：
+每個 preview 只有一個語言。要建出含兩個語言的完整網站（英文版在 `en/` 底下），再開 `docs/_site/`：
 
 ```bash
 uv run --group site quarto render docs && uv run --group site quarto render docs/_en && rm -rf docs/_site/en && mv docs/_en/_site docs/_site/en
 ```
 
-`site` group 第一次安裝時會下載 Quarto（約 240 MB）。
-每次推到 `master` 的改動只要碰到教材，`Book` workflow（`.github/workflows/book.yml`）就會跑同樣的步驟，
-把網站發佈到 GitHub Pages，所以線上的教材永遠和 `master` 一致。
+`site` group 第一次安裝時會下載 Quarto（約 240 MB）。每次推到 `master` 且碰到 `docs/` 的改動，都會重建並發佈線上教材。
 
 ## 引用
 
